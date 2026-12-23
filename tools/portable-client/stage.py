@@ -72,6 +72,8 @@ APP = {
     "Account/LoomAppDataSessions.swift": PACKAGES / "TelegramCoreBackend/Sources/TelegramCoreBackend/LoomAppDataSessions.swift",
     "Account/LoomPasswordFlow.swift": PACKAGES / "TelegramCoreBackend/Sources/TelegramCoreBackend/LoomPasswordFlow.swift",
     "Account/UnauthorizedConfiguration.swift": PACKAGES / "InAppSettings/Sources/InAppSettings/UnauthorizedConfiguration.swift",
+    "HiddenChatsSettings.swift": PACKAGES / "HiddenChats/Sources/HiddenChats/HiddenChatsSettings.swift",
+    **{f"{name}.swift": PACKAGES / f"NewsUI/Sources/NewsUI/{name}.swift" for name in ("NewsFeedConfiguration", "NewsFeedMessages")},
     "TonAmountFormat.swift": PACKAGES / "CurrencyFormat/Sources/CurrencyFormat/TonAmountFormat.swift",
     "ComposerMarkdownScanner.swift": PACKAGES / "InputView/Sources/InputView/ComposerMarkdownScanner.swift",
     **{f"{name}.swift": PACKAGES / f"FoundationUtils/Sources/FoundationUtils/{name}.swift" for name in ("DateAndTextExtensions", "LoginCodes")},
@@ -82,6 +84,7 @@ AUTH = "packages/AuthUI/Sources/AuthUI/Loom"
 LINKED = files.links(REPO, REPO) | files.links(IOS, IOS) if sys.platform == "win32" else frozenset()
 DOCUMENTS = {
     **{f"client.{name}": "tools/portable-client/Loom" for name in ("window", "search", "service")},
+    "news.post": "packages/NewsUI/Sources/NewsUI/Loom",
     "chat.service.presentation": "packages/ChatMessageContent/Sources/ChatMessageContent/Loom",
     **{f"chatlist.{name}": "packages/ChatListUI/Sources/ChatListUI/Loom" for name in ("list", "search", "search-tabs")},
     **{name: "packages/SettingsUI/Sources/SettingsUI/Loom" for name in "settings.root settings.general settings.litemode settings.shortcuts settings.appearance settings.language stickers.installed settings.privacy settings.privacy.selective settings.privacy.exceptions settings.twostep settings.twostep.entry settings.twostep.reset settings.sessions settings.blocked settings.notifications settings.reactionnotifications settings.notificationcategory settings.notificationexception settings.notificationsound sessions.session proxy.list proxy.edit".split()},
@@ -334,7 +337,8 @@ def build_app(base, cache):
     run_script(REPO / "tools/loom-bindings", "--app-data", RESOURCES / "TelegramLibraries.json", api / "AppData.swift")
     output = base / "app"
     run_script(desktop / "sync-fixtures.py", REPO, output, *(f"{name}={folder}" for name, folder in DOCUMENTS.items()))
-    copy(HERE / "Loom/client.profile.loom", output / "fixtures/client.profile.loom")
+    for name in ("client.profile.loom", "client.news.loom"):
+        copy(HERE / "Loom" / name, output / "fixtures" / name)
     for mock in (output / "fixtures").glob("*.mock.json"):
         mock.unlink()
     files.use_unix_newlines(output)

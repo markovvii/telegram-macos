@@ -193,7 +193,7 @@ ZStack(alignment: .topLeading) {
                 } else if activeTab == "calls" {
                     TabPlaceholder(icon: "theme:Icon_TabCalls:grayIcon", title: l10n("RecentCalls.Title"))
                 } else if activeTab == "news" {
-                    TabPlaceholder(icon: "theme:Icon_TabNews:grayIcon", title: "News")
+                    Media("screen:news").fillWidth().fillHeight().id("news")
                 } else {
                 HStack(spacing: 8, alignment: .center) {
                     if searching {
@@ -217,7 +217,7 @@ ZStack(alignment: .topLeading) {
                 }
                 }
             }.frame(width: 300).fillHeight()
-            if !searching {
+            if !searching && !covered() {
                 LiquidGlassTabBar().margin(bottom: 14)
             }
             }.frame(width: 300).fillHeight()

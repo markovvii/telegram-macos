@@ -38,6 +38,7 @@ final class ClientMain {
     private let pages: ClientPages
     private(set) var chats: ClientChats?
     private var search: ClientSearch?
+    private var news: ClientNews?
     private(set) var history: ClientHistory?
     private var header = ClientChatHeader()
     private var drafts: [PeerId: Draft] = [:]
@@ -157,7 +158,7 @@ final class ClientMain {
     }
 
     func open(_ peerId: PeerId, message: MessageId? = nil) {
-        if !forwarding.isEmpty {
+        if message == nil, !forwarding.isEmpty {
             drafts[peerId, default: Draft()].forward = forwarding
             drafts[peerId]?.edit = nil
             forwarding = []
@@ -273,6 +274,24 @@ final class ClientMain {
         case "chatMenu": chatMenu()
         case "chatMute": if let peerId { let _ = engine.peers.togglePeerMuted(peerId: peerId, threadId: nil).start() }
         case "tab":
+            if value == "news" {
+                do {
+                    if let news {
+                        news.revalidate()
+                    } else {
+                        news = try ClientNews(app, account: account, engine: engine, labels: labels, avatars: avatars) { [weak self] id in
+                            self?.open(id.peerId, message: id)
+                        }
+                    }
+                    app.place(news?.screen, "news")
+                } catch {
+                    app.show(["activeTab": "chats", "tabPreview": ""])
+                    Log.warn("\(error)")
+                    return true
+                }
+            } else if news != nil {
+                app.place(nil, "news")
+            }
             if value == "settings" {
                 pages.showSettings()
             } else {
