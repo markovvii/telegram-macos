@@ -215,7 +215,8 @@ let package = Package(
         .executableTarget(name: "ClientProbe", dependencies: ["ClientSession", "TelegramCore", "Postbox", "SwiftSignalKit", "PortableFoundation"], path: "Sources/ClientProbe", swiftSettings: portable),
         module("LoomTelegramAPI", ["LoomCore"]),
         service("PlatformServices"),
-        service("PlatformLinux", ["PlatformServices"]),
+        module("ContentDigest"),
+        service("PlatformLinux", ["ContentDigest", "PlatformServices"]),
         service("PlatformWindows", ["PlatformServices"]),
         service("HostInput", ["CLoomHost", "PlatformServices"]),
         module("ColorLiterals"),
@@ -298,7 +299,7 @@ if let callsLibrary {
         ] + (Context.environment["CLIENT_PACKAGE"] == nil ? [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", callsLibrary], .when(platforms: [.linux, .macOS]))] : [])),
         service("CallParts", ["PlatformServices"]),
         module("CallEngine", ["CCallEngine", "CallParts", "PlatformServices"]),
-        module("HLSPlayback"), module("BroadcastPlayback", ["HLSPlayback"]), module("ContentDigest"),
+        module("HLSPlayback"), module("BroadcastPlayback", ["HLSPlayback"]),
         .testTarget(name: "CallEngineTests", dependencies: ["CallEngine", "PortableFoundation"], path: "Sources/CallEngineTests", swiftSettings: portable),
     ]
     for target in package.targets where ["ClientApp", "ClientAppTests"].contains(target.name) {

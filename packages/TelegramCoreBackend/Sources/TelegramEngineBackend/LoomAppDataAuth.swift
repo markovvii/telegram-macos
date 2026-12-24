@@ -748,7 +748,7 @@ public final class LoomAppDataAuthBackend: LoomAppDataBackend {
     }
 
     private func passkeyAvailable(in state: State) -> Bool {
-        #if APP_STORE
+        #if APP_STORE || os(Linux)
         return state.passkeyChallengeData != nil && state.passkeyWindowDismissed
         #else
         return false
@@ -756,7 +756,7 @@ public final class LoomAppDataAuthBackend: LoomAppDataBackend {
     }
 
     private func triggerPasskeyLogin() {
-        #if APP_STORE
+        #if APP_STORE || os(Linux)
         if #available(macOS 12.0, *), let challengeData = stateValue.with({ $0.passkeyChallengeData }) {
             performPasskeyLogin(challengeData: challengeData)
         }
@@ -766,7 +766,7 @@ public final class LoomAppDataAuthBackend: LoomAppDataBackend {
     private func updateTokenStep(_ token: AuthTransferExportedToken?, state: State) {
         qrToken = token?.value.base64EncodedString()
         qrUpdatedAt = ProcessInfo.processInfo.systemUptime
-        #if APP_STORE
+        #if APP_STORE || os(Linux)
         qrPasskey = passkeyAvailable(in: state)
         #endif
         qrReady = true
@@ -1030,11 +1030,11 @@ public final class LoomAppDataAuthBackend: LoomAppDataBackend {
         _ = engine.localization.markSuggestedLocalizationAsSeenInteractively(languageCode: Locale.current.languageCode ?? "en").start()
     }
 
-    private func parsePasskeyData(_ passkeyDataString: String) -> PasskeyChallengeData? {
+    static func parsePasskeyData(_ passkeyDataString: String) -> PasskeyChallengeData? {
         guard let passkeyData = passkeyDataString.data(using: .utf8),
               let params = try? JSONSerialization.jsonObject(with: passkeyData) as? [String: Any],
               let pkDict = params["publicKey"] as? [String: Any],
-              let relyingPartyIdentifier = pkDict["rpId"] as? String,
+              let relyingPartyIdentifier = pkDict["rpId"] as? String, PlatformPasskeyDomains.telegram.contains(relyingPartyIdentifier),
               let challengeBase64 = pkDict["challenge"] as? String else {
             return nil
         }
@@ -1045,14 +1045,18 @@ public final class LoomAppDataAuthBackend: LoomAppDataBackend {
     }
 
     private func checkPasskeyAvailabilityIfNeeded(in state: State) {
-        #if APP_STORE
-        guard #available(macOS 12.0, *), state.passkeyChallengeData == nil, !passkeyAvailabilityRequested else { return }
+        #if APP_STORE || os(Linux)
+        guard #available(macOS 12.0, *), state.passkeyChallengeData == nil, !passkeyAvailabilityRequested, Platform.current.passkeys.isAvailable else { return }
         passkeyAvailabilityRequested = true
         passkeyDisposable.set((engine.auth.requestPasskeyLoginData(apiId: hooks.apiId, apiHash: hooks.apiHash) |> deliverOnMainQueue).start(next: { [weak self] passkeyDataString in
             guard let self else { return }
-            let challengeData = passkeyDataString.flatMap { self.parsePasskeyData($0) }
+            let challengeData = passkeyDataString.flatMap { Self.parsePasskeyData($0) }
             self.updateState { $0.passkeyChallengeData = challengeData }
+            #if os(Linux)
+            self.updateState { $0.passkeyWindowDismissed = true }
+            #else
             if let challengeData { self.performPasskeyLogin(challengeData: challengeData) }
+            #endif
         }))
         #endif
     }
