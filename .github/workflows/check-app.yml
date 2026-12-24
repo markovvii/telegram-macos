@@ -1,0 +1,81 @@
+name: Try a full build of the app
+on:
+  push:
+    branches: [codex/check-app-build]
+permissions:
+  contents: read
+concurrency:
+  group: check-app-build
+  cancel-in-progress: true
+jobs:
+  app:
+    runs-on: macos-15
+    timeout-minutes: 350
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Machine
+        run: |
+          xcodebuild -version; sw_vers; sysctl -n hw.ncpu hw.memsize; df -h /
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* ~/Library/Android /usr/local/share/dotnet || true
+          df -h /
+      - name: Submodules
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in $(git config -f .gitmodules --get-regexp path | awk '{print $2}'); do
+            case $path in submodules/telegram-ios|submodules/libtgvoip|tools/agent-harness) continue;; esac
+            git submodule update --init --recursive --depth 1 -- "$path" || echo "::warning::$path is missing"
+          done
+          git clone --quiet --depth 1 --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          cd submodules/telegram-ios
+          git log --oneline -1
+          for path in $(git config -f .gitmodules --get-regexp path | awk '{print $2}'); do
+            case $path in third-party/*|submodules/*) git submodule update --init --recursive --depth 1 -- "$path" || echo "::warning::ios $path is missing";; esac
+          done
+          df -h /
+      - name: Tools
+        run: |
+          for name in cmake ninja meson nasm yasm autoconf libtool automake pkg-config zlib; do brew list $name >/dev/null 2>&1 || brew install $name || echo "::warning::$name"; done
+          true
+          command -v cargo || (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal)
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            core-xprojects/*/build
+            third-party/widget-sandbox/packages/nova-engine/NovaEngineFFI.xcframework
+            packages/WalletEngine/wallet_engineFFI.xcframework
+            packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift
+          key: native-${{ github.run_id }}
+          restore-keys: native-
+      - name: Native libraries
+        id: native
+        run: |
+          PATCH_FILE=$(find submodules/tg_owt -path '*absl/base/attributes.h' | head -1)
+          echo "attributes: $PATCH_FILE"
+          set -o pipefail
+          sh scripts/configure_frameworks.sh 2>&1 | tee native.log | grep -E "build-timing|framework-stamp|error:|BUILD (FAILED|SUCCEEDED)"
+      - name: End of the native log
+        if: failure()
+        run: tail -150 native.log
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            core-xprojects/*/build
+            third-party/widget-sandbox/packages/nova-engine/NovaEngineFFI.xcframework
+            packages/WalletEngine/wallet_engineFFI.xcframework
+            packages/WalletEngine/Sources/WalletEngineFFI/WalletEngineFFI.swift
+          key: native-${{ github.run_id }}
+      - name: App
+        run: |
+          df -h /
+          set -o pipefail
+          xcodebuild build -workspace Telegram-Mac.xcworkspace -scheme Telegram -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath build-app -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ONLY_ACTIVE_ARCH=YES 2>&1 | tee app.log | grep -E "error:|BUILD (FAILED|SUCCEEDED)|Resolved"
+      - name: End of the app log
+        if: always()
+        run: tail -80 app.log || true; df -h /; ls build-app/Build/Products/Debug 2>/dev/null | head
