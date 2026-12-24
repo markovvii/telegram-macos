@@ -17,4 +17,18 @@ final class SHA256MACTests: XCTestCase {
             XCTAssertEqual(SHA256Digest.hexadecimal(mac.finalize()), expected)
         }
     }
+
+    func testPublishedDerivedKeys() {
+        let cases: [(password: String, salt: String, iterations: Int, key: String)] = [
+            ("password", "salt", 1, "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"),
+            ("password", "salt", 2, "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"),
+            ("password", "salt", 4096, "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"),
+            ("passwd", "salt", 1, "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"),
+            ("Password", "NaCl", 80000, "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"),
+        ]
+        for item in cases {
+            let key = SHA256MAC.derivedKey(password: [UInt8](item.password.utf8), salt: [UInt8](item.salt.utf8), iterations: item.iterations)
+            XCTAssertEqual(SHA256Digest.hexadecimal(key), item.key)
+        }
+    }
 }

@@ -33,4 +33,10 @@ public struct SHA256MAC: SecretHolder {
         mac.update(bytes)
         return mac.finalize()
     }
+
+    public static func derivedKey(password: [UInt8], salt: [UInt8], iterations: Int) -> [UInt8] {
+        precondition(iterations > 0 && iterations <= Int(UInt32.max))
+        let mac = SHA256MAC(key: password)
+        return SHA256Digest.stretch(mac.authenticate(salt + [0, 0, 0, 1]), inner: mac.inner, outer: mac.outer, iterations: iterations)
+    }
 }

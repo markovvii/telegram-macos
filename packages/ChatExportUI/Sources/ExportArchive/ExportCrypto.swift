@@ -21,7 +21,7 @@ enum ExportCrypto {
         guard !passwordBytes.isEmpty, !salt.isEmpty, iterations > 0, iterations <= Int(UInt32.max) else {
             throw ExportArchiveError.invalidPassword
         }
-        var derived = SHA256MAC(key: passwordBytes).stretch(salt: salt, iterations: iterations)
+        var derived = SHA256MAC.derivedKey(password: passwordBytes, salt: salt, iterations: iterations)
         defer {
             for index in derived.indices {
                 derived[index] = 0
@@ -119,19 +119,5 @@ enum ExportCrypto {
             output.append(digits[Int(byte & 0x0f)])
         }
         return String(decoding: output, as: UTF8.self)
-    }
-}
-
-private extension SHA256MAC {
-    func stretch(salt: [UInt8], iterations: Int) -> [UInt8] {
-        var block = authenticate(salt + [0, 0, 0, 1])
-        var derived = block
-        for _ in 1 ..< iterations {
-            block = authenticate(block)
-            for index in derived.indices {
-                derived[index] ^= block[index]
-            }
-        }
-        return derived
     }
 }
