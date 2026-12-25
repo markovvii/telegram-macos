@@ -42,8 +42,8 @@ enum StartAssistant {
 
     static func start(_ context: StartContext) {
         AIAssistantChats.activate(context: context)
-        attachAssistantBackgroundAccounts(current: context) { [shared = context.sharedContext, environment = context.loomUI, weak window = context.hostWindow] account, _ in
-            window.map { StartContext(account, shared: shared, window: $0, environment: environment) }
+        attachAssistantBackgroundAccounts(current: context) { [shared = context.sharedContext, environment = context.loomUI, weak window = context.hostWindow] account, initialData in
+            window.map { StartContext(account, shared: shared, window: $0, environment: environment, isExternal: true, initialData: initialData) }
         }
         deliverAssistantMessages(context: context)
         AIAssistantService.shared.presentPairingRequest = { [weak context] in
