@@ -95,6 +95,13 @@ final class StartLinksTests: XCTestCase {
         XCTAssertEqual(take(), [[], []])
     }
 
+    func testAnUpdateNeverTurnsTheTextAfterTheMarkIntoOptions() {
+        let options = ["--root", "/own", "--day"], link = "tg://resolve?domain=a"
+        XCTAssertEqual(TelegramStart.restartArguments(options + ["--", link, "--remove-data", "--root", "/other"], links: [link]), options)
+        XCTAssertEqual(TelegramStart.restartArguments(["--", "--remove-data"], links: []), [])
+        XCTAssertEqual(TelegramStart.restartArguments(options + [link], links: [link]), options)
+    }
+
     func testNothingBehindTheMarkOfTheWindowsCommandIsAnOption() {
         func take(_ arguments: String...) -> [[String]] {
             var rest = arguments

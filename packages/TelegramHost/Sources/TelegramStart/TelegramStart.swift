@@ -42,9 +42,14 @@ public final class TelegramStart {
         return [arguments.removeFirst()]
     }
 
+    public static func restartArguments(_ arguments: [String], links: [String]) -> [String] {
+        arguments.prefix { $0 != "--" }.filter { !links.contains($0) }
+    }
+
     public static func installsUpdate(_ arguments: [String], warn: (String) -> Void) -> Bool {
         guard arguments.first == UpdateInstallation.argument else { return false }
-        do { try StartUpdates.installation.replaceAndRestart(Array(arguments.dropFirst())) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
+        let restart = restartArguments(Array(arguments.dropFirst()), links: [])
+        do { try StartUpdates.installation.replaceAndRestart(restart) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
         return true
     }
 

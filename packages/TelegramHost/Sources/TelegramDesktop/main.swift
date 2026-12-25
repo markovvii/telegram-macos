@@ -70,7 +70,7 @@ do {
         start.start()
     }
     let finished = try program.run(start.window, title: "Telegram", buttons: windowButtons)
-    start.finish(restart: given.filter { $0 != "--" && !links.contains($0) })
+    start.finish(restart: TelegramStart.restartArguments(given, links: links))
     exit(finished && start.unopened == nil ? 0 : 1)
 } catch is TelegramStart.LinksHandedOver {
     exit(0)
