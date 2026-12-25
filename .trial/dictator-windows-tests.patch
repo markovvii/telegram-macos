@@ -1,0 +1,473 @@
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift b/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift
+@@ -1,3 +1,4 @@
++#if !os(Windows)
+ import Foundation
+ import XCTest
+ 
+@@ -65,3 +66,4 @@
+ private func connectSocket(_ client: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 {
+     return connect(client, address, length)
+ }
++#endif
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift
+@@ -1,3 +1,4 @@
++#if !os(Windows)
+ import XCTest
+ import Foundation
+ import PlatformServices
+@@ -213,3 +214,4 @@
+         XCTAssertEqual(events.count, 1)
+     }
+ }
++#endif
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift
+@@ -406,6 +406,7 @@
+         XCTAssertEqual(launches, 2, "dying again right after that relaunch waits again")
+     }
+ 
++    #if !os(Windows)
+     func testAHarnessThatQuitIsNotRelaunchedByALeftoverSharedSocketButACrashedOneIs() {
+         let leftoverShared = ScriptedAgentServer("quit-shared")
+         defer { leftoverShared.stop() }
+@@ -432,6 +433,7 @@
+         XCTAssertEqual(service.currentConnection, .notRunning)
+         XCTAssertEqual(launches, 1, "a crash leaves the harness socket behind, and that still brings the harness back")
+     }
++    #endif
+ 
+     func testTheSwitchSurvivesAnUnverifiedPairing() {
+         let unverified = LocalAgentStatus(["phase": "ready", "paired": false, "pairing": "unverified"])
+@@ -479,6 +481,7 @@
+         XCTAssertTrue(service.isEnabled)
+     }
+ 
++    #if !os(Windows)
+     func testPairingRequestRecoversAfterLateHandlerBlockedPresentationDisconnectAndActivation() {
+         let server = ScriptedAgentServer("pairing-prompt")
+         defer { server.stop() }
+@@ -596,6 +599,7 @@
+         XCTAssertEqual(service.currentConnection.status?.pairingRequested, false)
+         XCTAssertTrue(server.requests.contains(where: { $0.contains("POST /v1/pair ") }))
+     }
++    #endif
+ 
+     private func drainMain() {
+         let done = expectation(description: "main")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift
+@@ -117,6 +117,7 @@
+         XCTAssertTrue(AIAssistantHistory(directory: root, persistent: false).records.isEmpty, "a temporary history never reads an old file either")
+     }
+ 
++    #if !os(Windows)
+     func testAStreamFromATemporaryChatIsMarkedAndUntitled() {
+         let path = NSTemporaryDirectory() + "la-temp-\(getpid()).sock"
+         let server = TestSocket.listening(at: path, backlog: 2)
+@@ -154,4 +155,5 @@
+         XCTAssertFalse(received[1].contains("\"temporary\""), received[1])
+         XCTAssertTrue(received[1].contains("\"title\":\"Plans\""), received[1])
+     }
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift
+@@ -3,6 +3,7 @@
+ import SwiftSignalKit
+ @testable import LocalAgent
+ 
++#if !os(Windows)
+ private final class ClosingServer {
+     let path: String
+     private let fd: Int32
+@@ -47,8 +48,10 @@
+     }
+     return condition()
+ }
++#endif
+ 
+ final class LocalAgentActionLoopTests: LocalAgentTestCase {
++    #if !os(Windows)
+     func testTheActionLoopRunsOnlyWhileTheDictatorSocketExists() throws {
+         let directory = (NSTemporaryDirectory() as NSString).appendingPathComponent("la-loop-\(UUID().uuidString.prefix(8))")
+         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+@@ -97,6 +100,7 @@
+         service.stop()
+         XCTAssertTrue(eventually { !service.isLoopRunning })
+     }
++    #endif
+ 
+     func testModelInfoIsFetchedWhenTheStatusChangesAndRarelyOtherwise() {
+         let status = LocalAgentStatus(phase: .ready, ready: true, paired: true, hasKey: true, provider: "openai", model: "a")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift
+@@ -790,6 +790,7 @@
+     }
+ }
+ 
++#if !os(Windows)
+ final class LocalAgentServiceTests: LocalAgentTestCase {
+     func testServicePollsExecutesAndReportsOverSocket() throws {
+         let path = NSTemporaryDirectory() + "las-\(getpid()).sock"
+@@ -845,6 +846,7 @@
+         XCTAssertTrue((posted["a2"]?["error"] as? String)?.contains("attachment") == true)
+     }
+ }
++#endif
+ 
+ final class LocalAgentPolicyOverrideTests: LocalAgentTestCase {
+     func testHarnessPolicyOverridesTheLocalFileButNotTheFixedRules() {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift
+@@ -20,6 +20,20 @@
+         XCTAssertEqual(client.telegramBot(), .bot(nil))
+     }
+ 
++    #if os(Windows)
++    func testOrdinaryFileIsNotAnAgentEndpoint() throws {
++        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try Data([42]).write(to: file)
++        defer { try? FileManager.default.removeItem(at: file) }
++        let client = LocalAgentClient(socketPath: file.path, requirement: nil)
++        XCTAssertFalse(client.isAvailable)
++        XCTAssertFalse(LocalAgentSocketWatcher.isSocket(file.path))
++        XCTAssertNil(LocalAgentSocketWatcher.nearestDirectory(of: file.path))
++        XCTAssertEqual(client.send(chat: 1, text: "hi").map { _ in "" }, .failure(.unavailable))
++        XCTAssertEqual(client.telegramBot(), .bot(nil))
++        XCTAssertEqual(try Data(contentsOf: file), Data([42]))
++    }
++    #else
+     func testTelegramBotOverUnixSocket() {
+         let path = NSTemporaryDirectory() + "la-tgbot-\(getpid()).sock"
+         let (server, done) = serveOnce(path, body: "{\"username\":\"@dictator_bot\",\"user_id\":77,\"inline\":true,\"paired\":true}")
+@@ -205,6 +219,7 @@
+         XCTAssertEqual(request.permissions?.blockedChats, ["@bank"])
+         XCTAssertEqual(request.permissions?.rule(for: "list_chats"), .allow)
+     }
++    #endif
+ 
+     func testBrokenPolicyFailsClosedAndFullAccessIsHonoured() {
+         XCTAssertFalse(LocalAgentPermissions.decode("nonsense").enabled)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift
+@@ -1,6 +1,7 @@
+ import XCTest
+ @testable import LocalAgent
+ 
++#if !os(Windows)
+ func readMockHTTPRequest(from fd: Int32) -> String {
+     var data = Data()
+     var buffer = [UInt8](repeating: 0, count: 65536)
+@@ -180,8 +181,10 @@
+         }
+     }
+ }
++#endif
+ 
+ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
++    #if !os(Windows)
+     func testLockInterruptsWaitingForTheAgentResponse() {
+         assertWaitingRequestFails(with: .passcodeLocked) { $0.setLocked(true) }
+     }
+@@ -347,6 +350,7 @@
+         XCTAssertEqual(LocalAgentClient.resultRetryPauses, [0.1, 0.3])
+         XCTAssertEqual(LocalAgentClient.resultTimeout, 15)
+     }
++    #endif
+ 
+     func testOnlyTransportFailuresCountAsUndelivered() {
+         XCTAssertTrue(LocalAgentClient.isTransportFailure(.unavailable))
+@@ -355,6 +359,7 @@
+         XCTAssertFalse(LocalAgentClient.isTransportFailure(.stopped))
+     }
+ 
++    #if !os(Windows)
+     func testARequestToAPeerThatStopsReadingGivesUpInsteadOfBlockingForever() {
+         let server = ScriptedAgentServer("stalled")
+         server.listenWithoutAccepting()
+@@ -377,8 +382,10 @@
+             XCTFail("the stalled request did not fail")
+         }
+     }
+-}
+-
++    #endif
++}
++
++#if !os(Windows)
+ final class LocalAgentReattachTests: LocalAgentTestCase {
+     private func stream(deltas: @escaping (String) -> Void) -> LocalAgentTurnStream {
+         return LocalAgentTurnStream(sink: nil, onTranscript: { _ in }, onProgress: { _ in }, onDelta: deltas)
+@@ -426,6 +433,7 @@
+         XCTAssertTrue(server.requests.first?.contains("\"after_text\":3") ?? false)
+     }
+ }
++#endif
+ 
+ final class LocalAgentScopeCacheTests: LocalAgentTestCase {
+     func testTheFolderScopeCacheDropsExpiredEntriesWhenANewOneIsStored() {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift
+@@ -75,6 +75,7 @@
+     }
+ }
+ 
++#if !os(Windows)
+ private final class OneShotHarness {
+     let path: String
+     let served: XCTestExpectation
+@@ -127,6 +128,7 @@
+         unlink(path)
+     }
+ }
++#endif
+ 
+ final class LocalAgentGroupClientTests: LocalAgentTestCase {
+     private func event(_ line: String) -> LocalAgentGroupEvent? {
+@@ -156,6 +158,7 @@
+         XCTAssertNil(event(#"{"hello": 1}"#))
+     }
+ 
++    #if !os(Windows)
+     func testGroupStreamDeliversInterleavedMembers() throws {
+         let lines = [
+             #"{"transcript": "plan Lisbon"}"#,
+@@ -295,6 +298,7 @@
+         wait(for: [removal.served], timeout: 5)
+         removal.finish()
+     }
++    #endif
+ }
+ 
+ final class LocalAgentGroupAccessTests: LocalAgentTestCase {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift
+@@ -294,6 +294,7 @@
+         XCTAssertEqual(fetcher.fetches, 3)
+     }
+ 
++    #if !os(Windows)
+     func testWatcherNoticesDictatorSocket() throws {
+         let directory = NSTemporaryDirectory() + "tgbot-\(getpid())-\(UInt32.random(in: 0 ..< .max))"
+         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+@@ -319,4 +320,5 @@
+         XCTAssertEqual(source.cached, bot)
+         XCTAssertEqual(fetcher.fetches, 2)
+     }
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift
+@@ -84,6 +84,7 @@
+         XCTAssertNil(LocalAgentTurnInfo(["state": "done"]))
+     }
+ 
++    #if !os(Windows)
+     private func serve(_ path: String, _ responses: [(check: (String) -> Void, body: String)]) -> (Int32, XCTestExpectation) {
+         let server = TestSocket.listening(at: path, backlog: 4)
+         let done = expectation(description: "served")
+@@ -147,4 +148,5 @@
+         wait(for: [done], timeout: 5)
+         XCTAssertEqual(result, .failure(.agent("HTTP 200")), "no turn id, so there is nothing to reattach to")
+     }
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift
+@@ -36,6 +36,19 @@
+         return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+     }
+ 
++    #if os(Windows)
++    func testUnavailableTransferFolderCannotReadOrRemoveFiles() throws {
++        let ref = LocalAgentTransferRef(name: String(repeating: "a", count: 32), bytes: 1,
++                                        sha256: String(repeating: "b", count: 64), key: key, iv: iv)
++        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
++        let file = folder.url.appendingPathComponent(ref.name)
++        try Data([42]).write(to: file)
++        XCTAssertEqual(folder.data(ref, limit: 1), .failure(.unavailable))
++        folder.remove(ref.name)
++        XCTAssertEqual(folder.sweep(olderThan: 0), 0)
++        XCTAssertEqual(try Data(contentsOf: file), Data([42]))
++    }
++    #else
+     func testRoundTripIsEncryptedOnDiskVerifiedAndDeleted() throws {
+         let data = bytes(2 * LocalAgentFileTransfer.chunkSize + 11)
+         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
+@@ -63,6 +76,7 @@
+         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: deep.url.deletingLastPathComponent().path)[.posixPermissions] as? Int, 0o700)
+         XCTAssertEqual(try deep.data(ref, limit: 100).get(), data)
+     }
++    #endif
+     #endif
+ 
+     func testPiecesOfEverySizeGiveTheBytesOfOpenSSL() throws {
+@@ -84,12 +98,14 @@
+         }
+     }
+ 
++    #if !os(Windows)
+     func testWrongKeyFailsTheHash() throws {
+         let data = bytes(5000)
+         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
+         let other = LocalAgentTransferRef(name: ref.name, bytes: ref.bytes, sha256: ref.sha256, key: key, iv: iv)
+         XCTAssertEqual(folder.data(other, limit: 10_000), .failure(.hashMismatch))
+     }
++    #endif
+ 
+     func testReaderPayloadIsReadInPiecesLikeMediaBox() throws {
+         let data = bytes(LocalAgentFileTransfer.chunkSize + 4097)
+@@ -103,9 +119,14 @@
+         })
+         XCTAssertEqual(payload.data(), data)
+         XCTAssertEqual(payload.base64().flatMap { Data(base64Encoded: $0) }, data)
++        #if os(Windows)
++        XCTAssertNil(folder.write(payload))
++        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.url.path))
++        #else
+         let ref = try XCTUnwrap(folder.write(payload))
+         XCTAssertGreaterThan(calls, 3)
+         XCTAssertEqual(try folder.data(ref, limit: data.count).get(), data)
++        #endif
+     }
+ 
+     func testRefsAreValidatedByShapeAndSize() {
+@@ -143,10 +164,15 @@
+ 
+         let modern = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: folder))
+         let modernObject = try object(modern.body)
++        XCTAssertEqual(((modernObject["files"] as? [[String: Any]])?.first?["data"] as? String).flatMap { Data(base64Encoded: $0) }, small, "small payloads stay inline")
++        #if os(Windows)
++        XCTAssertEqual(modern.materialized.files, [])
++        XCTAssertEqual((modernObject["audio"] as? String).flatMap { Data(base64Encoded: $0) }, big)
++        #else
+         let ref = try XCTUnwrap(LocalAgentTransferRef(modernObject["audio"]))
+         XCTAssertEqual(modern.materialized.files, [ref.name])
+-        XCTAssertEqual(((modernObject["files"] as? [[String: Any]])?.first?["data"] as? String).flatMap { Data(base64Encoded: $0) }, small, "small payloads stay inline")
+         XCTAssertEqual(try folder.data(ref, limit: big.count).get(), big)
++        #endif
+ 
+         let plain = try XCTUnwrap(LocalAgentFileTransfer.encode(["text": "hi"], folder: folder))
+         XCTAssertEqual(try object(plain.body)["text"] as? String, "hi")
+@@ -157,6 +183,10 @@
+         let json: [String: Any] = ["id": "1", "ok": true, "result": ["name": "clip.mov", "bytes": big.count, "data": LocalAgentPayload(data: big)]]
+         let encoded = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: folder, declaringUnder: "result"))
+         let body = try object(encoded.body)
++        #if os(Windows)
++        XCTAssertNil(body["transfers"])
++        XCTAssertEqual(((body["result"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }, big)
++        #else
+         let result = try XCTUnwrap(body["result"] as? [String: Any])
+         XCTAssertTrue(result["data"] is NSNull, "the result itself carries no reference")
+         XCTAssertFalse(LocalAgentFileTransfer.containsReference(result))
+@@ -167,6 +197,7 @@
+         let ref = try XCTUnwrap(LocalAgentTransferRef(fields))
+         XCTAssertEqual(encoded.materialized.files, [ref.name])
+         XCTAssertEqual(try folder.data(ref, limit: big.count).get(), big)
++        #endif
+ 
+         let inline = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: nil, declaringUnder: "result"))
+         let inlineBody = try object(inline.body)
+@@ -174,6 +205,7 @@
+         XCTAssertEqual(((inlineBody["result"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }, big)
+     }
+ 
++    #if !os(Windows)
+     func testIncomingRefsBecomeDataAtTheServiceAndNowhereElse() throws {
+         let data = bytes(LocalAgentFileTransfer.threshold * 2)
+         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
+@@ -195,6 +227,7 @@
+         XCTAssertEqual((message["file"] as? [String: Any])?["data"] as? Data, data)
+         XCTAssertEqual(LocalAgentFileTransfer.resolveEventParams(["widget": ["file": "x", "sha256": "y"]], folder: folder).map { _ in true }, .failure(.malformed))
+     }
++    #endif
+ 
+     func testUnreadablePayloadLeavesNothingBehind() {
+         let broken = LocalAgentPayload(count: LocalAgentFileTransfer.threshold * 2, read: { _, _, _ in -1 })
+@@ -203,6 +236,7 @@
+         XCTAssertEqual(files(), [])
+     }
+ 
++    #if !os(Windows)
+     func testSymlinkAndHardlinkAreRejected() throws {
+         let secret = root.appendingPathComponent("secret")
+         try Data("secret".utf8).write(to: secret)
+@@ -238,6 +272,7 @@
+         XCTAssertEqual(files(), [fresh.name])
+         XCTAssertLessThanOrEqual(LocalAgentFileTransfer.maxAge, 8 * 60)
+     }
++    #endif
+ 
+     func testOnlyAPeerThatSaidSoGetsFiles() {
+         let modern = LocalAgentPeerIdentity(pid: 101, version: 1)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift
+@@ -186,7 +186,7 @@
+         let codeSigning = Platform.headless().codeSigning
+         let trust = LocalAgentPeerTrust(makeRequirement: { codeSigning.requirement($0) }, check: { _, _ in true })
+         for text in [requirement, "anchor apple", ""] {
+-            XCTAssertFalse(trust.satisfies(peer(pid: getpid(), pidVersion: 7), requirement: text))
++            XCTAssertFalse(trust.satisfies(peer(pid: ProcessInfo.processInfo.processIdentifier, pidVersion: 7), requirement: text))
+         }
+         XCTAssertEqual(trust.validityChecks, 0)
+     }
+@@ -224,7 +224,7 @@
+         }
+         XCTAssertEqual(trust.validityChecks, 6)
+     }
+-    #else
++    #elseif !os(Windows)
+     func testARealSocketPeerIsKnownButNeverTrusted() throws {
+         let path = NSTemporaryDirectory() + "la-trust-\(getpid()).sock"
+         let server = TestSocket.listening(at: path, backlog: 16)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift
+@@ -181,7 +181,7 @@
+         XCTAssertEqual(permissions(AIAssistantCallAudio.root), 0o700)
+         XCTAssertEqual(permissions(call.deletingLastPathComponent()), 0o700)
+         XCTAssertEqual(permissions(call), 0o700)
+-        XCTAssertTrue(call.deletingLastPathComponent().lastPathComponent.hasPrefix("\(getpid())-"))
++        XCTAssertTrue(call.deletingLastPathComponent().lastPathComponent.hasPrefix("\(ProcessInfo.processInfo.processIdentifier)-"))
+         AIAssistantCallAudio.release(call)
+         XCTAssertFalse(FileManager.default.fileExists(atPath: call.path))
+     }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift
+@@ -500,7 +500,7 @@
+         let saver = AIAssistantHistorySaver.saver(for: folder.appendingPathComponent("history.json"))
+         let deadline = Date().addingTimeInterval(10)
+         while !saver.isWriting, Date() < deadline {
+-            usleep(100)
++            Thread.sleep(forTimeInterval: 0.0001)
+         }
+         XCTAssertTrue(saver.isWriting, "the write never began")
+         XCTAssertEqual(AIAssistantHistory(directory: folder).records.last?.text, "the newest message", "a second reader waits for the write instead of reading the file from before it")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift
+@@ -506,7 +506,7 @@
+             finished = isComplete
+             worst = max(worst, Date().timeIntervalSince(began))
+             samples += 1
+-            usleep(500)
++            Thread.sleep(forTimeInterval: 0.0005)
+         }
+         XCTAssertTrue(finished)
+         XCTAssertGreaterThan(samples, 20)
