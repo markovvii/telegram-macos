@@ -1,0 +1,54 @@
+diff --git a/tools/lint-linux b/tools/lint-linux
+--- a/tools/lint-linux
++++ b/tools/lint-linux
+@@ -81,8 +81,15 @@
+         found.discard(os.path.join(self.folder, "Package.swift"))
+         return sorted(path for path in found if not any(path == skip or path.startswith(skip + os.sep) for skip in excluded))
+ 
++    def widget_inputs(self):
++        compiler = os.path.join(self.folder, "Sources", "WidgetHTMLCompiler", "main.swift")
++        pages = sorted(glob.glob(os.path.join(glob.escape(self.path), "WidgetHTML", "*.html")))
++        return [compiler, *pages]
++
+     def inputs(self):
+         found = {(os.path.relpath(path, self.path), path) for path in self.files() if path.endswith(".swift")}
++        if "WidgetHTMLPlugin" in self.plugins():
++            found.update((os.path.relpath(path, self.path), path) for path in self.widget_inputs() if os.path.isfile(path))
+         for start in dict.fromkeys([self.path, *(flag[2:] for flag in self.settings("c", "cxx", "swift") if flag.startswith("-I"))]):
+             for folder, folders, names in os.walk(start, followlinks=True):
+                 folders[:] = [name for name in folders if not name.startswith(".")]
+@@ -447,6 +454,13 @@
+                 handle.write(RESOURCES)
+             files = [*files, accessor]
+         generated = self.app_data(output) if "AppDataPlugin" in plugins else []
++        if "WidgetHTMLPlugin" in plugins:
++            compiler, *pages = module.widget_inputs()
++            target = os.path.join(output, "WidgetHTML.swift")
++            done = subprocess.run(["swift", compiler, target, *pages], capture_output=True, text=True, errors="replace")
++            if done.returncode:
++                return {"state": "failed", "errors": self.errors(done.stderr + done.stdout, module)}
++            generated.append(target)
+         product = os.path.join(output, module.identifier + ".swiftmodule")
+         mode = [] if "-swift-version" in module.settings("swift") else ["-swift-version", "6" if module.view.startswith("6") else "5"]
+         entry = [] if module.kind == "executable" and any(os.path.basename(path) == "main.swift" for path in files) else ["-parse-as-library"]
+diff --git a/tools/tests/test_lint_linux.py b/tools/tests/test_lint_linux.py
+--- a/tools/tests/test_lint_linux.py
++++ b/tools/tests/test_lint_linux.py
+@@ -386,6 +386,17 @@
+         self.assertEqual(self.compiled_after(lambda: self.write(catalog, "import AppKit\n")), ["Base"])
+         self.assertIn("Base/Base: 1 errors", self.run_lint("Base")[1])
+ 
++    def test_widget_html_is_compiled_and_the_pages_and_generator_are_cache_inputs(self):
++        self.package("Base", [target("Base", exclude=["WidgetHTML"], pluginUsages=[{"plugin": ["WidgetHTMLPlugin", None]}]), target("Other")])
++        compiler = "packages/Base/Sources/WidgetHTMLCompiler/main.swift"
++        source = "import Foundation\nlet args = CommandLine.arguments\ntry FileManager.default.copyItem(atPath: args[2], toPath: args[1])\n"
++        self.write(compiler, source)
++        page = "packages/Base/Sources/Base/WidgetHTML/Status.html"
++        self.write(page, "import Foundation\n")
++        self.assertEqual(self.compiled_after(lambda: self.write(page, "import AppKit\n")), ["Base"])
++        self.assertIn("Base/Base: 1 errors", self.run_lint("Base")[1])
++        self.assertEqual(self.compiled_after(lambda: self.write(compiler, source + "\n")), ["Base"])
++
+     def test_two_runs_at_once_compile_a_module_only_once(self):
+         self.two_packages()
+         graph = lint.Graph(self.root, self.cache)
