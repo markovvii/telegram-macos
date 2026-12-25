@@ -1,0 +1,124 @@
+name: Clean loom on Windows and Linux
+on:
+  push:
+    branches: [codex/verify-host-beta-25]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-host-beta-25
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, os: windows-2022, name: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    steps:
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows10-arm64' } else { 'windows10' }
+          curl.exe -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          "installer: $($p.ExitCode)"; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          python -m pip install -q meson ninja
+          choco install make -y --no-progress | Select-Object -Last 1
+          if ('${{ matrix.arch }}' -eq 'x64') { choco install nasm -y --no-progress | Select-Object -Last 1; "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH }
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Sources
+        shell: pwsh
+        run: |
+          git clone -q --filter=blob:none --single-branch --branch $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" C:\w
+          Set-Location C:\w
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          foreach ($path in 'packages/Loom', 'submodules/libprisma', 'submodules/tlottie', 'submodules/tinyasr', 'submodules/tg_owt', 'submodules/tgcalls', 'third-party/widget-sandbox', 'third-party/twidget') { git submodule update --init --depth 1 -- $path; if ($LASTEXITCODE) { exit 1 } }
+          git -C submodules/tg_owt submodule update --init --recursive --depth 1
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          where.exe git sh make perl clang meson ninja swift
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls-${{ matrix.arch }}
+          path: C:\w\core-xprojects\calls\build
+          run-id: 51808782323
+          github-token: ${{ github.token }}
+      - name: Build and test
+        shell: pwsh
+        run: |
+          Set-Location C:\w; git log -1 --format='%h %s' HEAD~1
+          $env:PYTHONUTF8 = '1'
+          python -B tools/engine/stage.py C:\e *> C:\engine.log; "engine: $LASTEXITCODE"; if ($LASTEXITCODE) { Get-Content C:\engine.log -Tail 30; exit 1 }
+          Remove-Item -Recurse -Force C:\e\cache -ErrorAction SilentlyContinue
+          foreach ($try in 1, 2, 3) {
+            python -B packages/TelegramHost/build.py --engine C:\e --scratch C:\b --test *> C:\build.log
+            $code = $LASTEXITCODE
+            "attempt ${try}: $code"
+            if ($code -eq 0 -or -not (Select-String -Quiet -Path C:\build.log -Pattern 'being used by another process')) { break }
+          }
+          Select-String -Path C:\build.log -Pattern 'error:|error LNK|lld-link: error|Traceback|undefined symbol|Executed .* tests|Test Case .*(failed|skipped)' | Select-Object -ExpandProperty Line | Group-Object | Sort-Object Count -Descending | Select-Object -First 60 | ForEach-Object { "$($_.Count) $($_.Name)" }
+          '--- tail'; Get-Content C:\build.log -Tail 40
+          exit $code
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+      - name: Build and check
+        shell: bash
+        run: |
+          set +e +o pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tinyasr submodules/tg_owt submodules/tgcalls third-party/widget-sandbox third-party/twidget; do git submodule update --init --depth 1 -- $path; done
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          mkdir -p core-xprojects/calls/build && tar -xzf calls.tgz -C core-xprojects/calls/build
+          export CALLS_DIR="$PWD/core-xprojects/calls/build/x64"
+          if ! test -s "$CALLS_DIR/include/third_party/opus/src/include/opus.h"; then
+            if test -s "$CALLS_DIR/lib/libopus.a"; then
+              (cd core-xprojects/calls && python3 -B -c 'import calls,os,pathlib; v,h=calls.pinned("opus"); out=pathlib.Path(os.environ["CALLS_DIR"]); (out/"build").mkdir(exist_ok=True); calls.unpack(calls.DOWNLOADS["opus"]/("opus-"+v+".tar.gz"),h,out/"build/opus")') || exit 1
+              mkdir -p "$CALLS_DIR/include/third_party/opus/src"
+              if ! test -e "$CALLS_DIR/include/third_party/opus/src/include"; then ln -sfn "$CALLS_DIR/build/opus/include" "$CALLS_DIR/include/third_party/opus/src/include"; fi
+            else
+              python3 -B core-xprojects/calls/opus.py "$RUNNER_TEMP/voice" || exit 1
+              mkdir -p "$CALLS_DIR/include/third_party/opus/src" "$CALLS_DIR/lib"
+              ln -sfn "$RUNNER_TEMP/voice/build/opus/include" "$CALLS_DIR/include/third_party/opus/src/include"
+              cp "$RUNNER_TEMP/voice/lib/libopus.a" "$CALLS_DIR/lib/"
+            fi
+          fi
+          ls -l "$CALLS_DIR/include/third_party/opus/src/include/opus.h" "$CALLS_DIR/lib/libopus.a" || exit 1
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" -w "$GITHUB_WORKSPACE" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$RUNNER_TEMP/engine/native/target/release"  swift:6.4.4-noble bash -c '
+              export PATH="/root/.cargo/bin:$PATH"
+              apt-get update -q >/dev/null && apt-get install -yq python3 curl gcc g++ libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev bubblewrap ca-certificates git cmake gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev >/dev/null 2>&1
+              git config --global --add safe.directory "*"
+              git config --global url."https://github.com/".insteadOf "git@github.com:"
+              python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" && rm -rf "$TELEGRAM_ENGINE/cache" && xvfb-run -a python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --test' > test.log 2>&1; code=$?
+          grep -E ":[0-9]+: error:|^error:|Fatal error|undefined reference|fatal:|panic:|No such file|^(Traceback|.+Exception:)" test.log | sort | uniq -c | sort -rn | head -60
+          grep -E "Executed .* tests|Test Case .*(failed|skipped)" test.log
+          echo "--- tail"; tail -40 test.log
+          exit $code
