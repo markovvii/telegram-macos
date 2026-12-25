@@ -392,11 +392,24 @@ final class AppUpdatesTests: XCTestCase {
         try good.write(to: archive)
         let item = try XCTUnwrap(UpdateFeedReader(Data("<rss><channel>\(self.item(enclosure("1", good)))</channel></rss>".utf8))?.items.first)
         let file = try XCTUnwrap(UpdateArchive.openIntact(archive, item: item, publicKey: key.publicKey))
-        try manager.moveItem(at: archive, to: scratch.appendingPathComponent("moved"))
-        try other.write(to: archive)
+        func replaceArchive() throws {
+            try manager.moveItem(at: archive, to: scratch.appendingPathComponent("moved"))
+            try other.write(to: archive)
+        }
+        #if os(Windows)
+        XCTAssertThrowsError(try manager.moveItem(at: archive, to: scratch.appendingPathComponent("moved"))) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteNoPermission)
+        }
+        #else
+        try replaceArchive()
+        #endif
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         let contents = try UpdateArchive.unpack(file, named: archive.lastPathComponent, into: folder, program: program)
         XCTAssertEqual(try String(contentsOf: contents.root.appendingPathComponent(program), encoding: .utf8), "good")
+        #if os(Windows)
+        try file.close()
+        try replaceArchive()
+        #endif
         XCTAssertNil(UpdateArchive.openIntact(archive, item: item, publicKey: key.publicKey))
     }
 
