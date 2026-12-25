@@ -1,6 +1,7 @@
 ﻿#define Program "Telegram.exe"
 #define Links "org.telegram.LinkHandler"
 #define Data "Telegram Desktop Loom"
+#define SetupKey "Software\Telegram Desktop Loom\Setup"
 
 [Setup]
 AppId={{E33FB9D9-1BD1-41DA-84A1-2FBBD8555101}
@@ -50,8 +51,12 @@ OtherFiles=%1 holds other files. Choose an empty folder.
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[Registry]
+Root: HKCU; Subkey: "{#SetupKey}"; ValueType: string; ValueName: "Folder"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKCU; Subkey: "{#SetupKey}"; ValueType: string; ValueName: "Accounts"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty; Check: NoAccounts
+
 [InstallDelete]
-Type: filesandordirs; Name: "{app}\.telegram-update"
+Type: dirifempty; Name: "{app}\.telegram-update"
 
 [Files]
 Source: "{#Package}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -65,16 +70,28 @@ Name: "{autodesktop}\Telegram"; Filename: "{app}\{#Program}"; Tasks: desktopicon
 Filename: "{app}\{#Program}"; Description: "{cm:LaunchProgram,Telegram}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}"
-Type: filesandordirs; Name: "{localappdata}\{#Data}"
+Type: dirifempty; Name: "{app}\.telegram-update"
 
 [Code]
+function NoAccounts: Boolean;
+begin
+  Result := not DirExists(ExpandConstant('{localappdata}\{#Data}'));
+end;
+
+function Owns(Name: String): Boolean;
+var
+  Folder: String;
+begin
+  Result := RegQueryStringValue(HKCU, '{#SetupKey}', Name, Folder)
+    and (CompareText(Folder, ExpandConstant('{app}')) = 0);
+end;
+
 function HoldsOtherFiles(Folder: String): Boolean;
 var
   Entry: TFindRec;
 begin
   Result := False;
-  if FileExists(Folder + '\{#Program}') or not FindFirst(Folder + '\*', Entry) then
+  if Owns('Folder') or not FindFirst(Folder + '\*', Entry) then
     Exit;
   repeat
     Result := (Entry.Name <> '.') and (Entry.Name <> '..');
@@ -84,7 +101,7 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  if (CompareText(ExpandConstant('{app}'), ExpandConstant('{autopf}\Telegram')) <> 0) and HoldsOtherFiles(ExpandConstant('{app}')) then
+  if HoldsOtherFiles(ExpandConstant('{app}')) then
     Result := FmtMessage(CustomMessage('OtherFiles'), [ExpandConstant('{app}')]);
 end;
 
@@ -123,12 +140,16 @@ end;
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var
   Code: Integer;
+  Folder: String;
 begin
   if Step = usAppMutexCheck then
     WaitUntilClosed;
   if Step <> usUninstall then
     Exit;
-  Exec(ExpandConstant('{app}\{#Program}'), '--remove-data', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Folder := ExpandConstant('{localappdata}\{#Data}');
+  if Owns('Folder') and Owns('Accounts') and FileExists(Folder + '\telegram.folder') then
+    if not Exec(ExpandConstant('{app}\{#Program}'), '--remove-data --root "' + Folder + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      Log('Telegram could not remove its data');
   if OpensThisCopy('tg') then
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\tg');
   if OpensThisCopy('{#Links}.tg') then begin

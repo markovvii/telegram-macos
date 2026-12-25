@@ -25,7 +25,13 @@ public class StandIn {
         string says = Environment.GetEnvironmentVariable("TELEGRAM_SAYS");
         if (says == null) return 0;
         System.IO.File.WriteAllText(says, string.Join(" ", all));
-        return int.Parse(Environment.GetEnvironmentVariable("TELEGRAM_CODE"));
+        int code = int.Parse(Environment.GetEnvironmentVariable("TELEGRAM_CODE"));
+        if (code == 0 && all.Length == 3 && all[0] == "--remove-data" && all[1] == "--root") {
+            System.IO.File.Delete(System.IO.Path.Combine(all[2], "accounts"));
+            System.IO.File.Delete(System.IO.Path.Combine(all[2], "telegram.folder"));
+            System.IO.Directory.Delete(all[2]);
+        }
+        return code;
     }
 }
 """
@@ -57,14 +63,17 @@ class SetupTests(unittest.TestCase):
     def setUpClass(cls):
         if value(application(), "DisplayName") or any(value(rf"Software\Classes\{name}\shell\open\command") for name in LINKS) or DATA.exists():
             raise unittest.SkipTest("an installed Telegram or its accounts would be removed")
-        cls.scratch = tempfile.TemporaryDirectory(prefix="Telegram setup ", ignore_cleanup_errors=True)
+        cls.scratch = tempfile.TemporaryDirectory(prefix="Telegram setup ", dir=os.environ["LOCALAPPDATA"], ignore_cleanup_errors=True)
         cls.folder = Path(cls.scratch.name)
         files = cls.folder / "Telegram-windows"
         (files / "Telegram_Strings.resources").mkdir(parents=True)
         cls.compile(files / "Telegram.exe")
         (files / "Telegram_Strings.resources/en.strings").write_text("strings", "utf-8")
         architecture = package.ARCHITECTURES[os.environ["PROCESSOR_ARCHITECTURE"].lower()]
-        cls.setup = package.windows_setup(APP, SCRIPT, files, architecture, "13.5")
+        cls.data = cls.folder / "Profile"
+        script = cls.folder / SCRIPT.name
+        script.write_text(SCRIPT.read_text("utf-8").replace('#define Data "Telegram Desktop Loom"', rf'#define Data "{cls.folder.name}\Profile"'), "utf-8")
+        cls.setup = package.windows_setup(APP, script, files, architecture, "13.5")
 
     @classmethod
     def tearDownClass(cls):
@@ -92,7 +101,7 @@ class SetupTests(unittest.TestCase):
             program = Path(command.strip('"'))
             self.assertEqual(self.remove(environment), 0)
             end = time.monotonic() + 60
-            while (value(application(), "DisplayName") or any(path.exists() for path in (program.parent, self.menu, self.desktop))) and time.monotonic() < end:
+            while (value(application(), "DisplayName") or any(path.exists() for path in (program, self.menu, self.desktop))) and time.monotonic() < end:
                 time.sleep(0.2)
 
     def register(self, program):
@@ -115,7 +124,6 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(self.desktop.is_file())
         self.assertEqual(value(application(), "DisplayName"), "Telegram")
         self.assertEqual(value(application(), "DisplayVersion"), "13.5")
-        (self.app / "added-by-an-update.dll").write_bytes(b"new")
         (self.app / ".telegram-update").mkdir()
         self.register(self.app / "Telegram.exe")
         self.addCleanup(self.remove_links)
@@ -124,6 +132,16 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(self.menu.exists() or self.desktop.exists())
         self.assertIsNone(value(application(), "DisplayName"))
         self.assertEqual([value(rf"Software\Classes\{name}\shell\open\command") for name in LINKS], [None, None])
+
+    def test_untracked_files_stay(self):
+        self.assertEqual(self.install()[0], 0)
+        letter = self.app / "letter.txt"
+        letter.write_bytes(b"keep")
+        self.uninstall()
+        self.assertEqual(letter.read_bytes(), b"keep")
+        self.assertFalse((self.app / "Telegram.exe").exists())
+        letter.unlink()
+        self.app.rmdir()
 
     def test_links_of_another_copy_stay(self):
         self.assertEqual(self.install()[0], 0)
@@ -156,17 +174,34 @@ class SetupTests(unittest.TestCase):
         self.assertTrue((self.app / "Telegram_Strings.resources/en.strings").is_file())
         self.assertEqual(value(application(), "DisplayName"), "Telegram")
 
-    def test_the_accounts_go_with_the_app_and_a_broken_app_can_be_removed(self):
-        for code in (0, 3):
-            with self.subTest(code=code):
-                self.assertEqual(self.install()[0], 0)
+    def test_only_the_app_removes_its_accounts(self):
+        for existing, marked, code in ((False, True, 0), (False, True, 3), (False, False, 0), (True, True, 0)):
+            with self.subTest(existing=existing, marked=marked, code=code):
+                if not existing:
+                    self.assertEqual(self.install()[0], 0)
+                self.data.mkdir()
+                accounts = self.data / "accounts"
+                accounts.write_bytes(b"keep")
+                marker = self.data / "telegram.folder"
+                if marked:
+                    marker.touch()
+                if existing:
+                    self.assertEqual(self.install()[0], 0)
                 said = self.folder / "said.txt"
-                DATA.mkdir()
-                (DATA / "accounts").write_text("accounts", "utf-8")
                 self.uninstall(TELEGRAM_SAYS=str(said), TELEGRAM_CODE=str(code))
-                self.assertFalse(self.app.exists() or DATA.exists())
-                self.assertEqual(said.read_text("utf-8"), "--remove-data")
-                said.unlink()
+                self.assertFalse(self.app.exists())
+                if marked and not existing:
+                    self.assertEqual(said.read_text("utf-8"), f"--remove-data --root {self.data}")
+                    said.unlink()
+                    if not code:
+                        self.assertFalse(self.data.exists())
+                        continue
+                else:
+                    self.assertFalse(said.exists())
+                self.assertEqual(accounts.read_bytes(), b"keep")
+                accounts.unlink()
+                marker.unlink(missing_ok=True)
+                self.data.rmdir()
 
     @staticmethod
     def compile(program):
@@ -179,6 +214,10 @@ class SetupTests(unittest.TestCase):
         (folder / "letter.txt").write_text("letter", "utf-8")
         self.assertNotEqual(self.install(folder)[0], 0)
         self.assertEqual([path.name for path in folder.iterdir()], ["letter.txt"])
+        self.assertIsNone(value(application(), "DisplayName"))
+        (folder / "Telegram.exe").write_bytes(b"another program")
+        self.assertNotEqual(self.install(folder)[0], 0)
+        self.assertEqual((folder / "Telegram.exe").read_bytes(), b"another program")
         self.assertIsNone(value(application(), "DisplayName"))
 
 
