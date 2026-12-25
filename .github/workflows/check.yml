@@ -1,0 +1,66 @@
+name: The packed app on Windows
+on:
+  push:
+    branches: [codex/check-packed-setup]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [setup]
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-arm64
+          path: C:\p
+          run-id: 51808563693
+          github-token: ${{ github.token }}
+      - name: Start, measure, install and remove
+        shell: pwsh
+        timeout-minutes: 16
+        run: |
+          function Say($text) { $line = "$((Get-Date).ToString('HH:mm:ss')) $text"; Write-Host $line; Add-Content C:\s\progress.txt $line }
+          New-Item -ItemType Directory C:\s, C:\m | Out-Null
+          Get-ChildItem C:\p -Recurse -File | Select-Object FullName, Length | Format-Table -AutoSize
+          $zip = (Get-ChildItem C:\p -Recurse -Filter *.zip)[0].FullName; $setup = (Get-ChildItem C:\p -Recurse -Filter *-setup.exe)[0].FullName
+          Expand-Archive $zip C:\a; $folder = (Get-ChildItem C:\a)[0].FullName; $app = "$folder\Telegram.exe"
+          "unpacked $([int]((Get-ChildItem $folder -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)) MB, files $((Get-ChildItem $folder -Recurse -File).Count)"
+          Get-ChildItem $folder -Recurse -File | Sort-Object Length -Descending | Select-Object -First 15 | ForEach-Object { "{0,7:n1} MB {1}" -f ($_.Length / 1MB), $_.FullName.Substring($folder.Length + 1) }
+          $path = $env:PATH; $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          if ('${{ matrix.part }}' -eq 'pictures') {
+          foreach ($run in @(@('blank', @()), @('general', @('--wait', '10', '--open', 'settings.general')), @('general-smoke', @('--open', 'settings.general', '--wait', '10')), @('night', @('--night', '--open', 'settings.general', '--wait', '10')), @('signin', @('--day', '--wait', '45')), @('chats', @('--day', '--sample', 'C:\m\sample', '--wait', '45')))) {
+            $name = $run[0]; $p = Start-Process $app -ArgumentList (@('--root', "C:\m\$name") + $run[1] + @('--shot', "C:\s\$name.png")) -PassThru -WorkingDirectory C:\m -RedirectStandardError "C:\m\$name.err"
+            $null = $p.Handle
+            if ($name -in 'signin', 'chats') { foreach ($at in 1..4) { Start-Sleep 10; $p.Refresh(); if ($p.HasExited) { break }; "$name $($at * 10) s: private $([int]($p.PrivateMemorySize64 / 1MB)) MB, working $([int]($p.WorkingSet64 / 1MB)) MB, processor $([math]::Round($p.TotalProcessorTime.TotalSeconds, 1)) s, threads $($p.Threads.Count)" } }
+            if (-not $p.WaitForExit(120000)) { "$name still running"; Stop-Process -Id $p.Id }
+            "$name code $($p.ExitCode), picture $((Get-Item "C:\s\$name.png" -ErrorAction SilentlyContinue).Length)"; Get-Content "C:\m\$name.err" -ErrorAction SilentlyContinue | Select-Object -First 4
+          }
+          } else {
+          $home2 = "$env:LOCALAPPDATA\Programs\Telegram"; $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Telegram.lnk"; $keys = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          $quiet = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=en'
+          function Finish($p, $name, $seconds) { $null = $p.Handle; if (-not $p.WaitForExit($seconds * 1000)) { Say "$name still runs after $seconds s"; Get-Process | Where-Object { $_.Path -like '*elegram*' -or $_.Path -like '*\Temp\*' } | ForEach-Object { Say "  $($_.Id) $($_.Path) responding $($_.Responding) title '$($_.MainWindowTitle)'" }; Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = [Drawing.Bitmap]::new($b.Width, $b.Height); [Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save("C:\s\$name.png"); Stop-Process -Id $p.Id -Force }; Say "$name code $($p.ExitCode)" }
+          Say 'install'
+          $p = Start-Process $setup -ArgumentList ($quiet + '/LOG=C:\s\install.log') -PassThru; Finish $p 'install' 180
+          Say "app $(Test-Path "$home2\Telegram.exe"), menu $(Test-Path $menu)"
+          $one = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Telegram' }; Say "listed as $($one.DisplayName) $($one.DisplayVersion) by $($one.Publisher), removal $($one.UninstallString)"
+          $p = Start-Process "$home2\Telegram.exe" -ArgumentList '--root', 'C:\m\installed', '--day', '--wait', '10', '--shot', 'C:\s\installed.png' -PassThru; Finish $p 'app' 90
+          $r = Start-Process "$home2\Telegram.exe" -ArgumentList '--root', 'C:\m\installed' -PassThru; Start-Sleep 12; Say "a copy runs: $(-not $r.HasExited)"
+          $p = Start-Process $setup -ArgumentList ($quiet + '/LOG=C:\s\over.log') -PassThru; Finish $p 'over' 180; Say "old copy ended $($r.HasExited)"
+          if (-not $r.HasExited) { Stop-Process -Id $r.Id -Force }
+          Set-Content "$home2\added-by-update.txt" x
+          $p = Start-Process ($one.UninstallString.Trim('"')) -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=C:\s\remove.log' -PassThru; Finish $p 'remove' 120; $n = 0; while ((Test-Path $home2) -and $n++ -lt 60) { Start-Sleep 1 }
+          Say "folder left $(Test-Path $home2), menu left $(Test-Path $menu), accounts kept $(Test-Path C:\m\installed)"
+          Get-Process | Where-Object { $_.Path -like '*\Telegram*' } | ForEach-Object { Say "still there: $($_.Path)" }
+          }
+          $env:PATH = $path
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: ${{ matrix.part }}
+          path: C:\s
+          retention-days: 7
