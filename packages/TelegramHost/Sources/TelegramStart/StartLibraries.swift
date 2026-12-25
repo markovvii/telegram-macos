@@ -56,13 +56,13 @@ final class StartLibraries {
         return libraries
     }
 
-    init(_ accounts: AccountManager<TelegramAccountManagerTypes>, window: PortableWindow) {
+    init(_ accounts: AccountManager<TelegramAccountManagerTypes>, window: PortableWindow, updates: StartUpdates) {
         self.window = window
         AppHooks.install()
         data = LoomAppDataAppBackend(accountManager: accounts, hooks: LoomAppDataAppHooks(
             theme: AppData.theme, locale: AppData.locale,
             info: { LoomAppInfo(name: "Telegram", channel: "portable", liquidGlass: false) },
-            copy: { AppData.copy($0, toast: $1, call: $2) }, liteModeChanged: AppData.liteModeChanged, features: .single(["assistantTab": false, "plugins": false, "loomDeveloper": false]), speech: AppData.speech, speechCommand: AppData.speechCommand), hostObject: { _, _ in nil })
+            copy: { AppData.copy($0, toast: $1, call: $2) }, liteModeChanged: AppData.liteModeChanged, update: updates.states, updateAction: { [weak updates] in updates?.perform($0) }, features: .single(["assistantTab": false, "plugins": false, "loomDeveloper": false]), speech: AppData.speech, speechCommand: AppData.speechCommand), hostObject: { _, _ in nil })
     }
 
     func unavailable() { LoomAppUI.info(_NSLocalizedString("Error.AnError"), for: window) }

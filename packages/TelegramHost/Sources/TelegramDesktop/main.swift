@@ -13,7 +13,11 @@ import PlatformWindows
 WindowsOutput.prepare()
 #endif
 
-var arguments = Array(CommandLine.arguments.dropFirst())
+func report(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
+
+let given = Array(CommandLine.arguments.dropFirst())
+if TelegramStart.installsUpdate(given, warn: report) { exit(0) }
+var arguments = given
 let markedLinks = TelegramStart.takeMarkedLinks(from: &arguments)
 
 func take(_ name: String) -> String? {
@@ -37,8 +41,6 @@ let production = takeFlag("--production")
 let isDark = takeFlag("--night") ? true : takeFlag("--day") ? false : nil
 let links = markedLinks + TelegramStart.takeLinks(from: &arguments)
 
-func report(_ message: String) { FileHandle.standardError.write(Data((message + "\n").utf8)) }
-
 do {
     #if os(Linux)
     LinuxServices.install(options: LinuxServices.Options(input: WindowInput.start(), codeSigning: StartCodeSigning.make(), callSound: StartCallSound.make()))
@@ -55,7 +57,7 @@ do {
         start.start()
     }
     let finished = try program.run(start.window, title: "Telegram")
-    start.finish()
+    start.finish(restart: given.filter { $0 != "--" && !links.contains($0) })
     exit(finished && start.unopened == nil ? 0 : 1)
 } catch is TelegramStart.LinksHandedOver {
     exit(0)

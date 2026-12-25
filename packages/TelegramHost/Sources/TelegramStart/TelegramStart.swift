@@ -1,3 +1,4 @@
+import AppUpdates
 import AppWiring
 import AuthUI
 import ChatListUI
@@ -39,6 +40,7 @@ public final class TelegramStart {
     private let navigation: LoomNavigationHost
     private let libraries: StartLibraries
     private let settings = UserDefaults.settings
+    private let updates: StartUpdates
     private let subscriptions = DisposableSet()
     private var presence: AccountPresence?
     private var signIn: SignIn?
@@ -60,6 +62,12 @@ public final class TelegramStart {
         return [arguments.removeFirst()]
     }
 
+    public static func installsUpdate(_ arguments: [String], warn: (String) -> Void) -> Bool {
+        guard arguments.first == UpdateInstallation.argument else { return false }
+        do { try StartUpdates.installation.replaceAndRestart(Array(arguments.dropFirst())) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
+        return true
+    }
+
     public init(folder: URL, size: CGSize, isDark: Bool? = nil, usesTestServers: Bool = true, links: [String] = [], warn: @escaping (String) -> Void) throws {
         self.folder = folder
         self.warn = warn
@@ -72,7 +80,8 @@ public final class TelegramStart {
         window = PortableWindow(size: size)
         navigation = LoomNavigationHost(LoomScreenHost(frame: .zero), window)
         navigation.defaultEmpty.barTitle = ""
-        libraries = StartLibraries(shared.accountManager, window: window)
+        updates = StartUpdates(install: { [weak window] in window?.close() })
+        libraries = StartLibraries(shared.accountManager, window: window, updates: updates)
         WindowChrome.install()
         LoomScreenConfiguration.missingLibrary = { [unowned self] in
             warn($0)
@@ -98,6 +107,7 @@ public final class TelegramStart {
         subscriptions.add(language.follow(shared.accountManager))
         followAppearance(isDark)
         if !links.isEmpty { openLinks(links) }
+        updates.start()
     }
 
     private func followAppearance(_ fixed: Bool?) {
@@ -150,9 +160,10 @@ public final class TelegramStart {
         if let signIn { LoomScreens.present(signIn.modal, for: window, style: .sheet.animated(false), replacesSameClass: true, ordersFront: true) }
     }
 
-    public func finish() {
+    public func finish(restart arguments: [String]) {
         settings.synchronize()
         MediaBoxPlaintextLeaseStore.shared.purgeAll()
+        do { try updates.installAfterExit(arguments) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
     }
 
     deinit { subscriptions.dispose() }

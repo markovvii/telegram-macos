@@ -279,7 +279,7 @@ def app_folder(tree):
     return root or sys.exit(f"the app's version is read from {INFORMATION[0]}, which is in no folder at or above {tree}")
 
 
-def app_information(tree, build="Release"):
+def app_information(tree, build="Release", feed=None):
     root = app_folder(tree)
     plist, configuration, project = (root / name.format(build) for name in INFORMATION)
     for path in (configuration, project):
@@ -292,11 +292,14 @@ def app_information(tree, build="Release"):
         block = re.search(rf"^\t\t{one} /\*.*?^\t\t\}};", text, re.M | re.S)
         found = re.search(r'\bMARKETING_VERSION = "?([^";\n]*)"?;', block.group() if block else "")
         versions.append(found.group(1) if found else "")
-    number = plistlib.loads(plist.read_bytes()).get("CFBundleVersion")
+    values = plistlib.loads(plist.read_bytes())
+    number = values.get("CFBundleVersion")
+    updates = {"SUFeedURL": feed, "SUPublicEDKey": only([values.get("SUPublicEDKey", "")], "SUPublicEDKey", plist)} if feed else {}
     return {
         "CFBundleShortVersionString": only(versions, "MARKETING_VERSION for the Telegram target", project),
         "CFBundleVersion": only([] if number is None else [str(number)], "CFBundleVersion", plist),
         "SOURCE": only(re.findall(r"^SOURCE[ \t]*=[ \t]*([^\s/]*)", configuration.read_text("utf-8"), re.M), "SOURCE", configuration),
+        **updates,
     }
 
 
@@ -595,6 +598,7 @@ def main():
     parser.add_argument("output", type=Path, metavar="new folder")
     parser.add_argument("--tree", type=Path, default=Path.cwd(), help="the Swift package to build, with a package.json that names its parts (the current folder)")
     parser.add_argument("--configuration", choices=("debug", "release"), default="release", help="how the programs are built (release)")
+    parser.add_argument("--feed", metavar="address", help="the signed feed where the app looks for updates; without it the app never asks for one")
     parser.add_argument("--smoke", action="store_true", help="unpack the package elsewhere, start it with an empty data folder and check its screenshot; it never signs in, and on Linux it has no network where unshare allows that")
     options = parser.parse_args()
     for tool, hint in TOOLS.items():
@@ -606,7 +610,7 @@ def main():
     if not app.script:
         check_assembler(app.assembled)
     check_paths(app.tree, tempfile.gettempdir())
-    information = app_information(app.tree, options.configuration.capitalize())
+    information = app_information(app.tree, options.configuration.capitalize(), options.feed)
     if SYSTEM == "Windows":
         architecture, swift_folders = swift_target()
         for folder in () if app.script else (*app.crates.values(), app.window["crate"]):
