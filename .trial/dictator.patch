@@ -1,0 +1,485 @@
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift b/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
+index d2dfffa..9c9fd1f 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
+@@ -43,6 +43,18 @@ public enum AIAssistantEncryptedStorage {
+     private typealias Context = (key: Data, previous: Data?, binding: Data, root: String, path: String)
+ 
+     private struct FileStamp: Equatable {
++        #if os(Windows)
++        let version: String
++        let size: Int64
++        let modificationDate: Date
++
++        init?(path: String) {
++            guard let current = Platform.current.regularFiles.version(ofFile: path), let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date else { return nil }
++            version = current.stamp
++            size = current.size
++            modificationDate = modified
++        }
++        #else
+         let device: Int64
+         let inode: UInt64
+         let size: Int64
+@@ -69,12 +81,36 @@ public enum AIAssistantEncryptedStorage {
+         var modificationDate: Date {
+             return Date(timeIntervalSince1970: TimeInterval(modified) + TimeInterval(modifiedNanoseconds) / 1_000_000_000)
+         }
++        #endif
+     }
+ 
+-    private static func stamp(_ path: String) -> FileStamp? {
++    private enum Entry {
++        case missing, unreadable, directory, other
++        case file(FileStamp)
++    }
++
++    private static func entry(_ path: String) -> Entry {
++        #if os(Windows)
++        switch PlatformFiles.kind(URL(fileURLWithPath: path)) {
++        case .missing: return .missing
++        case .directory: return .directory
++        case .file: return FileStamp(path: path).map(Entry.file) ?? .unreadable
++        case .other: return Platform.current.regularFiles.isLink(path) ? .other : .unreadable
++        }
++        #else
+         var info = stat()
+-        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+-        return FileStamp(info)
++        guard lstat(path, &info) == 0 else { return errno == ENOENT ? .missing : .unreadable }
++        switch info.st_mode & S_IFMT {
++        case S_IFREG: return .file(FileStamp(info))
++        case S_IFDIR: return .directory
++        default: return .other
++        }
++        #endif
++    }
++
++    private static func stamp(_ path: String) -> FileStamp? {
++        guard case let .file(stamp) = entry(path) else { return nil }
++        return stamp
+     }
+ 
+     private static func isEncryptedFile(_ file: URL) -> Bool {
+@@ -106,8 +142,8 @@ public enum AIAssistantEncryptedStorage {
+             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-decrypted")
+             if let entries = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                 for entry in entries {
+-                    guard let prefix = entry.lastPathComponent.split(separator: "-").first, let pid = Int32(prefix), pid > 0, pid != getpid() else { continue }
+-                    if kill(pid, 0) != 0, errno == ESRCH { try? FileManager.default.removeItem(at: entry) }
++                    guard let prefix = entry.lastPathComponent.split(separator: "-").first, let pid = Int32(prefix), pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { continue }
++                    if !Platform.current.regularFiles.isProcessRunning(pid) { try? FileManager.default.removeItem(at: entry) }
+                 }
+             }
+             terminationObserver = NotificationCenter.default.addObserver(forName: Platform.current.application.notification(.willTerminate), object: nil, queue: nil) { _ in
+@@ -214,15 +250,7 @@ public enum AIAssistantEncryptedStorage {
+         let flush = unflushedRoots.contains(root)
+         lock.unlock()
+         if flush {
+-            let directory = openForReading(root)
+-            guard directory >= 0 else { return false }
+-            #if canImport(Darwin)
+-            let flushed = fcntl(directory, F_FULLFSYNC) != -1 || fsync(directory) == 0
+-            #else
+-            let flushed = fsync(directory) == 0
+-            #endif
+-            close(directory)
+-            guard flushed else { return false }
++            guard PlatformFiles.synchronize(rootURL) else { return false }
+         }
+         lock.lock()
+         defer { lock.unlock() }
+@@ -275,7 +303,7 @@ public enum AIAssistantEncryptedStorage {
+         defer { lock.unlock() }
+         if keepingOriginal {
+             try FileManager.default.copyItem(at: file, to: target)
+-            #if !canImport(Darwin)
++            #if canImport(Glibc)
+             var info = stat()
+             if lstat(file.path, &info) == 0 {
+                 utimensat(AT_FDCWD, target.path, [info.st_atim, info.st_mtim], AT_SYMLINK_NOFOLLOW)
+@@ -313,14 +341,14 @@ public enum AIAssistantEncryptedStorage {
+         var files: [String: FileStamp] = [:]
+         var pending: [String] = []
+         func visit(_ path: String, file: Bool) -> Bool {
+-            var info = stat()
+-            guard lstat(path, &info) == 0 else { return errno == ENOENT }
+-            switch info.st_mode & S_IFMT {
+-            case S_IFREG:
+-                if file { files[path] = FileStamp(info) }
+-            case S_IFDIR:
++            switch entry(path) {
++            case let .file(stamp):
++                if file { files[path] = stamp }
++            case .directory:
+                 if !file { pending.append(path) }
+-            default:
++            case .unreadable:
++                return false
++            case .missing, .other:
+                 break
+             }
+             return true
+@@ -331,15 +359,12 @@ public enum AIAssistantEncryptedStorage {
+         lock.unlock()
+         var gone: [String] = []
+         for path in reads {
+-            var info = stat()
+-            guard lstat(path, &info) == 0 else {
+-                if errno == ENOENT {
+-                    gone.append(path)
+-                    continue
+-                }
+-                return nil
++            switch entry(path) {
++            case let .file(stamp): files[path] = stamp
++            case .missing: gone.append(path)
++            case .unreadable: return nil
++            case .directory, .other: break
+             }
+-            if info.st_mode & S_IFMT == S_IFREG { files[path] = FileStamp(info) }
+         }
+         if !gone.isEmpty {
+             lock.lock()
+@@ -347,30 +372,23 @@ public enum AIAssistantEncryptedStorage {
+             lock.unlock()
+         }
+         for account in names where account.hasPrefix("account-") {
+-            var info = stat()
+-            guard lstat(root + "/" + account, &info) == 0 else {
+-                if errno == ENOENT { continue }
+-                return nil
++            switch entry(root + "/" + account) {
++            case .directory: break
++            case .unreadable: return nil
++            case .missing, .file, .other: continue
+             }
+-            guard info.st_mode & S_IFMT == S_IFDIR else { continue }
+             guard visit(root + "/" + account + "/agent-hook-events.json", file: true), visit(root + "/" + account + "/ai-assistant", file: false) else { return nil }
+         }
+         while let directory = pending.popLast() {
+             guard let children = listDirectory(directory) else { return nil }
+             for name in children {
+                 let path = directory + "/" + name
+-                var info = stat()
+-                guard lstat(path, &info) == 0 else {
+-                    if errno == ENOENT { continue }
+-                    return nil
+-                }
+-                switch info.st_mode & S_IFMT {
+-                case S_IFDIR:
+-                    pending.append(path)
+-                case S_IFREG where !name.hasPrefix("."):
+-                    files[path] = FileStamp(info)
+-                default:
+-                    break
++                switch entry(path) {
++                case .directory: pending.append(path)
++                case let .file(stamp):
++                    if !name.hasPrefix(".") { files[path] = stamp }
++                case .unreadable: return nil
++                case .missing, .other: break
+                 }
+             }
+         }
+@@ -417,13 +435,14 @@ public enum AIAssistantEncryptedStorage {
+             remember(path, before, root: root, token: token)
+             return true
+         }
+-        return reseal(path, data: data, stamp: before, context: context, previous: previous, token: token)
++        return reseal(file, data: data, stamp: before, context: context, previous: previous, token: token)
+     }
+ 
+-    private static func reseal(_ path: String, data: Data, stamp before: FileStamp, context: Context, previous: Data, token: Data) -> Bool {
++    private static func reseal(_ file: URL, data: Data, stamp before: FileStamp, context: Context, previous: Data, token: Data) -> Bool {
++        let path = file.path
+         let staging = URL(fileURLWithPath: context.root).appendingPathComponent(resealingDirectoryName)
+         let staged = staging.appendingPathComponent(UUID().uuidString)
+-        defer { unlink(staged.path) }
++        defer { PlatformFiles.remove(staged) }
+         do {
+             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+             let plain = try open(data, key: previous, binding: context.binding).data
+@@ -442,12 +461,8 @@ public enum AIAssistantEncryptedStorage {
+         guard !locked, rotationToken(context.root) == token else { return false }
+         guard stamp(path) == before else { return true }
+         rotationHook?("renaming")
+-        guard rename(staged.path, path) == 0 else { return false }
+-        let directory = openForReading((path as NSString).deletingLastPathComponent)
+-        if directory >= 0 {
+-            _ = fsync(directory)
+-            close(directory)
+-        }
++        guard PlatformFiles.move(staged, over: file) else { return false }
++        flushDirectory(file.deletingLastPathComponent())
+         try? FileManager.default.setAttributes([.modificationDate: before.modificationDate], ofItemAtPath: path)
+         unflushedRoots.insert(context.root)
+         if let after = stamp(path) { knownFiles[context.root, default: [:]][path] = after }
+@@ -458,10 +473,7 @@ public enum AIAssistantEncryptedStorage {
+         guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+         for name in names where name.hasPrefix(stagingPrefix) && UUID(uuidString: String(name.dropFirst(stagingPrefix.count))) != nil {
+             lock.lock()
+-            var info = stat()
+-            if lstat(directory.path + "/" + name, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
+-                unlink(directory.path + "/" + name)
+-            }
++            if stamp(directory.path + "/" + name) != nil { PlatformFiles.remove(directory.appendingPathComponent(name)) }
+             lock.unlock()
+         }
+     }
+@@ -719,12 +731,8 @@ public enum AIAssistantEncryptedStorage {
+         if let legacySource {
+             guard (try? Data(contentsOf: file)) == legacySource else { throw Failure.unavailable }
+         }
+-        guard rename(staged.path, file.path) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+-        let directoryDescriptor = openForReading(directory.path)
+-        if directoryDescriptor >= 0 {
+-            _ = fsync(directoryDescriptor)
+-            close(directoryDescriptor)
+-        }
++        guard PlatformFiles.move(staged, over: file) else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
++        flushDirectory(directory)
+         if previousKeys[context.root] != nil, let written = stamp(context.path) {
+             knownFiles[context.root, default: [:]][context.path] = written
+         }
+@@ -771,7 +779,7 @@ public enum AIAssistantEncryptedStorage {
+         do {
+             let data = try read(from: file)
+             if cache == nil {
+-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-decrypted").appendingPathComponent("\(getpid())-" + UUID().uuidString)
++                let directory = FileManager.default.temporaryDirectory.appendingPathComponent("assistant-decrypted").appendingPathComponent("\(ProcessInfo.processInfo.processIdentifier)-" + UUID().uuidString)
+                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                 cache = directory
+             }
+@@ -793,6 +801,11 @@ public enum AIAssistantEncryptedStorage {
+     }
+ }
+ 
+-private func openForReading(_ path: String) -> Int32 {
+-    return open(path, O_RDONLY)
++private func flushDirectory(_ directory: URL) {
++    #if !os(Windows)
++    let descriptor = open(directory.path, O_RDONLY)
++    guard descriptor >= 0 else { return }
++    _ = fsync(descriptor)
++    close(descriptor)
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentClient.swift b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentClient.swift
+index f5bce3b..4bd9680 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentClient.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentClient.swift
+@@ -176,7 +176,11 @@ public struct LocalAgentClient {
+         if isSandboxed {
+             return shared.map { [$0] } ?? []
+         }
++        #if os(Windows)
++        let home = NSHomeDirectory()
++        #else
+         let home = getpwuid(getuid()).flatMap { String(validatingUTF8: $0.pointee.pw_dir) } ?? NSHomeDirectory()
++        #endif
+         let support = (home as NSString).appendingPathComponent("Library/Application Support/AgentHarness/agent.sock")
+         return [support] + (shared.map { [$0] } ?? [])
+     }
+@@ -187,8 +191,7 @@ public struct LocalAgentClient {
+     }
+ 
+     static func isSocket(_ path: String) -> Bool {
+-        var info = stat()
+-        return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFSOCK
++        LocalAgentTelegramBotSource.identity(of: path) != nil
+     }
+ 
+     public init(socketPath: String = LocalAgentClient.defaultSocketPath, requirement: String? = LocalAgentClient.serverRequirement) {
+@@ -1170,6 +1173,9 @@ public struct LocalAgentClient {
+         guard allowed() else {
+             return .failure(.agent(LocalAgentActionError.accessEnded().text))
+         }
++        #if os(Windows)
++        return .failure(.unavailable)
++        #else
+         #if canImport(Glibc)
+         let fd = socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
+         #else
+@@ -1307,6 +1313,7 @@ public struct LocalAgentClient {
+             LocalAgentFileTransfer.note(peer: peer, features: object["features"])
+         }
+         return parsed
++        #endif
+     }
+ 
+     static func parse(_ response: Data) -> Result<(Int, [String: Any]), LocalAgentError> {
+@@ -1324,6 +1331,7 @@ public struct LocalAgentClient {
+     }
+ }
+ 
++#if !os(Windows)
+ private func writeToSocket(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int) -> Int {
+     #if canImport(Darwin)
+     return write(fd, bytes, count)
+@@ -1331,6 +1339,7 @@ private func writeToSocket(_ fd: Int32, _ bytes: UnsafeRawPointer, _ count: Int)
+     return send(fd, bytes, count, Int32(MSG_NOSIGNAL))
+     #endif
+ }
++#endif
+ 
+ final class LocalAgentLineReader {
+     private var pending = Data()
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentFileTransfer.swift b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentFileTransfer.swift
+index 4dcb760..30313e5 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentFileTransfer.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentFileTransfer.swift
+@@ -218,6 +218,16 @@ public struct LocalAgentTransferFolder: Equatable {
+         self.url = url
+     }
+ 
++    #if os(Windows)
++    public func write(_ payload: LocalAgentPayload) -> LocalAgentTransferRef? { nil }
++
++    public func read(_ ref: LocalAgentTransferRef, limit: Int, consume: Bool = true, into sink: (UnsafeRawBufferPointer) -> Bool) -> LocalAgentTransferError? { .unavailable }
++
++    public func remove(_ name: String) {}
++
++    @discardableResult
++    public func sweep(olderThan age: TimeInterval = LocalAgentFileTransfer.maxAge, now: Date = Date()) -> Int { 0 }
++    #else
+     func openDirectory(create: Bool) -> Int32? {
+         let path = url.path
+         #if !canImport(Darwin)
+@@ -378,6 +388,8 @@ public struct LocalAgentTransferFolder: Equatable {
+         return nil
+     }
+ 
++    #endif
++
+     public func data(_ ref: LocalAgentTransferRef, limit: Int) -> Result<Data, LocalAgentTransferError> {
+         var result = Data(capacity: min(ref.bytes, limit, LocalAgentTransferRef.maximumBytes))
+         if let problem = read(ref, limit: limit, into: { result.append($0.bindMemory(to: UInt8.self)); return true }) {
+@@ -386,6 +398,7 @@ public struct LocalAgentTransferFolder: Equatable {
+         return .success(result)
+     }
+ 
++    #if !os(Windows)
+     public func remove(_ name: String) {
+         guard LocalAgentTransferRef.isValidName(name), let directory = openDirectory(create: false) else {
+             return
+@@ -423,6 +436,7 @@ public struct LocalAgentTransferFolder: Equatable {
+         }
+         return removed
+     }
++    #endif
+ }
+ 
+ public struct LocalAgentPeerIdentity: Hashable {
+@@ -765,6 +779,7 @@ public enum LocalAgentFileTransfer {
+     }
+ }
+ 
++#if !os(Windows)
+ private func readBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
+     return read(fd, buffer, count)
+ }
+@@ -772,3 +787,4 @@ private func readBytes(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count:
+ private func writeBytes(_ fd: Int32, _ bytes: UnsafeRawBufferPointer) -> Int {
+     return write(fd, bytes.baseAddress, bytes.count)
+ }
++#endif
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentPeerTrust.swift b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentPeerTrust.swift
+index 03f0e6a..0fc95fa 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentPeerTrust.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentPeerTrust.swift
+@@ -7,7 +7,7 @@ final class LocalAgentPeerTrust {
+     static let lifetime: TimeInterval = 60
+ 
+     struct Peer: Hashable {
+-        let pid: pid_t
++        let pid: Int32
+         let pidVersion: UInt32
+         let requirement: String
+     }
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentSocketWatcher.swift b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentSocketWatcher.swift
+index 788fa31..00e53ec 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentSocketWatcher.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentSocketWatcher.swift
+@@ -15,7 +15,7 @@ final class LocalAgentSocketWatcher {
+     private let queue: DispatchQueue
+     private let changed: () -> Void
+     private var source: PlatformObservation?
+-    private var watched: (path: String, device: dev_t, inode: ino_t)?
++    private var watched: (path: String, device: UInt64, inode: UInt64)?
+     private var cancelled = false
+ 
+     init(path: String, queue: DispatchQueue = DispatchQueue(label: "LocalAgentSocketWatcher", qos: .utility), changed: @escaping () -> Void) {
+@@ -29,9 +29,11 @@ final class LocalAgentSocketWatcher {
+     }
+ 
+     func start() {
++        #if !os(Windows)
+         queue.async { [weak self] in
+             self?.update()
+         }
++        #endif
+     }
+ 
+     func cancel() {
+@@ -51,16 +53,16 @@ final class LocalAgentSocketWatcher {
+     }
+ 
+     static func isSocket(_ path: String) -> Bool {
+-        var info = stat()
+-        return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFSOCK
++        LocalAgentClient.isSocket(path)
+     }
+ 
+-    static func nearestDirectory(of path: String) -> (path: String, device: dev_t, inode: ino_t)? {
++    static func nearestDirectory(of path: String) -> (path: String, device: UInt64, inode: UInt64)? {
++        #if !os(Windows)
+         var directory = (path as NSString).deletingLastPathComponent
+         while !directory.isEmpty {
+             var info = stat()
+             if stat(directory, &info) == 0, (info.st_mode & S_IFMT) == S_IFDIR {
+-                return (directory, info.st_dev, info.st_ino)
++                return (directory, UInt64(truncatingIfNeeded: info.st_dev), UInt64(info.st_ino))
+             }
+             let parent = (directory as NSString).deletingLastPathComponent
+             if parent == directory {
+@@ -68,6 +70,7 @@ final class LocalAgentSocketWatcher {
+             }
+             directory = parent
+         }
++        #endif
+         return nil
+     }
+ 
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentTelegramBot.swift b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentTelegramBot.swift
+index e6c67eb..80898b6 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/LocalAgentTelegramBot.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/LocalAgentTelegramBot.swift
+@@ -113,8 +113,8 @@ public final class LocalAgentTelegramBotSource {
+     public static let settleDelay: TimeInterval = 0.5
+ 
+     struct SocketIdentity: Equatable {
+-        let device: dev_t
+-        let inode: ino_t
++        let device: UInt64
++        let inode: UInt64
+     }
+ 
+     private let lock = NSLock()
+@@ -227,11 +227,15 @@ public final class LocalAgentTelegramBotSource {
+     }
+ 
+     static func identity(of path: String) -> SocketIdentity? {
++        #if os(Windows)
++        return nil
++        #else
+         var info = stat()
+         guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFSOCK else {
+             return nil
+         }
+-        return SocketIdentity(device: info.st_dev, inode: info.st_ino)
++        return SocketIdentity(device: UInt64(truncatingIfNeeded: info.st_dev), inode: UInt64(info.st_ino))
++        #endif
+     }
+ 
+     private func performFetch() {
