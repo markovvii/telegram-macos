@@ -1,0 +1,52 @@
+name: The setup program for Windows
+on:
+  push:
+    branches: [codex/check-setup]
+permissions:
+  contents: read
+concurrency:
+  group: check-setup
+  cancel-in-progress: true
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install, start, replace and uninstall
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem "C:\Program Files*\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $found) { choco install innosetup -y --no-progress | Select-Object -Last 4 }
+          Get-ChildItem "C:\Program Files*\Inno Setup *\ISCC.exe" | ForEach-Object { "$($_.FullName) $($_.VersionInfo.ProductVersion)" }
+          Get-ChildItem "C:\Program Files*\Inno Setup *\Languages" | ForEach-Object Name | Join-String -Separator " "
+          python --version
+          python -B tools/package-app/test_setup.py -v
+      - name: Pictures
+        if: matrix.os == 'windows-2022'
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          New-Item -ItemType Directory C:\s, C:\f\Telegram-windows | Out-Null
+          Copy-Item $env:SystemRoot\System32\whoami.exe C:\f\Telegram-windows\Telegram.exe
+          Set-Content make.py "import sys; sys.path.insert(0, 'tools/package-app'); import package, test_setup as t; from pathlib import Path; print('\n' + str(package.windows_setup(t.APP, t.SCRIPT, Path('C:/f/Telegram-windows'), package.ARCHITECTURES['amd64'], '13.5')))"
+          python -B make.py; $setup = 'C:\f\Telegram-windows-setup.exe'; Test-Path $setup
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $keys = New-Object -ComObject WScript.Shell
+          function Shot($name) { $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = [Drawing.Bitmap]::new($b.Width, $b.Height); [Drawing.Graphics]::FromImage($m).CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save("C:\s\$name.png"); Get-Process | Where-Object MainWindowTitle | ForEach-Object { "$name window: $($_.MainWindowTitle)" } }
+          $p = Start-Process $setup -PassThru; Start-Sleep 7; Shot 'language'; $keys.SendKeys('{ENTER}'); Start-Sleep 4; foreach ($page in 'folder', 'menu', 'tasks', 'ready') { Shot $page; $keys.SendKeys('%n'); Start-Sleep 2 }
+          Get-Process | Where-Object { $_.Path -like '*setup*' } | Stop-Process -Force
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT', '/LANG=en' -PassThru; $null = $p.Handle; $null = $p.WaitForExit(60000); "installed $($p.ExitCode)"
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\Telegram\unins000.exe" -PassThru; $null = $p.Handle; Start-Sleep 5; Shot 'sure'; $keys.SendKeys('y'); Start-Sleep 6; Shot 'done'; $keys.SendKeys('{ENTER}'); $null = $p.WaitForExit(20000); "removed $($p.ExitCode), left $(Test-Path "$env:LOCALAPPDATA\Programs\Telegram")"
+          Get-Process | Where-Object { $_.Path -like '*unins*' } | Stop-Process -Force
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled() && matrix.os == 'windows-2022'"
+        with:
+          name: pictures
+          path: C:\s
+          retention-days: 7
