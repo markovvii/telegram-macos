@@ -3,9 +3,11 @@ import ChatHistoryModel
 import ChatModeTypes
 import ColorPalette
 import Foundation
+import ImageDecodeXPC
 import InAppSettings
 import LocalAgent
 import LoomUI
+import OnDeviceSpeech
 import PlatformServices
 import Postbox
 import SettingsUI
@@ -48,6 +50,9 @@ public func installAssistantAccountActions() {
     AppActions.register(.localAgentSetAutoDownload) { localAgentSetAutoDownload($0, enabled: $1.0, rules: $1.1) }
     AppActions.register(.localAgentActiveDownloads) { context, _ in localAgentActiveDownloads(context) }
     AppActions.register(.localAgentDownloadControl, localAgentDownloadControl)
+    AppActions.register(.localAgentStartDownload, localAgentStartDownload)
+    AppActions.register(.localAgentRevealDownload, localAgentRevealDownload)
+    AppActions.register(.localAgentRecognizeText, localAgentRecognizeText)
     AppActions.register(.localAgentDoNotTranslateRead) { context, _ in (baseAppSettings(accountManager: context.sharedContext.accountManager) |> take(1)) |> map(\.doNotTranslate) }
     AppActions.register(.localAgentDoNotTranslateWrite) { context, languages in updateBaseAppSettingsInteractively(accountManager: context.sharedContext.accountManager) { $0.withUpdatedDoNotTranslate(languages) } }
 }
@@ -247,5 +252,67 @@ private func localAgentSetAutoDownload(_ context: any AccountContextProtocol, en
         }
         let updated = settings.withUpdatedCategories(categories)
         return enabled.map { updated.withUpdatedAutomaticDownload($0) } ?? updated
+    }
+}
+
+private var agentDownloadFetches: [MessageId: Disposable] = [:]
+
+public func agentLoadMessage(_ context: any AccountContextProtocol, _ messageId: MessageId) -> Signal<Message?, NoError> {
+    context.engine.messages.loadChatMessage(messageId) |> `catch` { _ in .single(nil) }
+}
+
+private func loadAgentMediaFile(_ context: any AccountContextProtocol, _ messageId: MessageId) -> Signal<(Message, TelegramMediaFile)?, NoError> {
+    (agentLoadMessage(context, messageId) |> deliverOnMainQueue) |> map { message in
+        guard let message, let file = message.effectiveMedia.compactMap({ $0 as? TelegramMediaFile }).first else { return nil }
+        return (message, file)
+    }
+}
+
+private func localAgentStartDownload(_ context: any AccountContextProtocol, _ messageId: MessageId) -> Signal<LocalAgentDownloadStart, NoError> {
+    loadAgentMediaFile(context, messageId) |> map { item -> LocalAgentDownloadStart in
+        guard let (message, file) = item else { return .noFile }
+        let name = file.fileName ?? "file"
+        if context.account.postbox.mediaBox.completedResourceStoragePath(file.resource) != nil { return .alreadyDownloaded(name: name) }
+        agentDownloadFetches[messageId]?.dispose()
+        agentDownloadFetches[messageId] = messageMediaFileInteractiveFetched(context: context, messageId: messageId, messageReference: .init(message), file: file, userInitiated: true).start(completed: {
+            DispatchQueue.main.async { agentDownloadFetches.removeValue(forKey: messageId) }
+        })
+        return .started(name: name, size: file.size)
+    }
+}
+
+private func localAgentRevealDownload(_ context: any AccountContextProtocol, _ messageId: MessageId) -> Signal<Bool, NoError> {
+    loadAgentMediaFile(context, messageId) |> map { item -> Bool in
+        guard let (_, file) = item, context.account.postbox.mediaBox.completedResourceStoragePath(file.resource) != nil else { return false }
+        showInFinder(file, account: context.account)
+        return true
+    }
+}
+
+private func localAgentRecognizeText(_ context: any AccountContextProtocol, messageId: MessageId) -> Signal<LocalAgentRecognition?, NoError> {
+    guard #available(macOS 10.15, *) else { return .single(nil) }
+    let mediaBox = context.account.postbox.mediaBox
+    return agentLoadMessage(context, messageId) |> mapToSignal { message -> Signal<LocalAgentRecognition?, NoError> in
+        guard let message, let image = message.effectiveMedia.compactMap({ $0 as? TelegramMediaImage }).first, let representation = largestImageRepresentation(image.representations) else { return .single(nil) }
+        let reference = ImageMediaReference.message(message: MessageReference(message), media: image).resourceReference(representation.resource)
+        let loaded = Signal<String, NoError> { subscriber in
+            let fetch = fetchedMediaResource(mediaBox: mediaBox, userLocation: .peer(message.id.peerId), userContentType: .image, reference: reference).start()
+            let data = (mediaBox.resourceData(representation.resource) |> filter { $0.complete } |> take(1)).start(next: {
+                subscriber.putNext($0.storagePath)
+                subscriber.putCompletion()
+            })
+            return ActionDisposable { fetch.dispose(); data.dispose() }
+        }
+        return (loaded |> deliverOn(Queue(queue: ImageDecodeClient.synchronousQueue))) |> mapToSignal { path -> Signal<LocalAgentRecognition?, NoError> in
+            guard let imageData = MediaBoxContent.read(path: path), let source = remoteImageSourceCreateWithData(imageData), let cgImage = remoteImageSourceCreateImageAtIndex(source, 0, nil) else { return .single(nil) }
+            let recognized: Signal<TextRecognizing.Result?, NoError> = (TextRecognizing.recognize(cgImage, postbox: context.account.postbox, stableId: image.imageId, failsWhenUnavailable: true) |> map(Optional.init)) |> `catch` { _ in .single(nil) }
+            return recognized |> mapToSignal { result -> Signal<LocalAgentRecognition?, NoError> in
+                guard let result else { return .single(nil) }
+                if case let .finish(_, text, barcodes) = result {
+                    return .single(LocalAgentRecognition(lines: text.map(\.text), codes: barcodes.map(\.payload)))
+                }
+                return .complete()
+            }
+        }
     }
 }

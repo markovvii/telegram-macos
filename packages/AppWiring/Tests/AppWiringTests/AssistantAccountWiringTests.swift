@@ -23,6 +23,9 @@ final class AssistantAccountWiringTests: XCTestCase {
         XCTAssertTrue(AppActions.isRegistered(.localAgentSetAutoDownload))
         XCTAssertTrue(AppActions.isRegistered(.localAgentActiveDownloads))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDownloadControl))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentStartDownload))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentRevealDownload))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentRecognizeText))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateRead))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateWrite))
     }
