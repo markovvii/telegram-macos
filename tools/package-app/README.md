@@ -42,4 +42,14 @@ A `package.json` in `--tree` names what goes in:
 
 The app has to understand `--compile <folder>`, `--root <folder>` and `--shot <file>`.
 
-Tests: `python3 -B tools/package-app/test_package.py`.
+## Release a build
+
+`release.py` signs the packages of one build and writes the feed that updates the installed apps:
+
+```sh
+python3 -B tools/package-app/release.py Telegram-windows-x86_64.zip Telegram-linux-x86_64.tar.gz --key <private key> --address https://<folder of the packages> --notes notes.txt
+```
+
+It signs with `buildbox/ed25519-sign.swift`, like the Mac build, so it runs on a Mac. The packages have to be made with `--feed`. It stops before it signs anything when their build, version, feed or public key differ, when two are for the same system, or when the private key is not the one that the packages expect. It uploads nothing: upload the packages first and `versions.xml` last.
+
+Tests: `python3 -B tools/package-app/test_package.py` and `python3 -B tools/package-app/test_release.py`. The second one signs with a new key on a Mac and with a stand-in elsewhere.
