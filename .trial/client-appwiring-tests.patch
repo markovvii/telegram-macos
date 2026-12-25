@@ -1,0 +1,28 @@
+diff --git a/packages/AppWiring/Tests/AppWiringTests/DataWiringTests.swift b/packages/AppWiring/Tests/AppWiringTests/DataWiringTests.swift
+--- a/packages/AppWiring/Tests/AppWiringTests/DataWiringTests.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/DataWiringTests.swift
+@@ -122,9 +122,8 @@
+     func testTheTimerForExistingChatsAsksWhichOnes() throws {
+         watch("share.modal")
+         let context = try account()
+-        var hooks = context.hooks, picked: [[PeerId]] = []
+-        hooks.connectSettings(context)
+-        hooks.pickAutoremoveChats(86400) { picked.append($0); return .complete() }
++        var picked: [[PeerId]] = []
++        context.hooks.pickAutoremoveChats(86400) { picked.append($0); return .complete() }
+         waitUntil("The window for choosing chats opens") { !OpenedScreen.opened.isEmpty }
+         let share: ShareObject = try XCTUnwrap(OpenedScreen.opened.first?.native("share"))
+         XCTAssertEqual((share as? ShareAutoDeletionPicker)?.autoDeletionTimeout, 86400)
+diff --git a/packages/AppWiring/Tests/AppWiringTests/SettingsWiringTests.swift b/packages/AppWiring/Tests/AppWiringTests/SettingsWiringTests.swift
+--- a/packages/AppWiring/Tests/AppWiringTests/SettingsWiringTests.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/SettingsWiringTests.swift
+@@ -21,7 +21,8 @@
+         XCTAssertNotNil(SettingsHooks.shared.makeDrawnChatPreview(context, false))
+         XCTAssertNotNil(SettingsHooks.shared.makeThemeChatPreview(context, true))
+         XCTAssertTrue(AppActions.isRegistered(.settingsDownloadAndApplyCloudTheme))
+-        XCTAssertNotNil(context.hooks.solarTimes(52.5, 13.4).asRecord?["sunset"])
++        guard case let .record(times) = context.hooks.solarTimes(52.5, 13.4) else { return XCTFail("Missing solar times") }
++        XCTAssertNotNil(times["sunset"])
+     }
+ 
+     func testAnAvatarFindsItsPersonWithoutThePageHandingItOver() throws {

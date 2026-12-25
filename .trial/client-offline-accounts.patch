@@ -1,0 +1,15 @@
+diff --git a/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift b/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
+--- a/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
+@@ -44,7 +44,10 @@
+     }
+ 
+     convenience init(_ offline: OfflineAccount, window: PlatformWindow, environment: LoomUIEnvironment, navigation: LoomNavigationHost) {
+-        self.init(offline.account, shared: WiredShared(accountManager: offline.manager), window: window, environment: environment)
++        let shared = WiredShared(accountManager: offline.manager)
++        shared.openAccounts(with: .init(open: { _ in .complete() }, openSignIn: { _ in .complete() }, setup: { _ in },
++                                        cleanup: { .complete() }, signsInToTest: true))
++        self.init(offline.account, shared: shared, window: window, environment: environment)
+         bindings = AccountContextBindings(rootNavigation: { navigation })
+     }
+ 
