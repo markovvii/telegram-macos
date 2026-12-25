@@ -92,8 +92,19 @@ public final class UpdateInstallation {
         try write(Journal(phase: .replacing, build: build, root: root.lastPathComponent, files: files.filter { $0 != program } + [program], leftovers: installed.filter { !current.contains($0) }), preparedFile)
     }
 
-    private func move(_ source: URL, to target: URL) throws {
+    private func move(_ source: URL, to target: URL, restoringProgram: Bool = false) throws {
         try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(Windows)
+        if restoringProgram {
+            // A handle to either executable can briefly prevent renaming it during rollback.
+            for _ in 1 ..< 40 {
+                do { return try manager.moveItem(at: source, to: target) }
+                catch let error as CocoaError where error.code == .fileWriteNoPermission {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+            }
+        }
+        #endif
         try manager.moveItem(at: source, to: target)
     }
 
@@ -126,8 +137,8 @@ public final class UpdateInstallation {
         for file in journal.files + journal.leftovers {
             let live = folder.appendingPathComponent(file), old = kept.appendingPathComponent(file), new = root.appendingPathComponent(file)
             let isNew = !manager.fileExists(atPath: new.path) && !journal.leftovers.contains(file)
-            if isNew, manager.fileExists(atPath: live.path) { try? move(live, to: new) }
-            if manager.fileExists(atPath: old.path) { isWhole = (try? move(old, to: live)) != nil && isWhole }
+            if isNew, manager.fileExists(atPath: live.path) { try? move(live, to: new, restoringProgram: file == program) }
+            if manager.fileExists(atPath: old.path) { isWhole = (try? move(old, to: live, restoringProgram: file == program)) != nil && isWhole }
         }
         if isWhole { try? manager.removeItem(at: journalFile) }
     }

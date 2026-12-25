@@ -387,6 +387,27 @@ final class AppUpdatesTests: XCTestCase {
         XCTAssertFalse(installation.recover())
     }
 
+    #if os(Windows)
+    func testRollbackWaitsForTheOldProgramToBeReleased() throws {
+        try write([program: "1"], to: app)
+        let installation = try prepared([program: "2"], build: "2")
+        try installation.replace()
+        var journal = try XCTUnwrap(installation.journal)
+        journal.phase = .replacing
+        try JSONEncoder().encode(journal).write(to: installation.work.appendingPathComponent("journal.json"))
+
+        let old = installation.work.appendingPathComponent("old/" + program)
+        let handle = try XCTUnwrap(Platform.current.regularFiles.openReadOnly(old.path, maximumBytes: 1))
+        XCTAssertThrowsError(try manager.moveItem(at: old, to: scratch.appendingPathComponent("moved"))) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteNoPermission)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { try? handle.close() }
+        XCTAssertTrue(installation.recover())
+        XCTAssertEqual(read(program), "1")
+        XCTAssertNil(installation.journal)
+    }
+    #endif
+
     func testTheCheckedArchiveIsTheOneThatIsUnpacked() throws {
         let good = try pack([program: "good"]), other = try pack([program: "other"]), archive = scratch.appendingPathComponent("archive"), folder = scratch.appendingPathComponent("new")
         try good.write(to: archive)
@@ -451,6 +472,8 @@ final class AppUpdatesTests: XCTestCase {
             XCTAssertEqual(lines.prefix(2), ["100 starts a link", "101 starts a link"], behaviour)
             XCTAssertEqual(Set(lines.dropFirst(2)), ["100 starts a link", "100 stays: notReplaced"], behaviour)
             XCTAssertEqual(["build", "stays"].map(read), ["100", "mine"], behaviour)
+            XCTAssertTrue(manager.fileExists(atPath: app.appendingPathComponent(program).path), behaviour)
+            XCTAssertNil(installation.journal, behaviour)
             XCTAssertEqual(installation.refused, ["101"], behaviour)
             XCTAssertEqual(installation.refused(at: Date(timeIntervalSinceNow: UpdateInstallation.refusalPeriod + 1)), [], behaviour)
             Thread.sleep(forTimeInterval: 0.5)
