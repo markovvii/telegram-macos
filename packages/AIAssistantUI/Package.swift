@@ -19,16 +19,24 @@ let sharedTargets: [Target] = [
     .plugin(name: "WidgetHTMLPlugin", capability: .buildTool(), dependencies: ["WidgetHTMLCompiler"]),
 ]
 
+#if os(Windows)
+let duckMemory: [Target] = []
+let duckTests = ["AIDuckRemoteTestCase.swift", "AIDuckRemoteTests.swift"]
+#else
+let duckMemory: [Target] = portableOnly ? [.target(name: "DuckMemory", path: "Tests/DuckMemory")] : []
+let duckTests: [String] = []
+#endif
+
 let package: Package
 if portableOnly && engine.isEmpty {
 package = Package(
     name: "AIAssistantUI",
     dependencies: [.package(path: "../Loom"), .package(path: "../PlatformServices")],
-    targets: sharedTargets + [
+    targets: sharedTargets + duckMemory + [
         .target(name: "AIAssistantUI", dependencies: ["AssistantMotion", .product(name: "LoomCore", package: "Loom"), .product(name: "LoomWireBytes", package: "Loom"), "PlatformServices"],
                 path: "Sources/AIAssistantUI/DuckWire"),
-        .target(name: "DuckMemory", path: "Tests/DuckMemory"),
-        .testTarget(name: "AIAssistantUITests", dependencies: ["AIAssistantUI", "DuckMemory", "PlatformServices"], path: "Tests/AIAssistantUITests/DuckWire"),
+        .testTarget(name: "AIAssistantUITests", dependencies: ["AIAssistantUI", "PlatformServices"] + duckMemory.map { .target(name: $0.name) },
+                    path: "Tests/AIAssistantUITests/DuckWire", exclude: duckTests),
     ]
 )
 } else {
@@ -36,13 +44,6 @@ let macOnlyTests = [
     "AIAssistantArtworkTests.swift", "AIDuckRemoteImageTests.swift", "AIFloatingBubbleHostTests.swift",
     "AIFloatingContextDropTests.swift", "AIFloatingPanelHostTests.swift", "AIFloatingSwapRevealTests.swift",
 ]
-#if os(Windows)
-let duckMemory: [Target] = []
-let duckTests = ["DuckWire"]
-#else
-let duckMemory: [Target] = portableOnly ? [.target(name: "DuckMemory", path: "Tests/DuckMemory")] : []
-let duckTests: [String] = []
-#endif
 let deps: [(String, String)] = [
     ("DocumentXPC", "../DocumentXPC"),
     ("MediaDecodeXPC", "../MediaDecodeXPC"),
@@ -101,7 +102,7 @@ package = Package(
                 .product(name: "TelegramTheme", package: "TelegramTheme"),
             ] + duckMemory.map { .target(name: $0.name) },
             path: "Tests/AIAssistantUITests",
-            exclude: portableOnly ? macOnlyTests + duckTests : [])
+            exclude: portableOnly ? macOnlyTests + duckTests.map { "DuckWire/" + $0 } : [])
     ]
 )
 }

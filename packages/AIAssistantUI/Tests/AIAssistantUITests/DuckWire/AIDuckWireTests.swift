@@ -101,6 +101,11 @@ final class AIDuckWireTests: XCTestCase {
         XCTAssertTrue(broken.broken)
     }
 
+    #if os(Windows)
+    func testSendingWithoutASocketFails() {
+        XCTAssertFalse(DuckWire.send(-1, DuckWire.encode(messages[0])))
+    }
+    #else
     private static func rightsControl(passing descriptors: [Int32], declaredLength: Int? = nil) -> [UInt8] {
         let length = MemoryLayout<cmsghdr>.size + descriptors.count * MemoryLayout<Int32>.size
         let mask = MemoryLayout<cmsghdr>.alignment - 1
@@ -282,5 +287,6 @@ final class AIDuckWireTests: XCTestCase {
         close(pair[1])
         XCTAssertFalse(DuckWire.send(pair[0], DuckWire.encode(messages[0])))
     }
+    #endif
     #endif
 }

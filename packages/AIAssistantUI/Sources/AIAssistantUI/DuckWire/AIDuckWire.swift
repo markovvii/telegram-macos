@@ -1,15 +1,15 @@
 import Foundation
 import LoomWireBytes
 
+#if !os(Windows)
 private func sendBytes(_ socket: Int32, _ bytes: [UInt8]) -> Int {
-    #if os(Windows)
-    return -1
-    #elseif os(Linux)
+    #if os(Linux)
     return send(socket, bytes, bytes.count, Int32(MSG_NOSIGNAL))
     #else
     return send(socket, bytes, bytes.count, 0)
     #endif
 }
+#endif
 
 enum DuckWire {
     static let version: UInt16 = 1
@@ -235,6 +235,15 @@ enum DuckWire {
         }
     }
 
+    #if os(Windows)
+    static func send(_ fd: Int32, _ data: Data) -> Bool {
+        return data.isEmpty
+    }
+
+    static func receive(_ fd: Int32, into framer: inout Framer, descriptors: inout [Int32]) -> Int {
+        return -1
+    }
+    #else
     static func send(_ fd: Int32, _ data: Data) -> Bool {
         var pending = [UInt8](data)
         while !pending.isEmpty {
@@ -250,11 +259,6 @@ enum DuckWire {
         return true
     }
 
-    #if os(Windows)
-    static func receive(_ fd: Int32, into framer: inout Framer, descriptors: inout [Int32]) -> Int {
-        return -1
-    }
-    #else
     static func passedDescriptors(in control: [UInt8], length receivedLength: Int, truncated: Bool) -> (descriptors: [Int32], valid: Bool) {
         guard receivedLength > 0 else { return ([], receivedLength == 0 && !truncated) }
         var passed: [Int32] = []
