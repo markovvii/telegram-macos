@@ -1,0 +1,65 @@
+name: Removing the app on Linux
+on:
+  push:
+    branches: [codex/check-remove-app]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: check-remove-app
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+      - name: Build and check
+        shell: bash
+        run: |
+          set +e +o pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tg_owt submodules/tgcalls third-party/widget-sandbox third-party/twidget; do git submodule update --init --depth 1 -- $path; done
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          mkdir -p core-xprojects/calls/build && tar -xzf calls.tgz -C core-xprojects/calls/build
+          cat > "$RUNNER_TEMP/remove-check.sh" <<'CHECK'
+          set +e
+          eval "$(printf 'test\n' | gnome-keyring-daemon --unlock --components=secrets)"; sleep 2
+          mkdir -p /h /u && export HOME=/h && unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME
+          keys() { secret-tool search --all --unlock service org.telegram.database.device-key.v1 2>&1 | grep -c "^\[/"; }
+          left() { (cd /h && find . -path ./.local/share/keyrings -prune -o -mindepth 1 -print | sort | head -40); }
+          tar -xzf Telegram-linux-x86_64.tar.gz -C /u; A="/u/Telegram-linux-x86_64"; "$A/add-to-menu"
+          start() { timeout 120 "$1/Telegram" --day --wait 6 --open settings.general --shot /h/shot.png; echo "start $1: code $?"; rm -f /h/shot.png; }
+          start "$A"; echo "== after the first start, keys $(keys)"; left; cat /h/.config/mimeapps.list
+          mv "$A" "/u/100% moved"; B="/u/100% moved"; grep Exec /h/.local/share/applications/telegram.desktop; start "$B"; echo "== after the move"; grep Exec /h/.local/share/applications/telegram.desktop
+          "$B/Telegram" --day --wait 40 --shot /h/shot.png & sleep 15; "$B/uninstall" --remove-data; echo "while it runs: code $?"; wait; rm -f /h/shot.png
+          cp -r "$B" /u/kept; "$B/uninstall"; echo "keep the accounts: code $?, folder left $([ -e "$B" ] && echo yes || echo no), keys $(keys)"; left
+          /u/kept/add-to-menu; start /u/kept; echo mine > /u/kept/mine.txt; /u/kept/uninstall --remove-data; echo "remove everything: code $?, keys $(keys)"; find /u -mindepth 1; echo "== left"; left; cat /h/.config/mimeapps.list
+          CHECK
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" -w "$GITHUB_WORKSPACE" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$RUNNER_TEMP/engine/native/target/release"  -v "$RUNNER_TEMP/remove-check.sh:/remove-check.sh" swift:6.4.4-noble bash -c '
+              export PATH="/root/.cargo/bin:$PATH"
+              apt-get update -q >/dev/null && apt-get install -yq python3 curl gcc g++ libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev bubblewrap ca-certificates git cmake gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev >/dev/null 2>&1
+              git config --global --add safe.directory "*"
+              git config --global url."https://github.com/".insteadOf "git@github.com:"
+              xvfb-run -a python3 -B tools/package-app/package.py --tree packages/TelegramHost --smoke Telegram-linux-x86_64 && apt-get install -yq dbus gnome-keyring libsecret-tools libglib2.0-bin >/dev/null 2>&1 && dbus-run-session -- xvfb-run -a bash /remove-check.sh' > test.log 2>&1; code=$?
+          grep -E "error:|Fatal|crash|undefined" test.log | sort | uniq -c | sort -rn | head -60
+          grep -E "Executed .* tests|Test Case .*(failed|skipped)" test.log
+          echo "--- tail"; tail -150 test.log
+          ls -la Telegram-linux-x86_64 | head -60; ls -la Telegram-linux-x86_64.tar.gz; exit $code
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: package
+          path: Telegram-linux-x86_64.tar.gz
