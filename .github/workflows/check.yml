@@ -1,0 +1,63 @@
+name: Swift runtime and setup checks
+on:
+  push:
+    branches: [codex/verify-runtime-both-25]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-runtime-both-25
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, os: windows-2022, name: x86_64}
+          - {arch: arm64, os: windows-11-arm, name: arm64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows10-arm64' } else { 'windows10' }
+          curl.exe -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          "installer: $($p.ExitCode)"; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Prepare the package and read both revisions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Compile a native Swift executable and run it without Swift in PATH
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD~2) -ne '7bb69acd33a8caae23679adb3ab450f02f121937') { throw 'Unexpected revision' }
+          swift --version
+          python -B .trial/runtime.py '${{ matrix.arch }}'
+      - name: Package tests
+        if: "!cancelled()"
+        shell: pwsh
+        run: python -B tools/package-app/test_package.py -v
+      - name: Installer tests
+        if: "!cancelled()"
+        shell: pwsh
+        run: |
+          if (!(Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          }
+          python -B tools/package-app/test_setup.py -v
