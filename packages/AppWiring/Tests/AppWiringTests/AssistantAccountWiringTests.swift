@@ -1,5 +1,6 @@
 import AIAssistantUI
 import AppWiring
+import ChatListUI
 import Foundation
 import LocalAgent
 import SharedCore
@@ -28,6 +29,17 @@ final class AssistantAccountWiringTests: XCTestCase {
         XCTAssertTrue(AppActions.isRegistered(.localAgentRecognizeText))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateRead))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateWrite))
+    }
+
+    func testTheChatListShowsTheAssistant() {
+        installAssistantChatListActions()
+        XCTAssertTrue(AppActions.isRegistered(.chatListAIAssistant))
+        XCTAssertTrue(AppActions.isRegistered(.chatListAIChats))
+        XCTAssertTrue(AppActions.isRegistered(.chatListOpenAIChat))
+        XCTAssertTrue(AppActions.isRegistered(.chatListHideAIChat))
+        XCTAssertTrue(AppActions.isRegistered(.chatListPinAIChat))
+        XCTAssertTrue(AppActions.isRegistered(.chatListMarkAIChatRead))
+        XCTAssertTrue(AppActions.isRegistered(.chatListOpenAIChatProfile))
     }
 
     func testTheAssistantDrawsTheCodeOfALink() {

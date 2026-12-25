@@ -582,13 +582,7 @@ func deactivateFloatingAssistant() {
     floatingVisibilityDisposable.set(nil)
     floatingAssistantRequest += 1
     floating.assistant = nil
-    agentBackgroundAccountsDisposable.set(nil)
-    agentPendingBackgroundAccounts.removeAll()
-    for id in agentBackgroundContexts.keys {
-        LocalAgentActionService.shared.detach(background: String(id))
-        AIAssistantChats.detachBackground(account: id)
-    }
-    agentBackgroundContexts.removeAll()
+    detachAssistantBackgroundAccounts()
 }
 
 func openAIAssistantChat(_ context: AccountContext, animated: Bool = true) {
@@ -634,122 +628,16 @@ func openAIAssistantSettings(_ context: AccountContext, initialProvider: String?
     LoomScreens.open("ai.settings", context: context, state: state, presentation: .push)
 }
 
-private let agentBackgroundAccountsDisposable = MetaDisposable()
-private var agentBackgroundContexts: [Int64: AccountContext] = [:]
-private var agentPendingBackgroundAccounts: [Int64: AccountRecordId] = [:]
-private var agentKnownAccounts = Set<Int64>()
-
-private func attachAgentBackgroundAccounts(current: AccountContext) {
-    let service = LocalAgentActionService.shared
-    let currentId = current.peerId.toInt64()
-    agentPendingBackgroundAccounts.removeValue(forKey: currentId)
-    if let previous = agentBackgroundContexts.removeValue(forKey: currentId) {
-        service.detach(background: String(previous.peerId.toInt64()))
-        AIAssistantChats.detachBackground(account: previous.peerId.toInt64())
-    }
-    let attached = service.backgroundAccounts
-    for (id, context) in agentBackgroundContexts where !attached.contains(String(id)) {
-        service.attach(background: context)
-    }
-    agentBackgroundAccountsDisposable.set((current.sharedContext.activeAccounts |> deliverOnMainQueue).startStrict(next: { [weak current] accounts in
-        guard let current else {
-            return
-        }
-        let active = Set(accounts.accounts.map { $0.1.peerId.toInt64() })
-        let removed = agentKnownAccounts.subtracting(active)
-        agentKnownAccounts = active
-        if !removed.isEmpty {
-            LocalAgentAccountLifecycle.accountsRemoved(removed)
-        }
-        let others = accounts.accounts.map(\.1).filter { $0.peerId.toInt64() != currentId }
-        let keep = Set(others.map { $0.peerId.toInt64() })
-        for (id, _) in agentPendingBackgroundAccounts where !keep.contains(id) {
-            agentPendingBackgroundAccounts.removeValue(forKey: id)
-        }
-        for (id, _) in agentBackgroundContexts where !keep.contains(id) {
-            agentBackgroundContexts.removeValue(forKey: id)
-            service.detach(background: String(id))
-            AIAssistantChats.detachBackground(account: id)
-        }
-        for account in others where agentBackgroundContexts[account.peerId.toInt64()]?.account.id != account.id && agentPendingBackgroundAccounts[account.peerId.toInt64()] != account.id {
-            let id = account.peerId.toInt64()
-            agentPendingBackgroundAccounts[id] = account.id
-            let sharedContext = current.sharedContext
-            let window = current.window
-            _ = (account.postbox.transaction { transaction -> AccountContextInitialData in
-                return AccountContextInitialData.read(transaction, peerId: account.peerId)
-            } |> deliverOnMainQueue).startStandalone(next: { initialData in
-                guard agentPendingBackgroundAccounts[id] == account.id else {
-                    return
-                }
-                agentPendingBackgroundAccounts.removeValue(forKey: id)
-                let context = AccountContext(sharedContext: sharedContext, window: window, account: account, isExternal: true, initialData: initialData)
-                agentBackgroundContexts[id] = context
-                service.attach(background: context)
-                AIAssistantChats.attachBackground(account: id, basePath: account.basePath)
-            })
-        }
-    }))
-}
-
-private let chatUsageDisposable = MetaDisposable()
-
-private func usageChatType(_ peer: Peer, accountPeerId: PeerId) -> LocalAgentUsageEvent.ChatType? {
-    if peer.id == accountPeerId {
-        return .saved
-    }
-    switch peer {
-    case let user as TelegramUser:
-        return user.botInfo != nil ? .bot : .private
-    case is TelegramGroup:
-        return .group
-    case let channel as TelegramChannel:
-        if case .broadcast = channel.info {
-            return .channel
-        }
-        return .group
-    default:
-        return nil
-    }
-}
-
-private func observeChatUsage(context: AccountContext) {
-    let accountPeerId = context.peerId
-    let engine = context.engine
-    let opened = context.globalPeerHandler.get()
-        |> map { $0?.peerId }
-        |> distinctUntilChanged
-        |> mapToSignal { peerId -> Signal<Peer?, NoError> in
-            guard let peerId, peerId != AIAssistantChatContents.peerId, peerId.namespace != Namespaces.Peer.SecretChat else {
-                return .single(nil)
-            }
-            return engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)) |> map { $0?._asPeer() }
-        }
-    chatUsageDisposable.set((opened |> deliverOnMainQueue).start(next: { peer in
-        guard let peer, let type = usageChatType(peer, accountPeerId: accountPeerId) else {
-            return
-        }
-        let name = type == .saved ? "Saved Messages" : peer.displayTitle
-        LocalAgentUsageCollector.shared.recordChat(name: name, type: type, account: accountPeerId.toInt64())
-    }))
-}
-
 private let floatingLockDisposable = MetaDisposable()
 private let floatingVisibilityDisposable = MetaDisposable()
 private var pairingActiveObserver: NSObjectProtocol?
 
-private func deliverToActiveAccount(_ context: AccountContext, accountPeerId: Int64, _ deliver: @escaping (AccountRecordId, Account) -> Void) {
-    _ = (context.sharedContext.activeAccounts |> take(1) |> deliverOnMainQueue).startStandalone(next: { accounts in
-        if let (id, account, _) = accounts.accounts.first(where: { $0.1.peerId.toInt64() == accountPeerId }) {
-            deliver(id, account)
-        }
-    })
-}
-
 func activateAIAssistant(context: AccountContext) {
     let service = AIAssistantService.shared
     AIAssistantChats.activate(context: context)
-    attachAgentBackgroundAccounts(current: context)
+    attachAssistantBackgroundAccounts(current: context) { [sharedContext = context.sharedContext, weak window = context.window] account, initialData in
+        window.map { AccountContext(sharedContext: sharedContext, window: $0, account: account, isExternal: true, initialData: initialData) }
+    }
     floating.follow(context)
     let visible: Signal<Bool, NoError> = combineLatest(service.enabled, service.connection |> map { $0 != .notRunning } |> distinctUntilChanged) |> map { $0 && $1 } |> distinctUntilChanged |> deliverOnMainQueue
     floatingVisibilityDisposable.set(visible.start(next: { [weak context] shown in
@@ -797,71 +685,14 @@ func activateAIAssistant(context: AccountContext) {
     service.start()
     service.refreshPairingPrompt(force: true)
     LocalAgentUsageCollector.shared.start()
-    observeChatUsage(context: context)
-    func routeConversation(_ context: AccountContext?, chat: String?, onMain: Bool = true, _ handle: @escaping (AccountContext, (account: Int64, conversation: Int32)?) -> Void) {
-        let run = { [weak context] in
-            guard let context else { return }
-            handle(context, chat.flatMap(AIAssistantConversation.parse))
-        }
-        if onMain { Queue.mainQueue().async(run) } else { run() }
-    }
-    LocalAgentActionService.shared.onAssistantMessage = { [weak context] text, widget, file, chat, about in
-        routeConversation(context, chat: chat) { context, key in
-            if let about, key == nil || key?.account == context.peerId.toInt64(), let own = AIAssistantChats.shared(context: context).store.conversation(peer: about) {
-                AIAssistantChats.shared(context: context).receive(text, widget: widget, file: file, conversation: own.id)
-                return
-            }
-            guard let receiver = AIAssistantChats.receiver(of: chat) else { return }
-            guard let key, key.account != context.peerId.toInt64() else {
-                AIAssistantChats.shared(context: context).receive(text, widget: widget, file: file, conversation: receiver)
-                return
-            }
-            deliverToActiveAccount(context, accountPeerId: key.account) { id, account in
-                AIAssistantChatContents.deliver(text, widget: widget, file: file, account: id, peer: key.account, basePath: account.basePath, conversation: receiver)
-            }
-        }
-    }
+    observeAssistantChatUsage(context: context)
+    deliverAssistantMessages(context: context)
     LocalAgentActionService.shared.onProjectBubble = { [weak context] project, done in
         guard let context else {
             done(.failure(AIAssistantProjectBubble.Failure("Telegram can't show add-on projects without an active account")))
             return
         }
         TelegramLoomPlugins.projectBubble(project, context: context, completion: done)
-    }
-    LocalAgentActionService.shared.onAgentMessage = { [weak context] message in
-        routeConversation(context, chat: message.chat) { context, key in
-            guard let key, key.account != context.peerId.toInt64() else {
-                AIAssistantChats.shared(context: context).receive(message)
-                return
-            }
-            deliverToActiveAccount(context, accountPeerId: key.account) { id, account in
-                AIAssistantChatContents.deliver(message, account: id, peer: key.account, basePath: account.basePath)
-            }
-        }
-    }
-    LocalAgentActionService.shared.onAgentAction = { [weak context] chat, action, params in
-        routeConversation(context, chat: chat, onMain: false) { context, key in
-            guard let key, key.account == context.peerId.toInt64() else { return }
-            AIAssistantChats.shared(context: context).agentDidPerform(action, params: params, conversation: key.conversation)
-        }
-    }
-    LocalAgentActionService.shared.onGoalProgress = { [weak context] params in
-        routeConversation(context, chat: params["chat"] as? String) { context, key in
-            guard let key, key.account == context.peerId.toInt64(), let receiver = AIAssistantChats.receiver(of: params["chat"] as? String, isProgress: true) else { return }
-            AIAssistantChats.shared(context: context).goalProgress(params, conversation: receiver)
-        }
-    }
-    LocalAgentActionService.shared.onTaskProgress = { [weak context] params in
-        routeConversation(context, chat: params["chat"] as? String) { context, key in
-            guard let receiver = AIAssistantChats.receiver(of: params["chat"] as? String, isProgress: true) else { return }
-            if let key, key.account != context.peerId.toInt64() {
-                if let owner = agentBackgroundContexts[key.account] {
-                    AIAssistantChats.taskProgress(params, account: owner.account.id, conversation: receiver)
-                }
-                return
-            }
-            AIAssistantChats.shared(context: context).taskProgress(params, conversation: receiver)
-        }
     }
     TeleharnessUpdater.shared.watch(context: context)
     #if DEBUG
@@ -1612,16 +1443,7 @@ func installAIAssistantHooks() {
     AIAssistantChats.updateSidebar = { _, animated in
         appDelegate?.enumerateApplicationContexts { $0.panes.updateTrailing(animated: animated) }
     }
-    func whenAssistantEnabled<T, R: Equatable>(_ context: any AccountContextProtocol, _ source: @escaping (AIAssistantChats) -> Signal<T, NoError>, empty: R, transform: @escaping (T) -> R) -> Signal<R, NoError> {
-        (Signal<Void, NoError>.single(()) |> deliverOnMainQueue) |> mapToSignal { _ in
-            combineLatest(service.enabled |> distinctUntilChanged, source(AIAssistantChats.shared(context: context)))
-        } |> map { $0 ? transform($1) : empty } |> distinctUntilChanged
-    }
-    AppActions.register(.chatListAIAssistant) { context, _ in
-        whenAssistantEnabled(context, \.unreadPeersSignal, empty: nil) {
-            ChatListAIAssistantItem(peer: EnginePeer(AIAssistantChatContents.peer), preview: "", timestamp: 0, isOnline: false, unreadPeers: Set($0.map(PeerId.init)), showsRow: false)
-        }
-    }
+    installAssistantChatListActions()
     AppActions.register(.chatListOpenAIAssistant) { openAIAssistantChat($0.concrete, animated: $1) }
     AppActions.register(.chatListAIAssistantMenuItems) { context, _ in
         [
@@ -1641,16 +1463,6 @@ func installAIAssistantHooks() {
         case let .text(text): chats.share(text: text, to: id, comment: comment)
         }
     }
-    AppActions.register(.chatListAIChats) { context, _ in
-        whenAssistantEnabled(context, \.chatListRows, empty: []) {
-            $0.map { ChatListAIChatItem(id: $0.id, peer: EnginePeer($0.peer), title: $0.title, preview: $0.preview, timestamp: $0.timestamp, unread: $0.unread, pinned: $0.pinned) }
-        }
-    }
-    AppActions.register(.chatListOpenAIChat) { AIAssistantChats.shared(context: $0).open($1.0, animated: $1.1) }
-    AppActions.register(.chatListHideAIChat) { AIAssistantChats.shared(context: $0).setChatList($1, false) }
-    AppActions.register(.chatListPinAIChat) { AIAssistantChats.shared(context: $0).setChatListPinned($1.0, $1.1) }
-    AppActions.register(.chatListMarkAIChatRead) { AIAssistantChats.shared(context: $0).markRead($1) }
-    AppActions.register(.chatListOpenAIChatProfile) { AIAssistantChats.shared(context: $0).openProfile(conversation: $1) }
     AppActions.register(.chatListOpenedAIChat) { context, peerId in
         guard let contents = ChatController.binding(context.bindings.rootNavigation().controller)?.mode.customChatContents as? AIAssistantChatContents, contents.avatarPeer?.id == peerId else { return nil }
         return contents.conversationId
