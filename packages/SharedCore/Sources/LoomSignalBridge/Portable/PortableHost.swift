@@ -15,6 +15,22 @@ public extension LoomViewWindow {
     func convertFromScreen(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: -origin.x, dy: -origin.y) }
 }
 
+private extension PlatformCursorShape {
+    var loomName: String? {
+        switch self {
+        case .frameResize(.left), .frameResize(.right): return "resizeLeftRight"
+        case .frameResize(.top), .frameResize(.bottom): return "resizeUpDown"
+        case .frameResize(.topLeft), .frameResize(.bottomRight): return "resizeNorthWestSouthEast"
+        case .frameResize: return "resizeNorthEastSouthWest"
+        default: return String(describing: self)
+        }
+    }
+}
+
+public extension LoomView {
+    func setAccessibilityHidden(_ hidden: Bool) { isAccessibilityHidden = hidden }
+}
+
 public extension LoomHostView {
     var slotName: String? {
         get { hostIdentifier }
@@ -521,6 +537,8 @@ final class PortableHosts: HostProvider {
     }
 
     func modalOverlay(for window: HandlerWindow) -> ModalOverlay? { nil }
+    func floatingOverlay(frame: CGRect, title: String) -> FloatingOverlayWindow? { nil }
+    func setPointerCursor(of view: LoomView, _ shape: @escaping (CGPoint) -> PlatformCursorShape?) { view.setPointerCursor { shape($0)?.loomName } }
     func notice(_ content: LoomScreenHost, size: CGSize, key: String?, closable: Bool, fades: Bool, in window: PlatformWindow, disappeared: (() -> Void)?) -> (() -> Void)? {
         guard let window = window as? PortableWindow else { return nil }
         let view = content.view, room = window.root.bounds.size

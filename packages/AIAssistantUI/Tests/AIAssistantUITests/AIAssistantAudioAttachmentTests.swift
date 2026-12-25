@@ -7,6 +7,14 @@ import XCTest
 @testable import AIAssistantUI
 
 final class AIAssistantAudioAttachmentTests: XCTestCase {
+    private static func message(_ reply: MediaDecodeReply) -> IsolatedMessage {
+        #if os(macOS)
+        return IsolatedMessage(reply.data)
+        #else
+        return MediaDecodeFrames.message(reply)
+        #endif
+    }
+
     func testAudioFileAttributeUsesIsolatedMetadataAndFallsBackWhenMissing() {
         let url = URL(fileURLWithPath: "/tmp/voice-note-draft.m4a")
         let tagged = MediaDecodeMetadata(duration: 12.6, audioDuration: 12.6, hasVideo: false, title: "Metadata Test", performer: "Test Artist")
@@ -25,14 +33,12 @@ final class AIAssistantAudioAttachmentTests: XCTestCase {
         try Data([0x00, 0x01, 0x02, 0x03]).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let values = ([8.6, 8.6, 0, 0, 0, 0, 0] as [Double]).map(MediaDecodeWire.word) + [0, 1]
-        let service = HeadlessIsolatedHelpers.service(.mediaDecode) { request, _ in
-            guard let kind = MediaDecodeCommand.Kind(request.operation), let command = MediaDecodeCommand(kind, request.payload) else { return .failure(.malformedInput) }
-            switch command {
-            case .warmUp: return .success(MediaDecodeReply(.done).data)
-            case .metadata("m4a"): return .success(MediaDecodeReply(.facts, values: values, title: "Loaded Title", performer: "Loaded Artist").data)
-            default: return .success(MediaDecodeReply(.rejected).data)
-            }
-        }
+        let service = HeadlessIsolatedHelpers.service(.mediaDecode, messageWork: { request, _ in
+            guard let kind = MediaDecodeCommand.Kind(request.operation) else { return .failure(.malformedInput) }
+            if kind == .warmUp { return .success(Self.message(MediaDecodeReply(.done))) }
+            let asksForMetadata = MediaDecodeCommand(kind, request.payload) == .metadata(fileExtension: "m4a") || MediaDecodePortableCommand(kind, request.payload)?.kind == .metadata
+            return .success(Self.message(asksForMetadata ? MediaDecodeReply(.facts, values: values, title: "Loaded Title", performer: "Loaded Artist") : MediaDecodeReply(.rejected)))
+        })
         let client = MediaDecodeClient { service }
         let requestStarted = expectation(description: "metadata request started")
         let imageQueueFree = expectation(description: "image decode queue unblocked while metadata pending")

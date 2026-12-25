@@ -28,6 +28,7 @@
     "WidgetRenderXPC"
   ],
   "engine": [
+    "AIAssistantUI",
     "AppAnalytics",
     "AppWiring",
     "AssistantStudio",

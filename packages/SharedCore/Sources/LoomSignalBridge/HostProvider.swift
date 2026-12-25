@@ -62,8 +62,9 @@ public protocol HostProvider: AnyObject {
     func followPresses(on slot: LoomLayerSlot, accepts: @escaping (CGPoint) -> Bool, begin: @escaping (CGPoint) -> Bool, move: @escaping (CGPoint, Bool) -> Bool,
                        cancel: @escaping () -> Void, zoom: @escaping (Bool, Bool, CGFloat) -> Bool)
     func picture(_ image: LoomImage) -> PlatformImage
+    func floatingOverlay(frame: CGRect, title: String) -> FloatingOverlayWindow?
+    func setPointerCursor(of view: LoomView, _ shape: @escaping (CGPoint) -> PlatformCursorShape?)
     #if os(macOS)
-    func floatingOverlay(frame: CGRect, title: String) -> FloatingOverlayWindow
     func callWindow(_ rect: CGRect, minimum: CGSize, name: String, appearance: PlatformAppearance) -> CallWindow
     #endif
 }
@@ -173,16 +174,6 @@ public enum Hosts {
     }
 }
 
-#if os(macOS)
-public func makeFloatingOverlay(frame: CGRect, title: String) -> FloatingOverlayWindow { Hosts.current.floatingOverlay(frame: frame, title: title) }
-
-public extension AssistantContextResolver {
-    static func resolve(in window: PlatformWindow, atWindowPoint point: CGPoint) -> AssistantDropTarget? {
-        (window as? LoomPlatformWindow).flatMap { resolve(in: $0, atWindowPoint: point) }
-    }
-}
-#endif
-
 public extension PlatformWindow {
     var openMenuFrames: [CGRect] {
         let hosts = contentHost?.subhosts ?? []
@@ -192,5 +183,29 @@ public extension PlatformWindow {
         let menus = (hosts + hosts.flatMap(\.subhosts)).filter { $0.subhosts.first is LoomMenuPanel }
         #endif
         return menus.map { convertToScreen($0.rect($0.bounds, toHost: nil)) }
+    }
+
+    func assistantTarget(at point: CGPoint) -> AssistantDropTarget? {
+        #if os(macOS)
+        return (self as? LoomPlatformWindow).flatMap { AssistantContextResolver.resolve(in: $0, atWindowPoint: point) }
+        #else
+        var view = host(at: point) as? LoomHostView
+        while let current = view {
+            let provider = current as? AssistantContextProviding ?? current.assistantContextProvider
+            if let target = provider?.assistantContextTarget(atWindowPoint: point) { return target }
+            view = current.superview
+        }
+        return nil
+        #endif
+    }
+}
+
+public extension LoomHostLayer {
+    func transformSublayers(_ transform: CGAffineTransform) {
+        #if os(macOS)
+        appKitLayer?.sublayerTransform = CATransform3DMakeAffineTransform(transform)
+        #else
+        appKitLayer?.setAffineTransform(transform)
+        #endif
     }
 }

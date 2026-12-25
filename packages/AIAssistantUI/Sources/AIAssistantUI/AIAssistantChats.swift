@@ -7,7 +7,7 @@ import ChatModeTypes
 import TelegramContext
 import TelegramTheme
 import LocalAgent
-import InputDataUI
+import InputDataUI; import LoomSignalBridge
 import TelegramUtils
 import LoomCore
 import LoomUI
@@ -1208,7 +1208,7 @@ public final class AIAssistantChats {
         if contents.floatingWindow != nil || floating?.isShowing(contents) == true, let floating {
             let context = self.context
             return [ChatCustomHeaderAction(icon: { [isAuto = floating.isAuto] in AIAssistantChats.chatsIcon(auto: isAuto()) }, accessibilityLabel: L.aiAssistant.chatsRecentChats, showsInPlainLayout: true, handler: { [menu = floating.menu] button, _ in
-                guard let switcher = menu(), let event = Platform.current.input.nativeEvent else { return }
+                guard let switcher = menu(), let event = Platform.current.input.currentEvent else { return }
                 var options = LoomMenuHost.Options()
                 options.images = AIChatAvatars(account: context.account, peers: switcher.peers, fallback: (context as? LoomUIContextProviding)?.loomImages)
                 let show = { [weak button] in
@@ -1248,8 +1248,7 @@ public final class AIAssistantChats {
     }
 
     static func symbol(_ name: String, color: PlatformColor = theme.colors.text, size: CGFloat = 17) -> LoomPixelImage? {
-        guard #available(macOS 11.0, *), let base = LoomImage(symbol: name, size: size, weight: .regular) else { return nil }
-        return base.precomposed(color.cgColor)
+        Hosts.current.symbol(name, color: color, size: size, weight: .regular)
     }
 }
 

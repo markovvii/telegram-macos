@@ -3,7 +3,7 @@ import TelegramContext
 import TelegramTheme
 import SwiftSignalKit
 import TelegramUtils
-import InputDataUI
+import InputDataUI; import LoomSignalBridge
 import LoomCore
 import LoomTelegram
 import LoomUI
@@ -98,8 +98,7 @@ final class AIFloatingBubbleView {
             .concatenating(CGAffineTransform(scaleX: shape.along, y: shape.across))
             .concatenating(CGAffineTransform(rotationAngle: shape.angle))
             .concatenating(CGAffineTransform(translationX: pivot.x, y: pivot.y))
-        content?.layer?.sublayerTransform = GlassTransform(m11: transform.a, m12: transform.b, m13: 0, m14: 0, m21: transform.c, m22: transform.d, m23: 0, m24: 0,
-                                                         m31: 0, m32: 0, m33: 1, m34: 0, m41: transform.tx, m42: transform.ty, m43: 0, m44: 1)
+        content?.layer?.transformSublayers(transform)
     }
 
     func install(context: any AccountContextProtocol) {
@@ -145,16 +144,16 @@ final class AIFloatingBubbleView {
         if #available(macOS 14.0, *) {
             view.clipsToBounds = false
         }
-        view.identifier = .init("floatingAboveModals")
-        view.firstMouse = { event in (event?.window as? FirstMouseWindow)?.acceptFirstMouse ?? true }
+        view.slotName = "floatingAboveModals"
+        view.firstMouse = { event in (event?.eventWindow as? FirstMouseWindow)?.acceptFirstMouse ?? true }
         view.hostHitTest = { [weak self, weak view] point, _ in
             self?.takesPointer(at: point) == true ? view : nil
         }
         view.onHostPrimaryPointer = { [weak self] event, _ in
-            self?.pointer(event) ?? false
+            event.platformEvent.flatMap { self?.pointer($0) } ?? false
         }
         view.onHostSecondaryPointer = { [weak self] event, _ in
-            self?.onRightClick?(event)
+            event.platformEvent.map { self?.onRightClick?($0) }
             return true
         }
         self.screen = screen
@@ -216,9 +215,7 @@ final class AIFloatingBubbleView {
 
     func apply(theme: PresentationTheme) {
         let color = (theme as? TelegramPresentationTheme)?.colors.text ?? .text
-        if #available(macOS 11.0, *), let symbol = LoomImage(symbol: "sparkles", size: 22, weight: .semibold) {
-            mark = symbol.precomposed(color.cgColor)
-        }
+        if let symbol = Hosts.current.symbol("sparkles", color: color, size: 22, weight: .semibold) { mark = symbol }
         refreshLayout()
     }
 
