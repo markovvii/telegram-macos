@@ -2,7 +2,9 @@ import Foundation
 import LoomWireBytes
 
 private func sendBytes(_ socket: Int32, _ bytes: [UInt8]) -> Int {
-    #if os(Linux)
+    #if os(Windows)
+    return -1
+    #elseif os(Linux)
     return send(socket, bytes, bytes.count, Int32(MSG_NOSIGNAL))
     #else
     return send(socket, bytes, bytes.count, 0)
@@ -248,6 +250,11 @@ enum DuckWire {
         return true
     }
 
+    #if os(Windows)
+    static func receive(_ fd: Int32, into framer: inout Framer, descriptors: inout [Int32]) -> Int {
+        return -1
+    }
+    #else
     static func passedDescriptors(in control: [UInt8], length receivedLength: Int, truncated: Bool) -> (descriptors: [Int32], valid: Bool) {
         guard receivedLength > 0 else { return ([], receivedLength == 0 && !truncated) }
         var passed: [Int32] = []
@@ -332,6 +339,7 @@ enum DuckWire {
     private static let receiveFlags = Int32(MSG_CMSG_CLOEXEC)
     #else
     private static let receiveFlags: Int32 = 0
+    #endif
     #endif
 
     private struct Reader {

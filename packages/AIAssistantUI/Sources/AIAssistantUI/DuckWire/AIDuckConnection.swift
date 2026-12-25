@@ -2,10 +2,13 @@ import Foundation
 
 final class AIDuckConnection {
     static let helloWait = 2
+    #if os(Windows)
+    static let pathCapacity = 0
+    #elseif os(Linux)
     static let pathCapacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
-    #if os(Linux)
     private static let streamSocket = Int32(SOCK_STREAM.rawValue)
     #else
+    static let pathCapacity = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
     private static let streamSocket = SOCK_STREAM
     #endif
 
@@ -22,8 +25,12 @@ final class AIDuckConnection {
     }
 
     static func isSocket(_ path: String) -> Bool {
+        #if os(Windows)
+        return false
+        #else
         var info = stat()
         return stat(path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFSOCK
+        #endif
     }
 
     func release() {
@@ -99,6 +106,11 @@ final class AIDuckConnection {
         }
     }
 
+    #if os(Windows)
+    static func open(path: String, configuration: AIDuckRemote.Configuration, slots: Int, endpoint: AIDuckRemoteEndpoint) -> Result<AIDuckConnection, OpenFailure> {
+        return .failure(.socket)
+    }
+    #else
     private static func setTimeout(_ fd: Int32, _ option: Int32, seconds: Int) {
         var time = timeval(tv_sec: seconds, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, option, &time, socklen_t(MemoryLayout<timeval>.size))
@@ -185,4 +197,5 @@ final class AIDuckConnection {
         })
         return .success(AIDuckConnection(fd: fd, memory: shared, welcome: welcome))
     }
+    #endif
 }

@@ -36,7 +36,13 @@ let macOnlyTests = [
     "AIAssistantArtworkTests.swift", "AIDuckRemoteImageTests.swift", "AIFloatingBubbleHostTests.swift",
     "AIFloatingContextDropTests.swift", "AIFloatingPanelHostTests.swift", "AIFloatingSwapRevealTests.swift",
 ]
+#if os(Windows)
+let duckMemory: [Target] = []
+let duckTests = ["DuckWire"]
+#else
 let duckMemory: [Target] = portableOnly ? [.target(name: "DuckMemory", path: "Tests/DuckMemory")] : []
+let duckTests: [String] = []
+#endif
 let deps: [(String, String)] = [
     ("DocumentXPC", "../DocumentXPC"),
     ("MediaDecodeXPC", "../MediaDecodeXPC"),
@@ -95,7 +101,7 @@ package = Package(
                 .product(name: "TelegramTheme", package: "TelegramTheme"),
             ] + duckMemory.map { .target(name: $0.name) },
             path: "Tests/AIAssistantUITests",
-            exclude: portableOnly ? macOnlyTests : [])
+            exclude: portableOnly ? macOnlyTests + duckTests : [])
     ]
 )
 }
