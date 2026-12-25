@@ -1,0 +1,96 @@
+name: Update and settings tests on Windows x64
+on:
+  push:
+    branches: [codex/verify-win-swap-25]
+permissions:
+  contents: read
+concurrency:
+  group: verify-win-swap-25
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+  CLIENT: 27923a856d73ec82662f0613bb18fe6f02e2c858
+jobs:
+  updates:
+    name: AppUpdates (Windows x64)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = 'windows10'
+          curl.exe -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          "installer: $($p.ExitCode)"; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Check the package sources
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone -q --depth=3 --branch $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" C:\w
+          Set-Location C:\w
+          if ((git rev-parse HEAD^1) -ne $env:CLIENT) { throw 'Unexpected revision' }
+          git diff --exit-code HEAD^1 HEAD -- packages tools submodules
+          swift --version
+      - name: Reproduce a locked replacement without the fix
+        shell: pwsh
+        working-directory: C:\w
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $src='packages/FoundationUtils/Sources/AppUpdates/UpdateInstallation.swift'
+          git restore --source=HEAD~2 --worktree -- $src
+          if ($LASTEXITCODE) { exit 1 }
+          swift test --build-system native --manifest-cache none --package-path packages/FoundationUtils --scratch-path C:\u --filter AppUpdatesTests.testReplacementWaitsForTheProgramToBeReleased -Xlinker /STACK:8388608 *> C:\old.log
+          $old=$LASTEXITCODE
+          git restore --worktree -- $src
+          if ($LASTEXITCODE) { exit 1 }
+          git diff --exit-code HEAD -- packages tools submodules
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Content C:\old.log -Tail 18
+          if (!$old -or !(Select-String -Quiet -Path C:\old.log -Pattern 'Test Case .*testReplacementWaitsForTheProgramToBeReleased.* failed')) { throw 'Regression not reproduced' }
+          exit 0
+      - name: Check the Windows update probe, replacement, retry and rollback
+        shell: pwsh
+        working-directory: C:\w
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          swift test --build-system native --manifest-cache none --package-path packages/FoundationUtils --scratch-path C:\u --filter AppUpdatesTests -Xlinker /STACK:8388608 *> C:\updates.log
+          $code=$LASTEXITCODE
+          Select-String -Path C:\updates.log -Pattern 'error:|Fatal|error LNK|Test Case .* (failed|passed|skipped)|Executed .* tests|Build complete!' | Select-Object -ExpandProperty Line | Select-Object -Last 60
+          Get-Content C:\updates.log -Tail 10
+          if ($code) { exit $code }
+          foreach ($case in 'testReplacementWaitsForTheProgramToBeReleased','testRollbackWaitsForTheOldProgramToBeReleased','testTheCheckedArchiveIsTheOneThatIsUnpacked','testARunningProgramReplacesItself','testAProgramThatDoesNotStartIsTakenBack','testTheOldVersionStaysUntilTheNewOneHasStarted') {
+            if (!(Select-String -Path C:\updates.log -Pattern "Test Case .*$case.* passed" -Quiet)) { throw "Missing $case" }
+          }
+      - name: Check seven more rollback cycles on the same binaries
+        shell: pwsh
+        working-directory: C:\w
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $failed=0
+          foreach ($i in 2..8) {
+            swift test --skip-build --build-system native --manifest-cache none --package-path packages/FoundationUtils --scratch-path C:\u --filter AppUpdatesTests -Xlinker /STACK:8388608 *> "C:\again-$i.log"
+            $code=$LASTEXITCODE
+            Select-String -Path "C:\again-$i.log" -Pattern 'error:|Fatal|Test Case .* (failed|skipped)|Executed .* tests' | Select-Object -ExpandProperty Line | Select-Object -Last 14
+            if ($code -or !(Select-String -Quiet -Path "C:\again-$i.log" -Pattern 'Executed 19 tests, with 0 failures')) { Get-Content "C:\again-$i.log" -Tail 18; $failed++ }
+          }
+          if ($failed) { throw "Failures in $failed cycles" }
+      - name: Upload the logs
+        if: "!cancelled()"
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-update-test-logs
+          path: |
+            C:\updates.log
+            C:\old.log
+            C:\again-*.log
+          retention-days: 1
