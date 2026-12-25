@@ -1,0 +1,33 @@
+name: App updates on Linux
+on:
+  push:
+    branches: [codex/check-updates]
+permissions:
+  contents: read
+concurrency:
+  group: check-updates
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.4.4-noble", "swift:6.2.3-noble"]
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+    timeout-minutes: 40
+    steps:
+      - run: apt-get update -qq && apt-get install -qq -y --no-install-recommends ca-certificates git python3 zlib1g-dev > /dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          set -o pipefail
+          for package in FoundationUtils BoundedInflate PlatformServices LinuxServices; do
+            swift test --manifest-cache none --package-path packages/$package > test.log 2>&1; code=$?
+            echo "== $package"; grep -aE "error:|Fatal" test.log | sort -u | cut -c1-400 | head -40; grep -aE "Test Suite '[A-Za-z0-9]+Tests' (passed|failed)|Executed" test.log | cut -c1-200
+            [ $code = 0 ] || { tail -20 test.log; failed=1; }
+          done
+          exit ${failed:-0}
+        shell: bash {0}
