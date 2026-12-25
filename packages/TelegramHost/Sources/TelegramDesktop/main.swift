@@ -15,6 +15,9 @@ import WindowsServices
 #if os(Windows)
 WindowsOutput.prepare()
 #endif
+let removal: URL?
+do { removal = try TelegramStart.removalFolder(Array(CommandLine.arguments.dropFirst())) }
+catch { report("\(error)"); exit(1) }
 
 func report(_ message: String) { try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8)) }
 
@@ -58,10 +61,14 @@ do {
     #else
     Platform.install(Platform.headless(input: WindowInput.start(), films: StartFilms.make()))
     #endif
-    let program = try LoomHostProgram(arguments, size: TelegramStart.size)
+    let program = try LoomHostProgram(removal == nil ? arguments : [], size: TelegramStart.size)
     #if os(Windows)
     WindowsTimeZone.repairCurrent()
     #endif
+    if let removal {
+        try TelegramStart.removeData(in: removal, warn: report)
+        exit(0)
+    }
     let start = try TelegramStart(folder: folder, size: program.size, isDark: isDark, usesTestServers: !production, mapTiles: mapTiles, links: links, warn: report)
     registerLinks()
     if let sample {

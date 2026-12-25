@@ -17,7 +17,8 @@ import TelegramMedia
 final class StartFolder {
     static let name = Bundle.main.object(forInfoDictionaryKey: "DataFolder") as? String
     static let home = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name ?? "Telegram Desktop Loom")
-    private static let own = "telegram.folder", kept: Set<String> = [own, "lock", "links.socket"]
+    private static let own = "telegram.folder"
+    static let kept: Set<String> = [own, "lock", "links.socket"]
 
     let url: URL, key: AppEncryptionParameters, encryption: ValueBoxEncryptionParameters?
     var openLink: ((String) -> Void)? { didSet { received([]) } }
@@ -48,7 +49,9 @@ final class StartFolder {
         _ = arrivals.signal().start(next: { [weak self] in self?.received($0) })
     }
 
-    static func isOwn(_ folder: URL) -> Bool { isHome(folder) || PlatformFiles.kind(folder.appendingPathComponent(own)) == .file }
+    static func isMarked(_ folder: URL) -> Bool { PlatformFiles.kind(folder.appendingPathComponent(own)) == .file }
+
+    static func isOwn(_ folder: URL) -> Bool { isHome(folder) || isMarked(folder) }
 
     private static func isHome(_ folder: URL) -> Bool { folder.standardizedFileURL.path == home.standardizedFileURL.path }
 
