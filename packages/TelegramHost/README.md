@@ -69,6 +69,8 @@ This makes the folder `Telegram-linux-x86_64` and `Telegram-linux-x86_64.tar.gz`
 
 On Windows run the same command with `python` and the folder `Telegram-windows-x86_64`. It makes the zip with the Swift and Visual C++ runtimes inside, so `Telegram.exe` starts on a machine without Swift or Visual Studio. With `--setup` it also makes `Telegram-windows-x86_64-setup.exe` from `telegram.iss`. That installs the app for one user, without administrator rights, into `%LOCALAPPDATA%\Programs\Telegram`, adds it to the Start menu and to the installed apps, and closes a running copy first. Uninstalling removes the whole folder and the `tg:` links that open this copy, once Telegram has quit. The accounts, messages and settings go too, as with Telegram Desktop: it starts `Telegram.exe --remove-data`.
 
+`--feed <address>` makes a package that updates itself. `StartUpdates` then looks into that signed feed at the start and every 20 minutes, downloads a newer build for this system and shows it where the Mac app does: on the sign-in and in `settings.appupdate`. The files are replaced after the program has quit, and the previous build comes back if the new one doesn't start ([APP-M4a](../../docs/STATE_MACHINES.md)). Without the option the program asks for nothing.
+
 ## On macOS
 
 The same program builds on macOS too, to compare gpui with Core Animation. It isn't the Mac app and ships nowhere: the Mac app stays on Core Animation and links none of this. `LOOM_PORTABLE=1`, which `build.py` sets, picks the portable part of each package, and `PlatformMac` serves the system.
