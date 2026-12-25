@@ -4,8 +4,10 @@ import os
 import platform
 import plistlib
 import shutil
+import string
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent
@@ -74,6 +76,22 @@ def products(configuration, *flags, **options):
     return Path(run("swift", "build", "--configuration", configuration, *flags, "--show-bin-path", output=subprocess.PIPE, **options).strip())
 
 
+@contextmanager
+def short_folder(folder):
+    if SYSTEM != "Windows":
+        yield []
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    free = (f"{letter}:" for letter in reversed(string.ascii_uppercase) if not Path(f"{letter}:/").exists())
+    drive = next((drive for drive in free if subprocess.run(["subst", drive, str(folder)]).returncode == 0), None)
+    if not drive:
+        sys.exit("Free one drive letter: the command that links the app is too long for Windows without it")
+    try:
+        yield ["--scratch-path", f"{drive}\\"]
+    finally:
+        subprocess.run(["subst", drive, "/d"])
+
+
 def files(engine):
     found = [ROOT / "Telegram-Mac/en.lproj", *(ROOT / "Resources/tgs").glob("*.tgs"), *(ROOT / "Resources/data" / name for name in ("PhoneCountries.txt", "builtin-wallpaper-svg", "mime-types.txt")), ROOT / "Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_64.png"]
     return found + ([LIBRARY / "loom_gpui.dll", call_engine() / "call_engine.dll", *(engine / "native/target/release").glob("*.dll")] if SYSTEM == "Windows" else [])
@@ -111,14 +129,16 @@ def main():
         flags += ["-Xlinker", windows_resource(PACKAGE, PACKAGE / ".build", information)]
     else:
         flags += ["-Xswiftc", "-use-ld=lld", "-Xlinker", "-lfreetype", "-Xlinker", "-lfontconfig"]
-    run("swift", "build", *(["--build-tests"] if options.test else []), *flags, **folders)
+    with short_folder(PACKAGE / ".build") as short:
+        run("swift", "build", *(["--build-tests"] if options.test else ["--product", "Telegram"]), *short, *flags, **folders)
     output = products(options.configuration, **folders)
     build_helpers(output, options.jobs)
     for file in files(engine):
         place(file, output)
     (output / "Info.plist").write_bytes(plistlib.dumps(information))
     if options.test:
-        run("swift", "test", "--skip-build", *flags, **folders)
+        with short_folder(PACKAGE / ".build") as short:
+            run("swift", "test", "--skip-build", *short, *flags, **folders)
     print(output / PROGRAM("Telegram"))
 
 
