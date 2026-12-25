@@ -445,6 +445,15 @@ class InformationTests(unittest.TestCase):
         self.assertEqual(package.app_information(root), expected)
         self.assertEqual(package.app_information(root / "packages/App"), expected)
 
+    def test_the_app_looks_for_updates_only_with_a_feed(self):
+        app = Path(__file__).resolve().parents[2] / "packages/TelegramHost"
+        self.assertNotIn("SUFeedURL", package.app_information(app))
+        information = package.app_information(app, feed="https://example.org/feed.xml")
+        self.assertEqual(information["SUFeedURL"], "https://example.org/feed.xml")
+        self.assertRegex(information["SUPublicEDKey"], r"^[A-Za-z0-9+/]{43}=$")
+        with self.assertRaisesRegex(SystemExit, "SUPublicEDKey, and it gives no value"):
+            package.app_information(self.tree(), feed="https://example.org/feed.xml")
+
     def test_missing_and_differing_values_stop_the_packaging(self):
         self.assertIn("MARKETING_VERSION for the Telegram target, and it gives '1.2.3', '1.3'", self.refused(release="1.3"))
         self.assertIn("it gives no value, '1.2.3'", self.refused(release=""))

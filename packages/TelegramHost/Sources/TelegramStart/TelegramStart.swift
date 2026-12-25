@@ -1,4 +1,5 @@
 import ApiCredentials
+import AppUpdates
 import Foundation
 import FoundationUtils
 import Localization
@@ -17,6 +18,8 @@ public final class TelegramStart {
     public let window: PortableWindow
     public var unopened: String? { app?.unopened }
     private let screenScale = StartScale(frame: .zero)
+    private let updates = StartUpdates { Platform.current.application.terminate() }
+    private let warn: (String) -> Void
     private var app: StartApp?
     private var lock: StartLock?
     private var waiting: [(StartApp) -> Void] = []
@@ -37,7 +40,14 @@ public final class TelegramStart {
         return [arguments.removeFirst()]
     }
 
+    public static func installsUpdate(_ arguments: [String], warn: (String) -> Void) -> Bool {
+        guard arguments.first == UpdateInstallation.argument else { return false }
+        do { try StartUpdates.installation.replaceAndRestart(Array(arguments.dropFirst())) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
+        return true
+    }
+
     public init(folder: URL, size: CGSize, isDark: Bool? = nil, usesTestServers: Bool = true, links: [String] = [], warn: @escaping (String) -> Void) throws {
+        self.warn = warn
         ApiEnvironment.ownFolder = folder
         DateUtils.setDateLocalizationFunc { _NSLocalizedString($0) }
         let folder = try StartFolder(folder, links: links, warn: warn), language = AppLanguage(in: folder.url)
@@ -47,7 +57,7 @@ public final class TelegramStart {
         window.root.addSubview(screenScale)
         StartMenuKeys.install(in: window, quit: { Platform.current.application.terminate() }, minimize: { Platform.current.application.hide() })
         let open = { [unowned self] (encryption: ValueBoxEncryptionParameters) in
-            let app = StartApp(folder, encryption: encryption, window: window, scale: screenScale.scale, isDark: isDark, usesTestServers: usesTestServers, language: language, warn: warn)
+            let app = StartApp(folder, encryption: encryption, window: window, scale: screenScale.scale, isDark: isDark, usesTestServers: usesTestServers, language: language, updates: updates, warn: warn)
             self.app = app
             waiting.forEach { $0(app) }
             waiting = []
@@ -55,6 +65,7 @@ public final class TelegramStart {
             lock = nil
         }
         if let encryption = folder.encryption { open(encryption) } else { lock = StartLock(folder, window: window, isDark: isDark, warn: warn, opened: open) }
+        updates.start()
     }
 
     public func start(first screen: String? = nil, state: [String: Value] = [:], sample: String? = nil) {
@@ -71,5 +82,8 @@ public final class TelegramStart {
         if let app { action(app) } else { waiting.append(action) }
     }
 
-    public func finish() { app?.finish() }
+    public func finish(restart arguments: [String]) {
+        app?.finish()
+        do { try updates.installAfterExit(arguments) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
+    }
 }
