@@ -47,9 +47,11 @@ struct AIDuckRemoteEndpoint {
     var isTrusted: (Int32) -> Bool
     var watch: (String, @escaping () -> Void) -> (() -> Void)?
     var makeImage: (AIDuckPixels, LoomColorSpace?) -> LoomPixelImage?
+    #if !os(Windows)
     var isSharedMemory: (Int32, Int) -> Bool = {
         Platform.current.regularFiles.isSharedMemory($0, size: $1 ... $1 + DuckWire.maximumSlotPadding)
     }
+    #endif
 }
 
 struct AIDuckRemotePipeline {

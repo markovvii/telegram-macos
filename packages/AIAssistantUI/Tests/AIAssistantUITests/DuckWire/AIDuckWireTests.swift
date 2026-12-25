@@ -102,6 +102,15 @@ final class AIDuckWireTests: XCTestCase {
     }
 
     #if os(Windows)
+    func testOpeningAUnixConnectionFailsBeforeUsingTheEndpoint() {
+        let endpoint = AIDuckRemoteEndpoint(socketPath: { "" }, isTrusted: { _ in XCTFail(); return false },
+                                            watch: { _, _ in nil }, makeImage: { _, _ in nil })
+        let configuration = AIDuckRemote.Configuration(width: 8, height: 8, space: .sRGB, target: nil)
+        guard case .failure(.socket) = AIDuckConnection.open(path: "duck", configuration: configuration, slots: 1, endpoint: endpoint) else {
+            return XCTFail("Windows has no Unix descriptor transport")
+        }
+    }
+
     func testSendingWithoutASocketFails() {
         XCTAssertFalse(DuckWire.send(-1, DuckWire.encode(messages[0])))
     }
