@@ -11,12 +11,15 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent
 ROOT = PACKAGE.parents[1]
 WINDOW = ROOT / "packages/Loom/Devkit/gpui"
+LIBRARY = WINDOW / "target/release"
 CALLS = ROOT / "core-xprojects/calls/calls.py"
 CALL_ENGINE = ROOT / "core-xprojects/calls/build"
 FFMPEG = ROOT / "core-xprojects/ffmpeg/build"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools/package-app"))
-from package import app_information
+from package import PROGRAM, SYSTEM, app_information, windows_resource
+VISUAL_STUDIO = ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"] if SYSTEM == "Windows" else []
+HELPER_BUILD = ["--build-system", "native"] if SYSTEM == "Windows" else []
 HELPERS = {"DocumentXPC": ["DocumentService", "DocumentFastService"], "ImageDecodeXPC": ["ImageDecodeService"], "MediaDecodeXPC": ["MediaDecodeService", "MediaDecodeStandbyService"], "TelegramXPC": ["LottieRenderService"]}
 
 
@@ -24,25 +27,66 @@ def run(*command, cwd=PACKAGE, output=None, **environment):
     return subprocess.run([str(part) for part in command], cwd=cwd, env=os.environ | environment, check=True, stdout=output, encoding="utf-8").stdout
 
 
-def call_engine(system, jobs):
-    windows = system == "Windows"
-    library = "*/lib/call_engine.dll" if windows else "*/lib/libcall_engine.so"
+def call_engine(jobs=os.cpu_count() or 1):
+    library = "*/lib/call_engine.dll" if SYSTEM == "Windows" else "*/lib/libcall_engine.so"
     if not any(CALL_ENGINE.glob(library)):
-        arch = ["--arch", "arm64" if platform.machine().lower() == "arm64" else "x64"] if windows else []
-        run(sys.executable, "-B", CALLS.with_name("calls_windows.py") if windows else CALLS, CALL_ENGINE, "--jobs", jobs, *arch)
+        arch = ["--arch", "arm64" if platform.machine().lower() == "arm64" else "x64"] if SYSTEM == "Windows" else []
+        run(sys.executable, "-B", CALLS.with_name("calls_windows.py") if SYSTEM == "Windows" else CALLS, CALL_ENGINE, "--jobs", jobs, *arch)
     return next(CALL_ENGINE.glob(library)).parent
 
 
-def build_helpers(output, jobs):
-    run("bash", ROOT / "core-xprojects/loom-media/build.sh")
-    run("sh", ROOT / "core-xprojects/tlottie/build.sh")
-    if not any(FFMPEG.glob("*/include/libavformat/avformat.h")):
+def bash():
+    if SYSTEM != "Windows":
+        return "bash"
+    git = shutil.which("git")
+    found = [folder / "bin/bash.exe" for folder in Path(git).resolve().parents if (folder / "bin/bash.exe").is_file()] if git else []
+    return found[0] if found else sys.exit("Install Git for Windows and put its cmd folder on PATH: its bash builds the library that reads photos")
+
+
+def build_ffmpeg(jobs):
+    if SYSTEM == "Windows":
+        run(sys.executable, "-B", FFMPEG.parent / "ffmpeg_windows.py", FFMPEG / "x64", "--jobs", jobs)
+    else:
         run(sys.executable, "-B", CALLS, FFMPEG, "--ffmpeg", "--jobs", jobs)
+
+
+def build_helpers(output, jobs):
+    for library in ("loom-media", "tlottie"):
+        run(bash(), ROOT / "core-xprojects" / library / "build.sh")
+    if not any(FFMPEG.glob("*/include/libavformat/avformat.h")):
+        build_ffmpeg(jobs)
+    flags = ["--manifest-cache", "none", "--jobs", jobs, *VISUAL_STUDIO]
     for package, names in HELPERS.items():
         folder = ROOT / "packages" / package
+        built = products("release", *HELPER_BUILD, cwd=folder)
         for name in names:
-            run("swift", "build", "--manifest-cache", "none", "--product", name, "--configuration", "release", "--jobs", jobs, cwd=folder)
-            shutil.copy2(folder / ".build/release" / name, output / name)
+            run("swift", "build", "--configuration", "release", "--product", name, *HELPER_BUILD, *flags, cwd=folder)
+            shutil.copy2(built / PROGRAM(name), output / PROGRAM(name))
+        for resources in built.glob("*.resources") if SYSTEM == "Windows" else ():
+            shutil.copytree(resources, output / resources.name, dirs_exist_ok=True)
+
+
+def variables(engine):
+    return {"TELEGRAM_ENGINE": str(engine), "LOOM_HOST_LIBRARY": LIBRARY.as_posix(), "CLIENT_CALLS_LIBRARY": call_engine().as_posix()}
+
+
+def products(configuration, *flags, **options):
+    return Path(run("swift", "build", "--configuration", configuration, *flags, "--show-bin-path", output=subprocess.PIPE, **options).strip())
+
+
+def files(engine):
+    found = [ROOT / "Telegram-Mac/en.lproj", *(ROOT / "Resources/tgs").glob("*.tgs"), *(ROOT / "Resources/data" / name for name in ("PhoneCountries.txt", "builtin-wallpaper-svg", "mime-types.txt")), ROOT / "Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_64.png"]
+    return found + ([LIBRARY / "loom_gpui.dll", call_engine() / "call_engine.dll", *(engine / "native/target/release").glob("*.dll")] if SYSTEM == "Windows" else [])
+
+
+def place(file, output):
+    if SYSTEM != "Windows":
+        if not (output / file.name).exists():
+            (output / file.name).symlink_to(file, target_is_directory=file.is_dir())
+    elif file.is_dir():
+        shutil.copytree(file, output / file.name, dirs_exist_ok=True)
+    else:
+        shutil.copy2(file, output / file.name)
 
 
 def main():
@@ -52,38 +96,30 @@ def main():
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     parser.add_argument("--test", action="store_true", help="also run the tests")
     options = parser.parse_args()
-    system = platform.system()
-    if system not in ("Linux", "Windows"):
+    if SYSTEM not in ("Linux", "Windows"):
         sys.exit("The window of this app is ready on Linux and Windows only")
     if not options.engine or not (options.engine / "Package.swift").is_file():
         sys.exit("Stage the engine first: python3 -B tools/engine/stage.py <folder>, then pass --engine <folder>")
     engine = options.engine.resolve()
     run("cargo", "build", "--release", "--jobs", options.jobs, cwd=engine / "native")
     run("cargo", "rustc", "--locked", "--release", "--lib", "--crate-type", "cdylib", "--features", "capture", "--jobs", options.jobs, cwd=WINDOW)
-    library = WINDOW / "target/release"
-    calls = call_engine(system, options.jobs)
-    folders = {"TELEGRAM_ENGINE": str(engine), "LOOM_HOST_LIBRARY": library.as_posix(), "CLIENT_CALLS_LIBRARY": calls.as_posix()}
-    flags = ["--configuration", options.configuration, "--jobs", options.jobs]
-    if system == "Windows":
-        shutil.copyfile(library / "loom_gpui.dll.lib", library / "loom_gpui.lib")
-        flags += ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"]
+    call_engine(options.jobs)
+    folders, information = variables(engine), app_information(PACKAGE, options.configuration.capitalize())
+    flags = ["--configuration", options.configuration, "--jobs", options.jobs, *VISUAL_STUDIO]
+    if SYSTEM == "Windows":
+        shutil.copyfile(LIBRARY / "loom_gpui.dll.lib", LIBRARY / "loom_gpui.lib")
+        flags += ["-Xlinker", windows_resource(PACKAGE, PACKAGE / ".build", information)]
     else:
         flags += ["-Xswiftc", "-use-ld=lld", "-Xlinker", "-lfreetype", "-Xlinker", "-lfontconfig"]
     run("swift", "build", *(["--build-tests"] if options.test else []), *flags, **folders)
-    output = Path(run("swift", "build", *flags, "--show-bin-path", output=subprocess.PIPE, **folders).strip())
-    (output / "Info.plist").write_bytes(plistlib.dumps(app_information(PACKAGE, options.configuration.capitalize())))
-    files = [ROOT / "Telegram-Mac/en.lproj", *(ROOT / "Resources/tgs").glob("*.tgs"), *(ROOT / "Resources/data" / name for name in ("PhoneCountries.txt", "builtin-wallpaper-svg", "mime-types.txt")), ROOT / "Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_64.png"]
-    if system == "Windows":
-        for file in [*files, library / "loom_gpui.dll", calls / "call_engine.dll", *(engine / "native/target/release").glob("*.dll")]:
-            (shutil.copytree if file.is_dir() else shutil.copy2)(file, output / file.name, **({"dirs_exist_ok": True} if file.is_dir() else {}))
-    else:
-        build_helpers(output, options.jobs)
-        for file in files:
-            if not (output / file.name).exists():
-                (output / file.name).symlink_to(file, target_is_directory=file.is_dir())
+    output = products(options.configuration, **folders)
+    build_helpers(output, options.jobs)
+    for file in files(engine):
+        place(file, output)
+    (output / "Info.plist").write_bytes(plistlib.dumps(information))
     if options.test:
         run("swift", "test", "--skip-build", *flags, **folders)
-    print(output / ("Telegram.exe" if system == "Windows" else "Telegram"))
+    print(output / PROGRAM("Telegram"))
 
 
 if __name__ == "__main__":
