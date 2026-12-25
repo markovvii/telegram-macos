@@ -63,7 +63,8 @@ final class DataRemovalTests: XCTestCase {
 
     func testNothingIsRemovedWhileTelegramRuns() throws {
         let running = try XCTUnwrap(PlatformFileLock.hold(folder.appendingPathComponent("lock").path)), before = try contents()
-        withExtendedLifetime(running) { XCTAssertThrowsError(try remove()) { XCTAssertTrue($0 is StartAccounts.AlreadyRunning) } }
+        defer { withExtendedLifetime(running) {} }
+        XCTAssertThrowsError(try remove()) { XCTAssertTrue($0 is StartAccounts.AlreadyRunning) }
         XCTAssertEqual(try contents(), before)
         XCTAssertEqual(keyring.kept.count, 2)
     }
