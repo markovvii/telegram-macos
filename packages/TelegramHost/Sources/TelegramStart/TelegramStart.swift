@@ -22,7 +22,7 @@ public final class TelegramStart {
     private let screenScale = StartScale(frame: .zero)
     private let updates = StartUpdates { Platform.current.application.terminate() }
     private let warn: (String) -> Void
-    private var app: StartApp?
+    private(set) var app: StartApp?
     private var lock: StartLock?
     private var waiting: [(StartApp) -> Void] = []
 
@@ -63,12 +63,7 @@ public final class TelegramStart {
         window.backingScaleFactor = System.backingScale
         window.root.addSubview(screenScale)
         _ = AppInterfaceDirection.follow()
-        let hide = { Platform.current.application.hide() }
-        var menuKeys: [KeyboardKey: () -> Void] = [.Q: { Platform.current.application.terminate() }, .M: hide]
-        #if os(macOS)
-        menuKeys[.H] = hide
-        #endif
-        StartMenuKeys.install(menuKeys, in: window)
+        StartMenuKeys.install(in: window)
         let open = { [unowned self] (encryption: ValueBoxEncryptionParameters) in
             let app = StartApp(folder, encryption: encryption, window: window, scale: screenScale.scale, isDark: isDark, usesTestServers: usesTestServers, language: language, updates: updates, warn: warn)
             self.app = app
@@ -91,11 +86,18 @@ public final class TelegramStart {
         return true
     }
 
+    #if DEBUG
+    public func openEveryPage(of list: URL) throws {
+        let list = try String(contentsOf: list, encoding: .utf8)
+        whenOpen { $0.openEveryPage(of: list) }
+    }
+    #endif
+
     private func whenOpen(_ action: @escaping (StartApp) -> Void) {
         if let app { action(app) } else { waiting.append(action) }
     }
 
-    public func finish(restart arguments: [String]) {
+    public func finish(restart arguments: [String] = []) {
         app?.finish()
         do { try updates.installAfterExit(arguments) } catch { warn("The update isn't installed: \(error.localizedDescription)") }
     }
