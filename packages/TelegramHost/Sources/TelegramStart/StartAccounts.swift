@@ -16,7 +16,8 @@ import TelegramMedia
 final class StartFolder {
     static let name = Bundle.main.object(forInfoDictionaryKey: "DataFolder") as? String
     static let home = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(name ?? "Telegram Desktop Loom")
-    private static let own = "telegram.folder", kept: Set<String> = [own, "lock", "links.socket"]
+    private static let own = "telegram.folder"
+    static let kept: Set<String> = [own, "lock", "links.socket"]
 
     let url: URL, key: AppEncryptionParameters, encryption: ValueBoxEncryptionParameters?
     var openLink: ((String) -> Void)? { didSet { received([]) } }

@@ -40,6 +40,7 @@ let screen = take("--open")
 let sample = take("--sample")
 let peer = take("--peer").flatMap(Int.init)
 let production = takeFlag("--production") || TelegramStart.hasOwnFolder && sample == nil
+let removesData = takeFlag("--remove-data")
 let isDark = takeFlag("--night") ? true : takeFlag("--day") ? false : nil
 let links = markedLinks + TelegramStart.takeLinks(from: &arguments)
 var windowButtons: CGPoint?
@@ -60,6 +61,10 @@ do {
     #if os(Windows)
     WindowsTimeZone.repairCurrent()
     #endif
+    if removesData {
+        try TelegramStart.removeData(in: folder, warn: report)
+        exit(0)
+    }
     let start = try TelegramStart(folder: folder, size: program.size, isDark: isDark, usesTestServers: !production, links: links, warn: report)
     registerLinks()
     if let sample {

@@ -40,6 +40,11 @@ struct SettingsCopy {
         return FileManager.default.fileExists(atPath: copy.path) ? locked(mustReadAgain) : mustReadAgain(isLocked: false)
     }
 
+    func remove() -> Bool {
+        [file, folder].forEach { try? FileManager.default.removeItem(at: $0) }
+        return ![file, folder].contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     func save(write: () -> Bool) -> Bool {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

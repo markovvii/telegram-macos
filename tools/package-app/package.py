@@ -62,6 +62,7 @@ END
 """
 LAUNCHER = """#!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
+[ -x "$here/add-to-menu" ] && "$here/add-to-menu" --moved >/dev/null 2>&1
 for folder in /lib /usr/lib /lib64 /usr/lib64 /lib/*-linux-gnu /usr/lib/*-linux-gnu; do
     [ -e "$folder/libasound.so.2" ] && exec "$here/@PROGRAM@" "$@"
 done
@@ -79,12 +80,47 @@ argument=$(printf '%s' "$here" | sed 's/\\/\\\\\\\\/g; s/["`$]/\\\\&/g; s/%/%%/g
 prefix=
 case $here in *%* | *=*) prefix='/bin/sh ' ;; esac
 applications=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+entry=$applications/@ENTRY@
+started_by() { sed -n 's/^TryExec=//p' "$applications/$1" 2>/dev/null || :; }
+forget() {
+    [ "$(started_by "$1")" = "$icon/Telegram" ] || return 0
+    rm -f "$applications/$1"
+    links=$(readlink -f "${XDG_CONFIG_HOME:-$HOME/.config}/mimeapps.list" || :)
+    [ ! -w "$links" ] || sed -i -e "/^x-scheme-handler\/tg=/{s/\([=;]\)$1\(;\|\$\)/\1/;/=\$/d;}" "$links"
+}
+listed=$(started_by @ENTRY@)
+case ${1-} in
+    --remove) forget @ENTRY@; forget org.telegram.LinkHandler.tg.desktop; exit 0 ;;
+    --moved) [ -n "$listed" ] && [ ! -e "$(printf '%b' "$listed")" ] || exit 0 ;;
+esac
 mkdir -p "$applications"
 {
-    grep -v -e '^Exec=' -e '^Icon=' "$here/@ENTRY@"
-    printf 'Exec=%s"%s/Telegram" %%u\nIcon=%s/@ICON@\n' "$prefix" "$argument" "$icon"
-} > "$applications/@ENTRY@"
-echo "Added $applications/@ENTRY@"
+    grep -v -e '^Exec=' -e '^TryExec=' -e '^Icon=' "$here/@ENTRY@"
+    printf 'Exec=%s"%s/Telegram" %%u\nTryExec=%s/Telegram\nIcon=%s/@ICON@\n' "$prefix" "$argument" "$icon" "$icon"
+} > "$entry"
+echo "Added $entry"
+"""
+FILES = "package-files"
+UNINSTALL = r"""#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+case $#${1-} in
+    0 | 1--remove-data) ;;
+    *) echo 'Usage: uninstall [--remove-data]' >&2; exit 2 ;;
+esac
+[ -r "$here/@FILES@" ] || { echo "$here/@FILES@ is missing, so the files of Telegram are not known" >&2; exit 1; }
+for program in /proc/[0-9]*/exe; do
+    case $(readlink "$program" 2>/dev/null) in
+        "$here"/*) echo 'Telegram is running, quit it and try again' >&2; exit 1 ;;
+    esac
+done
+if [ $# -eq 1 ]; then "$here/Telegram" --remove-data || exit 1; fi
+"$here/add-to-menu" --remove
+cd "$here" || exit 1
+folders=$(grep '/$' @FILES@)
+grep -v '/$' @FILES@ | tr '\n' '\0' | xargs -0 rm -f --
+printf '%s\n' "$folders" | tr '\n' '\0' | xargs -0 rmdir -- 2>/dev/null
+cd / && rmdir "$here" 2>/dev/null
+if [ -e "$here" ]; then echo "Removed Telegram. $here holds other files and stays"; else echo 'Removed Telegram'; fi
 """
 
 
@@ -195,9 +231,15 @@ def add_menu_entry(tree, desktop, output):
     entry, icon = Path(desktop["entry"]).name, Path(desktop["entry"]).with_suffix(Path(desktop["icon"]).suffix).name
     shutil.copy2(tree / desktop["entry"], output / entry)
     shutil.copy2(tree / desktop["icon"], output / icon)
-    script = output / "add-to-menu"
-    script.write_text(MENU.replace("@ENTRY@", entry).replace("@ICON@", icon))
-    script.chmod(0o755)
+    for name, text in (("add-to-menu", MENU.replace("@ENTRY@", entry).replace("@ICON@", icon)), ("uninstall", UNINSTALL.replace("@FILES@", FILES))):
+        script = output / name
+        script.write_text(text)
+        script.chmod(0o755)
+
+
+def list_files(output):
+    names = [path.relative_to(output).as_posix() + ("/" if path.is_dir() else "") for path in sorted(output.rglob("*"), reverse=True)]
+    (output / FILES).write_text("\n".join([*names, FILES, ""]))
 
 
 def load(script):
@@ -669,6 +711,8 @@ def main():
         check_package(output, programs)
     if app.resources:
         run(output / launched(app.programs), "--compile", output / app.resources)
+    if app.desktop and SYSTEM == "Linux":
+        list_files(output)
     kind = {"Windows": "zip", "Linux": "gztar"}.get(SYSTEM)
     package = Path(shutil.make_archive(str(output), kind, output.parent, output.name)) if kind else output
     print(package)

@@ -5,6 +5,8 @@ public extension UserDefaults {
     static var settings: UserDefaults { standard }
     #else
     static let settings: UserDefaults = SavedDefaults()
+
+    static func removeSettings() -> Bool { (settings as? SavedDefaults)?.remove() ?? false }
     #endif
 }
 
@@ -17,6 +19,7 @@ class SavedDefaults: UserDefaults {
     private let queue = DispatchQueue(label: "PlatformServices.SavedDefaults", qos: .utility)
     private let lock = NSLock()
     private var due = DispatchTime.distantFuture
+    private var isRemoved = false
 
     override init?(suiteName: String?) {
         super.init(suiteName: suiteName)
@@ -43,8 +46,15 @@ class SavedDefaults: UserDefaults {
         return true
     }
 
+    func remove() -> Bool {
+        saving.withLock {
+            isRemoved = true
+            return copy?.remove() ?? true
+        }
+    }
+
     func save() {
-        let isSaved = saving.withLock { copy?.save(write: UserDefaults.standard.synchronize) ?? UserDefaults.standard.synchronize() }
+        let isSaved = saving.withLock { isRemoved ? true : copy?.save(write: UserDefaults.standard.synchronize) ?? UserDefaults.standard.synchronize() }
         if !isSaved { saveSoon(after: retryDelay) }
     }
 
