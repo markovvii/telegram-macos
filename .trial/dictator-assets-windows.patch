@@ -1,0 +1,46 @@
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift
+@@ -7,6 +7,9 @@
+ import Postbox
+ import SwiftSignalKit
+ import XCTest
++#if os(Windows)
++import WinSDK
++#endif
+ @testable import LocalAgent
+ 
+ #if canImport(CryptoKit)
+@@ -72,7 +75,12 @@
+         let fingerprint = try XCTUnwrap(DictatorAssets.fingerprint(entries))
+         let archive = root.appendingPathComponent(DictatorAssets.archiveName(name: name, fingerprint: fingerprint))
+         let process = Process()
++        #if os(Windows)
++        let systemRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
++        process.executableURL = URL(fileURLWithPath: systemRoot).appendingPathComponent("System32/tar.exe")
++        #else
+         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
++        #endif
+         process.arguments = ["-c", "-f", archive.path, "-C", source.path] + entries.map(\.path)
+         try process.run()
+         process.waitUntilExit()
+@@ -220,6 +228,11 @@
+         try handle.truncate(atOffset: 384 << 20)
+         try handle.close()
+         func peak() -> Int {
++            #if os(Windows)
++            var used = PROCESS_MEMORY_COUNTERS()
++            XCTAssertTrue(K32GetProcessMemoryInfo(GetCurrentProcess(), &used, DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS>.size)))
++            return Int(used.PeakWorkingSetSize)
++            #else
+             var usage = rusage()
+             #if canImport(Darwin)
+             getrusage(RUSAGE_SELF, &usage)
+@@ -227,6 +240,7 @@
+             #else
+             getrusage(0, &usage)
+             return usage.ru_maxrss * 1024
++            #endif
+             #endif
+         }
+         let before = peak()
