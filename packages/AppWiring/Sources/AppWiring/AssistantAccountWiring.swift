@@ -30,6 +30,7 @@ public func assistantHooks() -> LocalAgentHooks {
 }
 
 public func installAssistantAccountActions() {
+    installAssistantPhotoActions()
     AppActions.register(.localAgentShortcuts) { context, _ in AIAssistantChats.shortcutLibrary(context: context) }
     AppActions.register(.localAgentShortcutScreen) { AIAssistantChats.showShortcutScreen(context: $0, screen: $1) }
     AppActions.register(.localAgentRunShortcut) { AIAssistantChats.runShortcut(context: $0, id: $1.0, peer: $1.1, completion: $1.2) }

@@ -1,3 +1,4 @@
+import AppWiring
 import LoomUI
 import FeatureNavigation
 import ImageDecodeXPC
@@ -182,19 +183,6 @@ private func showChatDateSelector(
     let controller = LoomScreens.modal("app.date_picker", context: context, state: ["start": defaultDate.map { .double($0.timeIntervalSince1970) } ?? .null, "period": repeatPeriod.map { .int(Int($0)) } ?? .null, "info": .string(infoText ?? "")], native: ["mode": selectorMode, "selected": selectedAt])
     controller?.analyticsContext = analyticsContext
     LoomScreens.present(controller, for: context.window)
-}
-
-func avatarPhotoResource(_ path: String) -> EngineMediaResource {
-    EngineMediaResource(LocalFileReferenceMediaResource(localFilePath: path, randomId: arc4random64()))
-}
-
-func uploadAvatarPhoto(context: AccountContext, peerId: PeerId?, path: String) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
-    let resource = avatarPhotoResource(path)
-    let sizes: (EngineMediaResource, [TelegramMediaImageRepresentation]) -> Signal<[Int: Data], NoError> = { mapResourceToAvatarSizes(engine: context.engine, resource: $0, representations: $1) }
-    if let peerId {
-        return context.engine.peers.updatePeerPhoto(peerId: peerId, photo: context.engine.peers.uploadedPeerPhoto(resource: resource), mapResourceToAvatarSizes: sizes)
-    }
-    return context.engine.accountData.updateAccountPhoto(resource: resource, videoResource: nil, videoStartTimestamp: nil, markup: nil, mapResourceToAvatarSizes: sizes)
 }
 
 private func editAvatar(context: AccountContext, peerId: PeerId?, path: String, image: CGImage?) {

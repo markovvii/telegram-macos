@@ -73,11 +73,6 @@ private func focusAgentMessage(_ context: AccountContext, messageId: MessageId, 
     if focusWindow { focusAgentWindow(context) }
 }
 
-private func awaitAgentPhotoUpload(_ update: Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError>) -> Signal<Bool, NoError> {
-    let completed = update |> filter { if case .complete = $0 { return true }; return false } |> take(1)
-    return (completed |> map { _ in true }) |> `catch` { _ in .single(false) }
-}
-
 private let agentProfileModes: [String: PeerMediaCollectionMode] = [
     "media": .photoOrVideo, "files": .file, "links": .webpage, "music": .music,
     "voice": .voice, "gifs": .gifs, "members": .members, "groups_in_common": .commonGroups,
@@ -119,7 +114,6 @@ func installLocalAgentHooks() {
         _ = (phoneCall(context: context, peerId: input.0, isVideo: input.1) |> deliverOnMainQueue).startStandalone(next: { applyUIPCallResult(context, $0) })
     }
     registerForAccount(.localAgentOpenLink, localAgentOpenLink)
-    registerForAccount(.localAgentSetPhoto, whenUnavailable: .single(false), localAgentSetPhoto)
     AppActions.register(.localAgentJoinVoiceChat) { context, input in
         openVoiceChat(context: context, peerId: input.0, current: input.1, callJoinPeerId: nil) {
             LoomAppUI.info(L.error.anError, for: context.window)
@@ -132,7 +126,6 @@ func installLocalAgentHooks() {
     AppActions.register(.localAgentExportChatHtml, localAgentExportChatHtml)
     registerForAccount(.localAgentCurrentScreen, whenUnavailable: nil) { context, _ in currentAgentScreen(context) }
     registerForAccount(.localAgentUIRoots, whenUnavailable: nil) { context, _ in agentUIRoots(context) }
-    registerForAccount(.localAgentSetContactPhoto, whenUnavailable: .single(false), localAgentSetContactPhoto)
     registerForAccount(.localAgentSwitchAccount) { context, _ in context.sharedContext.switchToAccount(id: context.account.id, action: nil) }
     registerForAccount(.localAgentScreenshot, whenUnavailable: .single(nil)) { localAgentScreenshot($0, includeAssistant: $1) }
     AppActions.register(.localAgentLoomApplied, localAgentLoomApplied)
@@ -193,14 +186,6 @@ private func localAgentOpenLink(_ context: AccountContext, _ link: String) {
         context.pushChat(peerId, focus: .init(messageId: postId), action: action)
     }))
     focusAgentWindow(context)
-}
-
-private func localAgentSetPhoto(_ context: AccountContext, _ input: (PeerId?, String)) -> Signal<Bool, NoError> {
-    awaitAgentPhotoUpload(uploadAvatarPhoto(context: context, peerId: input.0, path: input.1))
-}
-
-private func localAgentSetContactPhoto(_ context: AccountContext, _ input: (PeerId, String?, Bool)) -> Signal<Bool, NoError> {
-    awaitAgentPhotoUpload(context.engine.contacts.updateContactPhoto(peerId: input.0, resource: input.1.map(avatarPhotoResource), videoResource: nil, videoStartTimestamp: nil, markup: nil, mode: input.2 ? .suggest : .custom, mapResourceToAvatarSizes: { mapResourceToAvatarSizes(engine: context.engine, resource: $0, representations: $1) }))
 }
 
 private func localAgentExportChatHtml(_ context: any AccountContextProtocol, _ input: (PeerId, String, LocalAgentHtmlExport)) {
