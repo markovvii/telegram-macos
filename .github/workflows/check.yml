@@ -1,0 +1,124 @@
+name: Check LocalAgent paths and Linux assistant integration
+on:
+  push:
+    branches: [codex/verify-agent-comparison-25]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-agent-comparison-25
+  cancel-in-progress: true
+env:
+  BASE: 8afd5b915bf4cc81879c781b5871e935d86b7364
+  CLIENT: 9e57b607fefb8adcbcad09340188026963bea7a7
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+  DICTATOR: a33ec5429fd79592b1bb57c6e6a7e07c302fe084
+  PYTHONUTF8: "1"
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [base, candidate]
+    env:
+      VERSION: ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine
+          run-id: 51848397765
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Check revisions, apply the test inputs and prepare native dependencies
+        id: ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD~2)" = "$CLIENT"
+          git diff --exit-code "$CLIENT" HEAD -- packages tools submodules
+          git log -3 --format='Client %H %s'
+          mkdir -p .trial/logs
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tinyasr third-party/widget-sandbox third-party/twidget; do
+            git submodule update --init --depth 1 -- "$path"
+          done
+          git init -q tools/agent-harness
+          remote=https://github.com/markovvii/Dictator.git
+          if [[ $VERSION == base ]]; then
+            DICTATOR=b5218c35127c4af5f3884e08bc840bd1e47102f9
+            remote=https://github.com/lincoln-study/Dictator.git
+          fi
+          git -C tools/agent-harness fetch -q --depth=1 "$remote" "$DICTATOR"
+          git -C tools/agent-harness checkout -q --detach FETCH_HEAD
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR"
+          git -C tools/agent-harness log -1 --format='Dictator %H %s'
+          if [[ $VERSION == candidate ]]; then
+            git -C tools/agent-harness apply --whitespace=error-all "$PWD/.trial/dictator-windows-tests.patch" "$PWD/.trial/dictator-assets-windows.patch" "$PWD/.trial/resolve-directory.patch" "$PWD/.trial/storage-regression.patch"
+            git -C tools/agent-harness diff --check
+            git -C tools/agent-harness diff --stat
+            git -C tools/agent-harness diff --exit-code HEAD -- Packages/LocalAgent/Package.swift
+            test "$(git -C tools/agent-harness hash-object Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift)" = '40129aa56dc8a8a4ec7adbf47f59eca123c38ae4'
+          fi
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set --skip-checks submodules/TelegramUI submodules/MediaPlayer third-party/tinyasr/patches third-party/mtproto-engine
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          mkdir -p core-xprojects/calls/build
+          tar -xzf "$RUNNER_TEMP/calls.tgz" -C core-xprojects/calls/build
+          test -s core-xprojects/calls/build/x64/lib/libcall_engine.so
+          bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" > speech.log 2>&1 || { tail -60 speech.log; exit 1; }
+          calls="$PWD/core-xprojects/calls/build/x64/lib"
+          docker run --detach --init --name checks -e CLIENT_CALLS_LIBRARY="$calls" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$calls:$RUNNER_TEMP/engine/native/target/release" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP/engine:$RUNNER_TEMP/engine" \
+            -w "$GITHUB_WORKSPACE" swift:6.4.4-noble sleep infinity
+          docker exec checks bash -euc '
+            apt-get update -q >/dev/null
+            apt-get install -yq python3 git libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcomposite-dev libxdamage-dev libxtst-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev >/dev/null
+            git config --global --add safe.directory "*"
+            swift --version
+          '
+          uid=$(id -u)
+          test "$uid" -gt 0
+          docker exec checks bash -euc 'getent passwd "$1" || useradd -M -u "$1" -d /tmp/qa-home qa' _ "$uid"
+          docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash -euc '
+            mkdir -p "$HOME"
+            id
+            test "$(id -u)" -ne 0
+            test -w .trial/logs
+            mkdir -p "$HOME/mode"
+            chmod 500 "$HOME/mode"
+            test ! -w "$HOME/mode"
+          '
+      - name: Check storage, history and agent messages as an ordinary user
+        shell: bash
+        run: docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home -e VERSION="$VERSION" checks bash .trial/storage.sh
+      - name: Full LocalAgent suite
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        shell: bash
+        run: docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home -e VERSION="$VERSION" checks bash .trial/storage.sh all
+      - name: Check assistant package independently
+        if: "!cancelled() && steps.ready.outcome == 'success' && matrix.version == 'candidate'"
+        shell: bash
+        run: docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash .trial/package.sh AIAssistantUI
+      - name: Upload test results
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-linux-${{ matrix.version }}
+          path: .trial/logs/
+          include-hidden-files: true
+          retention-days: 1
