@@ -1,0 +1,27 @@
+name: The manifest of InstantPageRendering
+on:
+  push:
+    branches: [codex/check-manifest]
+permissions:
+  contents: read
+jobs:
+  load:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["swift:6.2.3-noble", "swift:6.4.4-noble"]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/InstantPageRendering
+      - name: Load it
+        shell: bash
+        run: |
+          set +e
+          cd packages/InstantPageRendering
+          for engine in "" /engine; do for n in 1 2; do start=$SECONDS; TELEGRAM_ENGINE=$engine swift package --cache-path /tmp/c$n$RANDOM --scratch-path /tmp/s$n$RANDOM dump-package > /tmp/out 2> /tmp/err; code=$?; echo "engine '$engine' try $n: code $code, $((SECONDS - start)) s"; grep -m2 "error" /tmp/err; [ $code = 0 ] || bad=1; done; done
+          exit ${bad:-0}
