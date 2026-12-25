@@ -1,0 +1,149 @@
+name: Cutting an object out of a photo
+on:
+  push:
+    branches: [codex/verify-photo-25]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-photo-25
+  cancel-in-progress: true
+jobs:
+  engine-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: kept
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/engine.tgz
+          key: linux-engine-a64db03a-${{ github.run_id }}
+          restore-keys: linux-engine-a64db03a-
+      - name: Stage
+        if: steps.kept.outputs.cache-matched-key == ''
+        run: |
+          sudo apt-get update -q >/dev/null; sudo apt-get install -yq libasound2-dev >/dev/null
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+          rm -rf "$RUNNER_TEMP/engine/cache"
+          cd "$RUNNER_TEMP/engine"
+          cargo build --release --manifest-path native/Cargo.toml
+          rm -rf native/target/release/deps native/target/release/build
+          tar -czf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP" engine
+      - uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/engine.tgz
+          key: linux-engine-a64db03a-${{ github.run_id }}
+  linux:
+    needs: engine-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/engine.tgz
+          key: linux-engine-a64db03a-${{ github.run_id }}
+      - name: Build and test
+        shell: bash
+        env:
+          STUB: |
+            import re, sys
+            header, out = sys.argv[1:3]
+            text = open(header).read()
+            text = re.sub(r"#ifdef __APPLE__\nCALL_ENGINE_API.*?#endif", "", text, flags=re.S)
+            lines = ['#include "call_engine.h"']
+            for result, name, args in re.findall(r"CALL_ENGINE_API\s+(.+?)\b(call_engine_\w+)\((.*)\);", text):
+                result = result.strip()
+                body = "" if result == "void" else ' return "";' if "*" in result else f" {result} value = {{0}}; return value;" if result == "CallEngineSamples" else " return 0;"
+                named = args
+                if args != "void":
+                    named = args
+                lines.append(f"{result} {name}({named}) {{{body} }}")
+            open(out, "w").write("\n".join(lines) + "\n")
+            print(len(lines) - 1, "functions")
+        run: |
+          set -e -o pipefail
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in packages/Loom submodules/libprisma submodules/tlottie third-party/widget-sandbox third-party/twidget tools/agent-harness; do git submodule update --init --depth 1 -- $path; done
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set submodules/TelegramUI submodules/MediaPlayer && git -C submodules/telegram-ios checkout -q
+          grep -q ownFolder packages/ApiCredentials/Sources/ApiCredentials/Config.swift || sed -i 's/^public final class ApiEnvironment {$/&\n    public static var ownFolder: URL?/' packages/ApiCredentials/Sources/ApiCredentials/Config.swift; git diff --stat packages/ApiCredentials
+          mkdir -p "$RUNNER_TEMP/stub"
+          python3 -c "$STUB" packages/TelegramCallsCore/Sources/CCallEngine/include/call_engine.h "$RUNNER_TEMP/stub/stub.c"
+          docker run --rm -e CLIENT_CALLS_LIBRARY="$RUNNER_TEMP/stub" -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -w "$GITHUB_WORKSPACE" swift:6.4.4-noble bash -c '
+              apt-get update -q >/dev/null && apt-get install -yq python3 git libasound2-dev >/dev/null 2>&1
+              git config --global --add safe.directory "*"
+              clang -std=c2x -shared -fPIC -I packages/TelegramCallsCore/Sources/CCallEngine/include "$CLIENT_CALLS_LIBRARY/stub.c" -o "$CLIENT_CALLS_LIBRARY/libcall_engine.so" || exit 1
+              export LD_LIBRARY_PATH="$CLIENT_CALLS_LIBRARY:$TELEGRAM_ENGINE/native/target/release"
+              result=0
+              for package in ImageCanvasUI; do echo "#### $package"
+              swift build --build-system native --build-tests --package-path packages/$package --scratch-path "'"$RUNNER_TEMP"'/build" > build.log 2>&1; code=$?
+              grep -E "error:|warning: unre|Compiling|Build complete" build.log | grep -vE "Compiling" | sort -u | head -200; tail -5 build.log
+              [ $code = 0 ] || { result=$code; continue; }
+              T="swift test --build-system native --skip-build --package-path packages/$package --scratch-path '"$RUNNER_TEMP"'/build"
+              $T > test.log 2>&1; code=$?
+              grep -a "EditImageCutoutTests" test.log | tail -15; echo "== errors"; grep -aE "error:|Fatal|Test Case .* failed" test.log | cut -c1-600
+              echo "== last started"; grep -aE "Test Case .* started" test.log | tail -1 | cut -c1-200
+              echo "== totals"; grep -aE "Executed" test.log | tail -2
+              for name in $(grep -aoE "Test Case .[A-Za-z0-9_]+[.][A-Za-z0-9_]+. failed" test.log | grep -oE "[A-Za-z0-9_]+[.][A-Za-z0-9_]+" | sort -u); do for n in 1 2 3; do echo "== again $name $n"; $T --filter "${name#*.}" 2>&1 | grep -aE "error:|Executed" | cut -c1-400 | tail -4; done; done
+              [ $code = 0 ] || result=$code
+              done
+              exit $result'
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+      - name: Build and check
+        shell: bash
+        run: |
+          set +e +o pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tg_owt submodules/tgcalls third-party/widget-sandbox third-party/twidget; do git submodule update --init --depth 1 -- $path; done
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          mkdir -p core-xprojects/calls/build && tar -xzf calls.tgz -C core-xprojects/calls/build
+          export CALLS_DIR="$PWD/core-xprojects/calls/build/x64"
+          if ! test -s "$CALLS_DIR/include/third_party/opus/src/include/opus.h"; then
+            if test -s "$CALLS_DIR/lib/libopus.a"; then
+              (cd core-xprojects/calls && python3 -B -c 'import calls,os,pathlib; v,h=calls.pinned("opus"); out=pathlib.Path(os.environ["CALLS_DIR"]); (out/"build").mkdir(exist_ok=True); calls.unpack(calls.DOWNLOADS["opus"]/("opus-"+v+".tar.gz"),h,out/"build/opus")') || exit 1
+              mkdir -p "$CALLS_DIR/include/third_party/opus/src"
+              if ! test -e "$CALLS_DIR/include/third_party/opus/src/include"; then ln -sfn "$CALLS_DIR/build/opus/include" "$CALLS_DIR/include/third_party/opus/src/include"; fi
+            else
+              python3 -B core-xprojects/calls/opus.py "$RUNNER_TEMP/voice" || exit 1
+              mkdir -p "$CALLS_DIR/include/third_party/opus/src" "$CALLS_DIR/lib"
+              ln -sfn "$RUNNER_TEMP/voice/build/opus/include" "$CALLS_DIR/include/third_party/opus/src/include"
+              cp "$RUNNER_TEMP/voice/lib/libopus.a" "$CALLS_DIR/lib/"
+            fi
+          fi
+          ls -l "$CALLS_DIR/include/third_party/opus/src/include/opus.h" "$CALLS_DIR/lib/libopus.a" || exit 1
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" -w "$GITHUB_WORKSPACE" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$RUNNER_TEMP/engine/native/target/release"  swift:6.4.4-noble bash -c '
+              export PATH="/root/.cargo/bin:$PATH"
+              apt-get update -q >/dev/null && apt-get install -yq python3 curl gcc g++ libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev bubblewrap ca-certificates git cmake gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev tesseract-ocr-eng >/dev/null 2>&1
+              git config --global --add safe.directory "*"
+              git config --global url."https://github.com/".insteadOf "git@github.com:"
+              python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" && rm -rf "$TELEGRAM_ENGINE/cache" && xvfb-run -a python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --test' > test.log 2>&1; code=$?
+          grep -E "error:|Fatal|crash|undefined" test.log | sort | uniq -c | sort -rn | head -60
+          grep -E "Executed .* tests|Test Case .*(failed|skipped)" test.log
+          echo "--- tail"; tail -40 test.log
+          exit $code
