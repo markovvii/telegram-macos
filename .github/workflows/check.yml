@@ -1,0 +1,141 @@
+name: LocalAgent on Windows x64
+on:
+  push:
+    branches: [codex/verify-localagent-suite-25]
+permissions:
+  contents: read
+concurrency:
+  group: verify-localagent-suite-25
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+  CLIENT: 4ff62ee0561c15ae132e3389769a056e03f2c58c
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+  DICTATOR: a33ec5429fd79592b1bb57c6e6a7e07c302fe084
+jobs:
+  localagent:
+    name: LocalAgent x64 (Windows checks and full suite)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = 'windows10'
+          curl.exe -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          "installer: $($p.ExitCode)"; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          python -m pip install -q meson ninja
+          choco install make -y --no-progress | Select-Object -Last 1
+          choco install nasm -y --no-progress | Select-Object -Last 1; "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Get the exact client and LocalAgent revisions
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone -q --filter=blob:none --single-branch --branch $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" C:\w
+          Set-Location C:\w
+          git checkout -q --detach $env:GITHUB_SHA
+          if ((git rev-parse HEAD~2) -ne $env:CLIENT) { throw 'Unexpected client revision' }
+          git diff --exit-code $env:CLIENT HEAD -- packages tools submodules
+          git log -3 --format='Client %H %s'
+          git submodule update --init --depth 1 -- packages/Loom
+          git init -q tools/agent-harness
+          git -C tools/agent-harness fetch -q --depth=1 https://github.com/markovvii/Dictator.git $env:DICTATOR
+          git -C tools/agent-harness checkout -q --detach FETCH_HEAD
+          if ((git -C tools/agent-harness rev-parse HEAD) -ne $env:DICTATOR) { throw 'Unexpected LocalAgent revision' }
+          git -C tools/agent-harness log -1 --format='Dictator %H %s'
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach $env:IOS
+          git -C tools/agent-harness apply --whitespace=error-all C:\w\.trial\dictator-windows-tests.patch C:\w\.trial\dictator-assets-windows.patch
+          git -C tools/agent-harness diff --check
+          git -C tools/agent-harness diff --stat
+          git -C tools/agent-harness diff --exit-code HEAD -- Packages/LocalAgent/Sources Packages/LocalAgent/Package.swift
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          git -C submodules/telegram-ios log -1 --format='Engine %H %s'
+      - name: Stage SharedCore dependencies
+        id: ready
+        shell: pwsh
+        run: |
+          Set-Location C:\w
+          python -B tools/engine/stage.py C:\e *> C:\engine.log
+          if ($LASTEXITCODE) { Get-Content C:\engine.log -Tail 60; exit 1 }
+          cargo build --release --manifest-path C:\e\native\Cargo.toml *> C:\native.log
+          if ($LASTEXITCODE) { Get-Content C:\native.log -Tail 60; exit 1 }
+          'TELEGRAM_ENGINE=C:\e' | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          'C:\e\native\target\release' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Run 11 portable tests plus three Windows checks on the unmodified library
+        id: portable
+        shell: pwsh
+        run: |
+          Set-Location C:\w\tools\agent-harness\Packages
+          New-Item -ItemType Directory -Path .\WindowsChecks\Tests -Force | Out-Null
+          Copy-Item LocalAgent\Tests\LocalAgentTests\LocalAgentMessageTests.swift,LocalAgent\Tests\LocalAgentTests\LocalAgentScreenPickerTests.swift .\WindowsChecks\Tests\
+          @'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(
+              name: "WindowsChecks",
+              dependencies: [.package(path: "../LocalAgent")],
+              targets: [.testTarget(name: "WindowsChecks", dependencies: [.product(name: "LocalAgent", package: "LocalAgent")], path: "Tests")])
+          '@ | Set-Content -Encoding utf8 .\WindowsChecks\Package.swift
+          @'
+          import Foundation
+          import XCTest
+          @testable import LocalAgent
+
+          final class WindowsBridgeTests: XCTestCase {
+              func testNoSocketIsReportedAsAnAgent() {
+                  let path = LocalAgentClient.defaultSocketPath
+                  XCTAssertFalse(path.isEmpty)
+                  XCTAssertFalse(LocalAgentSocketWatcher.isSocket(path))
+                  XCTAssertNil(LocalAgentSocketWatcher.nearestDirectory(of: path))
+              }
+
+              func testUnavailableBridgeDoesNotReportDelivery() {
+                  let client = LocalAgentClient(socketPath: NSTemporaryDirectory() + "agent.sock")
+                  XCTAssertFalse(client.isAvailable)
+                  XCTAssertEqual(client.send(chat: 1, text: "hi").map { _ in "" }, .failure(.unavailable))
+                  XCTAssertEqual(client.telegramBot(), .bot(nil))
+              }
+
+              func testDisabledTransferDoesNotCreateFiles() {
+                  let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                  let folder = LocalAgentTransferFolder(url: url)
+                  XCTAssertNil(folder.write(LocalAgentPayload(data: Data([1, 2, 3]))))
+                  XCTAssertEqual(folder.sweep(), 0)
+                  XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+              }
+          }
+          '@ | Set-Content -Encoding utf8 .\WindowsChecks\Tests\WindowsBridgeTests.swift
+          swift test --build-system native --package-path WindowsChecks --scratch-path C:\b -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xlinker /STACK:8388608 *> C:\windows.log
+          $code = $LASTEXITCODE
+          Select-String -Path C:\windows.log -Pattern 'error:|error LNK|Fatal|Test Case .* (failed|skipped)|Executed .* tests|Build complete!' | Select-Object -ExpandProperty Line | Select-Object -Unique -First 55
+          Get-Content C:\windows.log -Tail 10
+          if ($code) { exit $code }
+          if (-not (Select-String -Path C:\windows.log -Pattern 'Executed 14 tests, with 0 failures' -Quiet)) { throw 'Expected all 14 checks' }
+      - name: Full LocalAgentTests with the Windows bridge checks
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        shell: pwsh
+        run: |
+          Set-Location C:\w
+          git -C tools/agent-harness diff --exit-code HEAD -- Packages/LocalAgent/Sources Packages/LocalAgent/Package.swift
+          if ($LASTEXITCODE) { exit 1 }
+          swift test --build-system native --package-path tools/agent-harness/Packages/LocalAgent --scratch-path C:\b -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xlinker /STACK:8388608 *> C:\suite.log
+          $code = $LASTEXITCODE
+          Select-String -Path C:\suite.log -Pattern 'error:|error LNK|Fatal|Test Case .* (failed|skipped)|Executed .* tests|Build complete!' | Select-Object -ExpandProperty Line | Select-Object -Unique -First 80
+          Get-Content C:\suite.log -Tail 20
+          if (-not $code) {
+            foreach ($test in 'testOrdinaryFileIsNotAnAgentEndpoint', 'testUnavailableTransferFolderCannotReadOrRemoveFiles', 'testEncodeUsesFilesOnlyWhenDictatorCanTakeThem') {
+              if (-not (Select-String -Quiet -Path C:\suite.log -Pattern "Test Case .*$test.* passed")) { throw "Missing passing case: $test" }
+            }
+          }
+          exit $code
