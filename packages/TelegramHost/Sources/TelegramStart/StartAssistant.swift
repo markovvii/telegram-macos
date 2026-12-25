@@ -18,7 +18,6 @@ enum StartAssistant {
         ChatAgentHooks.install(assistantChatHooks())
         installAssistantAccountActions()
         installAssistantChatListActions()
-        installAssistantSettingsActions()
         AppActions.register(.localAgentConfirm) { context, input in
             confirmAssistantAction(context, input.0, window: { context.hostWindow }, mainChat: {
                 guard !LoomModals.has(in: context.hostWindow) else { return nil }

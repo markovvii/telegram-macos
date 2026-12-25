@@ -10,7 +10,6 @@ import LoomUI
 import OnDeviceSpeech
 import PlatformServices
 import Postbox
-import SettingsUI
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -41,12 +40,7 @@ public func installAssistantAccountActions() {
         let viewSignal: Signal<ChatListViewUpdate, NoError> = chatListViewForLocation(chatListLocation: .forum(peerId: peerId), location: .Initial(100, nil), filter: nil, account: context.account)
         return (viewSignal |> filter { !$0.list.isLoading }) |> map { $0.list.items.reversed() }
     }
-    AppActions.register(.localAgentAppAppearance) { context, _ in localAgentAppAppearance(context) }
     AppActions.register(.localAgentSetAppAppearance) { localAgentSetAppAppearance($0, mode: $1.0, fontSize: $1.1, bubbles: $1.2) }
-    AppActions.register(.localAgentSetAppAccent) { context, index in
-        (Signal<Void, NoError>.single(()) |> deliverOnMainQueue) |> mapToSignal { _ in SettingsAgentAppearance.applyAccent(context: context, index: index) }
-    }
-    AppActions.register(.localAgentAppearanceCommand) { localAgentAppearanceCommand($0, command: $1) }
     AppActions.register(.localAgentSetNightSchedule) { context, input in
         updateAutoNightSettingsInteractively(accountManager: context.sharedContext.accountManager) { $0.withUpdatedSchedule(.timeSensitive(from: input.0, to: input.1)).withUpdatedSystemBased(false) }
     }
@@ -108,37 +102,6 @@ private func localAgentDownloadControl(_ context: any AccountContextProtocol, _ 
     }
 }
 
-private func localAgentAppAppearance(_ context: any AccountContextProtocol) -> Signal<[String: Any], NoError> {
-    let accountManager = context.sharedContext.accountManager
-    let combined = combineLatest(autoNightSettings(accountManager: accountManager) |> take(1), themeUnmodifiedSettings(accountManager: accountManager) |> take(1), SettingsAgentAppearance.themes(context: context))
-    return (combined |> deliverOnMainQueue) |> map { night, settings, themes -> [String: Any] in
-        let mode = night.systemBased ? "system" : night.schedule != nil ? "scheduled" : settings.defaultIsDark ? "night" : "day"
-        var result: [String: Any] = [
-            "mode": mode, "dark_now": theme.colors.isDark, "font_size": Int(settings.fontSize),
-            "font_sizes": Array(11 ... 18), "bubbles": settings.bubbled,
-            "theme": themes.first(where: \.selected).map { $0.id } ?? NSNull(),
-            "night_theme": themes.first(where: \.nightSelected).map { $0.id } ?? NSNull(),
-            "night_themes": SettingsAgentAppearance.nightThemeIds,
-            "wallpaper": SettingsAgentAppearance.currentWallpaper,
-            "accent_color": String(format: "#%06X", theme.colors.accent.rgb),
-            "accents": SettingsAgentAppearance.accents().enumerated().map { ["index": $0, "color": $1.color, "selected": $1.selected] as [String: Any] },
-            "themes": themes.map { item -> [String: Any] in
-                var entry: [String: Any] = ["id": item.id, "name": item.name]
-                if let dark = item.dark { entry["dark"] = dark }
-                if let link = item.link { entry["link"] = link }
-                if item.mine { entry["mine"] = true }
-                if item.selected { entry["selected"] = true }
-                return entry
-            },
-        ]
-        if !night.systemBased, case let .timeSensitive(from, to)? = night.schedule {
-            result["night_from"] = Int(from)
-            result["night_to"] = Int(to)
-        }
-        return result
-    }
-}
-
 private func localAgentSetAppAppearance(_ context: any AccountContextProtocol, mode: String?, fontSize: Int?, bubbles: Bool?) -> Signal<Void, NoError> {
     let accountManager = context.sharedContext.accountManager
     var update: Signal<Void, NoError> = .single(())
@@ -158,41 +121,6 @@ private func localAgentSetAppAppearance(_ context: any AccountContextProtocol, m
         })
     }
     return update |> reduceLeft(value: (), f: { _, _ in () })
-}
-
-private func localAgentAppearanceCommand(_ context: any AccountContextProtocol, command: LocalAgentAppearanceCommand) -> Signal<LocalAgentAppearanceOutcome, NoError> {
-    return (Signal<Void, NoError>.single(()) |> deliverOnMainQueue) |> mapToSignal { _ -> Signal<LocalAgentAppearanceOutcome, NoError> in
-        let outcome: (String?) -> LocalAgentAppearanceOutcome = { $0.map { .failed($0) } ?? .done([:]) }
-        switch command {
-        case let .theme(id):
-            return SettingsAgentAppearance.applyTheme(context: context, id: id) |> map { $0.error.map { .failed($0) } ?? .done($0.autoNightOff ? ["auto_night_turned_off": true] : [:]) }
-        case let .accent(color, bubbles):
-            return SettingsAgentAppearance.applyCustomAccent(context: context, accent: color, bubbles: bubbles) |> map(outcome)
-        case let .wallpaper(wallpaper):
-            let value: SettingsAgentWallpaper
-            switch wallpaper {
-            case .themeDefault: value = .themeDefault
-            case .plain: value = .plain
-            case let .colors(colors): value = .colors(colors)
-            case let .cloud(slug, colors, intensity, blur): value = .cloud(slug: slug, colors: colors, intensity: intensity, blur: blur)
-            case let .image(data, blur): value = .image(data, blur: blur)
-            }
-            return SettingsAgentAppearance.applyWallpaper(context: context, wallpaper: value) |> map(outcome)
-        case let .nightTheme(id):
-            return SettingsAgentAppearance.setNightTheme(context: context, id: id) |> map(outcome)
-        case let .createTheme(spec):
-            let newTheme = SettingsAgentNewTheme(name: spec.name, base: spec.base, dark: spec.dark, accent: spec.accent, bubbles: spec.bubbles, tint: SettingsAgentThemeTint(rawValue: spec.tint) ?? .soft, wallpaper: spec.wallpaper, colors: spec.colors)
-            return SettingsAgentAppearance.createTheme(context: context, spec: newTheme) |> map { result in
-                if let error = result.error { return .failed(error) }
-                guard let created = result.theme else { return .failed(L.unscoped.unknownError) }
-                var values: [String: Any] = ["id": created.id, "name": created.name, "applied": true]
-                if let link = created.link { values["link"] = link }
-                return .done(values)
-            }
-        case let .removeTheme(id):
-            return SettingsAgentAppearance.removeTheme(context: context, id: id) |> map { $0.error.map { .failed($0) } ?? .done(["removed": $0.name ?? id]) }
-        }
-    }
 }
 
 private func localAgentChatTranslation(_ context: any AccountContextProtocol, peerId: PeerId) -> Signal<LocalAgentChatTranslation?, NoError> {
@@ -264,7 +192,11 @@ private func localAgentSetAutoDownload(_ context: any AccountContextProtocol, en
 private var agentDownloadFetches: [MessageId: Disposable] = [:]
 
 public func agentLoadMessage(_ context: any AccountContextProtocol, _ messageId: MessageId) -> Signal<Message?, NoError> {
-    context.engine.messages.loadChatMessage(messageId) |> `catch` { _ in .single(nil) }
+    let loaded: Signal<Message?, GetMessagesError> = context.engine.messages.getMessagesLoadIfNecessary([messageId]) |> mapToSignal { result in
+        guard case let .result(messages) = result else { return .complete() }
+        return .single(messages.first)
+    }
+    return (loaded |> take(1)) |> `catch` { _ in .single(nil) }
 }
 
 private func loadAgentMediaFile(_ context: any AccountContextProtocol, _ messageId: MessageId) -> Signal<(Message, TelegramMediaFile)?, NoError> {

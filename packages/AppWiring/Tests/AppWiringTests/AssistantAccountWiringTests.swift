@@ -13,10 +13,7 @@ final class AssistantAccountWiringTests: XCTestCase {
         XCTAssertTrue(AppActions.isRegistered(.localAgentSendFile))
         XCTAssertTrue(AppActions.isRegistered(.aiAssistantForwardFile))
         XCTAssertTrue(AppActions.isRegistered(.localAgentForumTopics))
-        XCTAssertTrue(AppActions.isRegistered(.localAgentAppAppearance))
         XCTAssertTrue(AppActions.isRegistered(.localAgentSetAppAppearance))
-        XCTAssertTrue(AppActions.isRegistered(.localAgentSetAppAccent))
-        XCTAssertTrue(AppActions.isRegistered(.localAgentAppearanceCommand))
         XCTAssertTrue(AppActions.isRegistered(.localAgentSetNightSchedule))
         XCTAssertTrue(AppActions.isRegistered(.localAgentChatTranslation))
         XCTAssertTrue(AppActions.isRegistered(.localAgentSetChatTranslation))
@@ -35,12 +32,6 @@ final class AssistantAccountWiringTests: XCTestCase {
         XCTAssertTrue(AppActions.isRegistered(.localAgentShortcutScreen))
         XCTAssertTrue(AppActions.isRegistered(.localAgentRunShortcut))
         XCTAssertTrue(AppActions.isRegistered(.chatAgentPairedInlineBot))
-    }
-
-    func testTheSettingsShowTheAssistant() {
-        installAssistantSettingsActions()
-        XCTAssertTrue(AppActions.isRegistered(.settingsDictatorStatus))
-        XCTAssertTrue(AppActions.isRegistered(.settingsDictatorOpen))
     }
 
     func testTheAssistantKnowsTheSettingsOfTheApp() {
