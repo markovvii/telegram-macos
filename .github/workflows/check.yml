@@ -1,0 +1,60 @@
+name: The parts of the app on Windows ARM64
+on:
+  push:
+    branches: [codex/check-arm-win-parts]
+permissions:
+  contents: read
+concurrency:
+  group: check-arm-win-parts
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+jobs:
+  engine:
+    runs-on: windows-11-arm
+    timeout-minutes: 240
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          build_arch: arm64
+      - name: Build and test
+        shell: bash
+        run: |
+          set +e +o pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          python -c "import platform; print(platform.machine())"; rustc -vV | grep host; df -h /c | tail -1
+          for path in packages/Loom submodules/libprisma submodules/tlottie; do git submodule update --init --depth 1 -- $path; done
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          python -B tools/engine/test_stage.py; echo "unit tests exit $?"
+          python -B tools/engine/stage.py 'C:\engine' || exit 1
+          /c/engine/cache/flatc-*/flatc --version
+          (cd /c/engine/native && cargo build --release) > cargo.log 2>&1; code=$?; tail -25 cargo.log; [ $code = 0 ] || exit $code
+          export TELEGRAM_ENGINE='C:\engine' PATH="/c/engine/native/target/release:$PATH"
+          swift test --package-path 'C:\engine' -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH > test.log 2>&1; code=$?
+          grep -aE "error:|Fatal|crash|undefined" test.log | sort | uniq -c | sort -rn | head -40
+          grep -aE "Executed .* tests|Test Case .*(failed|skipped)|Build complete" test.log
+          echo "--- tail"; tail -30 test.log; exit $code
+  window:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - run: git config --global core.longpaths true && git config --global core.symlinks true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and test
+        shell: bash
+        run: |
+          set +e +o pipefail
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          python -c "import platform; print(platform.machine())"; rustc -vV | grep host; df -h /c | tail -1
+          git submodule update --init --depth 1 -- packages/Loom
+          cd packages/Loom/Devkit/gpui
+          cargo rustc --release --locked --lib --crate-type cdylib --features capture > cargo.log 2>&1; code=$?; tail -40 cargo.log; ls -l target/release/*.dll*; exit $code
