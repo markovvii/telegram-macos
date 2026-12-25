@@ -24,6 +24,7 @@ let package = Package(
         .testTarget(name: "AppWiringTests", dependencies: [
             "AppWiring",
             .product(name: "AIAssistantUI", package: "AIAssistantUI"),
+            .product(name: "ChatListUI", package: "ChatListUI"),
             .product(name: "FeatureNavigation", package: "FeatureNavigation"),
             .product(name: "GroupCallScreenUI", package: "GroupCallScreenUI"),
             .product(name: "InputDataUI", package: "InputDataUI"),

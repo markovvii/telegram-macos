@@ -1,9 +1,11 @@
 import AIAssistantUI
 import ChatCore
+import ChatListUI
 import Foundation
 import LocalAgent
 import Postbox
 import SwiftSignalKit
+import TelegramContext
 import TelegramCore
 import TelegramHelpers
 import TelegramUtils
@@ -59,4 +61,28 @@ public func agentTextTransform(_ peerId: PeerId, _ event: LocalAgentAppHook.Even
 
 private func isAgentExcludedPeer(_ peerId: PeerId) -> Bool {
     peerId.namespace == Namespaces.Peer.SecretChat || (peerId.namespace == Namespaces.Peer.CloudUser && peerId.id._internalGetInt64Value() == 777000)
+}
+
+public func installAssistantChatListActions() {
+    AppActions.register(.chatListAIAssistant) { context, _ in
+        whenAssistantEnabled(context, \.unreadPeersSignal, empty: nil) {
+            ChatListAIAssistantItem(peer: EnginePeer(AIAssistantChatContents.peer), preview: "", timestamp: 0, isOnline: false, unreadPeers: Set($0.map(PeerId.init)), showsRow: false)
+        }
+    }
+    AppActions.register(.chatListAIChats) { context, _ in
+        whenAssistantEnabled(context, \.chatListRows, empty: []) {
+            $0.map { ChatListAIChatItem(id: $0.id, peer: EnginePeer($0.peer), title: $0.title, preview: $0.preview, timestamp: $0.timestamp, unread: $0.unread, pinned: $0.pinned) }
+        }
+    }
+    AppActions.register(.chatListOpenAIChat) { AIAssistantChats.shared(context: $0).open($1.0, animated: $1.1) }
+    AppActions.register(.chatListHideAIChat) { AIAssistantChats.shared(context: $0).setChatList($1, false) }
+    AppActions.register(.chatListPinAIChat) { AIAssistantChats.shared(context: $0).setChatListPinned($1.0, $1.1) }
+    AppActions.register(.chatListMarkAIChatRead) { AIAssistantChats.shared(context: $0).markRead($1) }
+    AppActions.register(.chatListOpenAIChatProfile) { AIAssistantChats.shared(context: $0).openProfile(conversation: $1) }
+}
+
+public func whenAssistantEnabled<T, R: Equatable>(_ context: any AccountContextProtocol, _ source: @escaping (AIAssistantChats) -> Signal<T, NoError>, empty: R, transform: @escaping (T) -> R) -> Signal<R, NoError> {
+    (Signal<Void, NoError>.single(()) |> deliverOnMainQueue) |> mapToSignal { _ in
+        combineLatest(AIAssistantService.shared.enabled |> distinctUntilChanged, source(AIAssistantChats.shared(context: context)))
+    } |> map { $0 ? transform($1) : empty } |> distinctUntilChanged
 }
