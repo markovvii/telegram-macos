@@ -8,7 +8,7 @@ import PlatformServices
 import TelegramContext
 import TelegramUtils
 
-public func confirmAssistantAction(_ context: any AccountContextProtocol, _ confirmation: LocalAgentConfirmation, window: @escaping () -> PlatformWindow, mainChat: () -> AIAssistantChatContents?, completion: @escaping (LocalAgentPendingConfirmation.Outcome) -> Void) {
+public func confirmAssistantAction(_ context: any AccountContextProtocol, _ confirmation: LocalAgentConfirmation, window: @escaping () -> PlatformWindow, raise: @escaping (PlatformWindow) -> Void = { $0.orderFrontRegardless() }, mainChat: () -> AIAssistantChatContents?, completion: @escaping (LocalAgentPendingConfirmation.Outcome) -> Void) {
     let isAuthorized = LocalAgentPasscodeGate.shared.authorizationCheck()
     guard isAuthorized() else {
         completion(.declined)
@@ -45,7 +45,7 @@ public func confirmAssistantAction(_ context: any AccountContextProtocol, _ conf
         if confirmation.reset != nil { data.richInfo = assistantResetInfo(info) }
         if let always = confirmation.always { data.options = [ModalAlertData.Option(string: always.label, isSelected: false)] }
         let target = window()
-        if confirmation.draft != nil { target.makeKeyAndOrderFront(nil) }
+        if confirmation.draft != nil { raise(target) }
         return showDismissableModalAlert(for: target, data: data, completion: { result in
             decide(true, confirmation.always != nil && result.selected[0] == true)
         }, cancel: {

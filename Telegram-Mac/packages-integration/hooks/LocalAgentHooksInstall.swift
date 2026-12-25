@@ -165,6 +165,7 @@ func installLocalAgentHooks() {
     }
 
     installAssistantAccountActions()
+    installAssistantAppearanceActions()
     LocalAgentWidgetHooks.install()
     LocalAgentHooks.install(hooks)
     ChatAgentHooks.install(assistantChatHooks())
@@ -276,7 +277,7 @@ private func localAgentOpenMedia(_ context: AccountContext, _ messageId: Message
 }
 
 private func localAgentConfirm(_ context: any AccountContextProtocol, confirmation: LocalAgentConfirmation, completion: @escaping (LocalAgentPendingConfirmation.Outcome) -> Void) {
-    confirmAssistantAction(context, confirmation, window: { LoomModalView.windowRedirect?(context.window.native()) as? HandlerWindow ?? context.window }, mainChat: {
+    confirmAssistantAction(context, confirmation, window: { LoomModalView.windowRedirect?(context.window.native()) as? HandlerWindow ?? context.window }, raise: { ($0 as? HandlerWindow)?.makeKeyAndOrderFront(nil) }, mainChat: {
         guard !context.isExternal, context.window.isKeyWindow, (context.window as? Window)?.isVisible == true, !LoomModals.has(in: context.window), !context.window.hasSheet else { return nil }
         return ChatController.binding(context.bindings.rootNavigation().controller)?.mode.customChatContents as? AIAssistantChatContents
     }, completion: completion)
@@ -1389,6 +1390,113 @@ func installAIAssistantHooks() {
         return contents.conversationId
     }
     installAssistantSettingsActions()
+}
+
+private func installAssistantAppearanceActions() {
+    AppActions.register(.localAgentAppAppearance) { context, _ in localAgentAppAppearance(context) }
+    AppActions.register(.localAgentSetAppAccent) { context, index in
+        (Signal<Void, NoError>.single(()) |> deliverOnMainQueue) |> mapToSignal { _ in SettingsAgentAppearance.applyAccent(context: context, index: index) }
+    }
+    AppActions.register(.localAgentAppearanceCommand) { localAgentAppearanceCommand($0, command: $1) }
+}
+
+private func localAgentAppAppearance(_ context: any AccountContextProtocol) -> Signal<[String: Any], NoError> {
+    let accountManager = context.sharedContext.accountManager
+    let combined = combineLatest(autoNightSettings(accountManager: accountManager) |> take(1), themeUnmodifiedSettings(accountManager: accountManager) |> take(1), SettingsAgentAppearance.themes(context: context))
+    return (combined |> deliverOnMainQueue) |> map { night, settings, themes -> [String: Any] in
+        let mode = night.systemBased ? "system" : night.schedule != nil ? "scheduled" : settings.defaultIsDark ? "night" : "day"
+        var result: [String: Any] = [
+            "mode": mode, "dark_now": theme.colors.isDark, "font_size": Int(settings.fontSize),
+            "font_sizes": Array(11 ... 18), "bubbles": settings.bubbled,
+            "theme": themes.first(where: \.selected).map { $0.id } ?? NSNull(),
+            "night_theme": themes.first(where: \.nightSelected).map { $0.id } ?? NSNull(),
+            "night_themes": SettingsAgentAppearance.nightThemeIds,
+            "wallpaper": SettingsAgentAppearance.currentWallpaper,
+            "accent_color": String(format: "#%06X", theme.colors.accent.rgb),
+            "accents": SettingsAgentAppearance.accents().enumerated().map { ["index": $0, "color": $1.color, "selected": $1.selected] as [String: Any] },
+            "themes": themes.map { item -> [String: Any] in
+                var entry: [String: Any] = ["id": item.id, "name": item.name]
+                if let dark = item.dark { entry["dark"] = dark }
+                if let link = item.link { entry["link"] = link }
+                if item.mine { entry["mine"] = true }
+                if item.selected { entry["selected"] = true }
+                return entry
+            },
+        ]
+        if !night.systemBased, case let .timeSensitive(from, to)? = night.schedule {
+            result["night_from"] = Int(from)
+            result["night_to"] = Int(to)
+        }
+        return result
+    }
+}
+
+private func localAgentAppearanceCommand(_ context: any AccountContextProtocol, command: LocalAgentAppearanceCommand) -> Signal<LocalAgentAppearanceOutcome, NoError> {
+    return (Signal<Void, NoError>.single(()) |> deliverOnMainQueue) |> mapToSignal { _ -> Signal<LocalAgentAppearanceOutcome, NoError> in
+        let outcome: (String?) -> LocalAgentAppearanceOutcome = { $0.map { .failed($0) } ?? .done([:]) }
+        switch command {
+        case let .theme(id):
+            return SettingsAgentAppearance.applyTheme(context: context, id: id) |> map { $0.error.map { .failed($0) } ?? .done($0.autoNightOff ? ["auto_night_turned_off": true] : [:]) }
+        case let .accent(color, bubbles):
+            return SettingsAgentAppearance.applyCustomAccent(context: context, accent: color, bubbles: bubbles) |> map(outcome)
+        case let .wallpaper(wallpaper):
+            let value: SettingsAgentWallpaper
+            switch wallpaper {
+            case .themeDefault: value = .themeDefault
+            case .plain: value = .plain
+            case let .colors(colors): value = .colors(colors)
+            case let .cloud(slug, colors, intensity, blur): value = .cloud(slug: slug, colors: colors, intensity: intensity, blur: blur)
+            case let .image(data, blur): value = .image(data, blur: blur)
+            }
+            return SettingsAgentAppearance.applyWallpaper(context: context, wallpaper: value) |> map(outcome)
+        case let .nightTheme(id):
+            return SettingsAgentAppearance.setNightTheme(context: context, id: id) |> map(outcome)
+        case let .createTheme(spec):
+            let newTheme = SettingsAgentNewTheme(name: spec.name, base: spec.base, dark: spec.dark, accent: spec.accent, bubbles: spec.bubbles, tint: SettingsAgentThemeTint(rawValue: spec.tint) ?? .soft, wallpaper: spec.wallpaper, colors: spec.colors)
+            return SettingsAgentAppearance.createTheme(context: context, spec: newTheme) |> map { result in
+                if let error = result.error { return .failed(error) }
+                guard let created = result.theme else { return .failed(L.unscoped.unknownError) }
+                var values: [String: Any] = ["id": created.id, "name": created.name, "applied": true]
+                if let link = created.link { values["link"] = link }
+                return .done(values)
+            }
+        case let .removeTheme(id):
+            return SettingsAgentAppearance.removeTheme(context: context, id: id) |> map { $0.error.map { .failed($0) } ?? .done(["removed": $0.name ?? id]) }
+        }
+    }
+}
+
+private func installAssistantSettingsActions() {
+    AppActions.register(.settingsDictatorStatus) { _, _ in
+        guard DictatorInstaller.runsOnThisMac else { return .single(nil) }
+        return combineLatest(queue: .mainQueue(), DictatorInstaller.shared.state, AIAssistantService.shared.enabled |> distinctUntilChanged, AIAssistantService.shared.connection) |> map { state, enabled, connection -> Value? in
+            var value: [String: Value] = ["installed": .bool(state.app != nil), "enabled": .bool(enabled)]
+            switch state.task {
+            case .checking: value["task"] = "checking"
+            case let .downloading(percent): value["task"] = "downloading"; value["percent"] = .int(percent)
+            case .installing: value["task"] = "installing"
+            default: break
+            }
+            switch connection {
+            case .notRunning: value["connection"] = .record(["kind": "notRunning"])
+            case .unreachable: value["connection"] = .record(["kind": "unreachable"])
+            case let .connected(status):
+                value["connection"] = .record([
+                    "kind": "connected", "paired": .bool(status.paired), "hasKey": .bool(status.hasKey),
+                    "signInEnded": .bool(status.signInEnded), "phase": .string(status.phase.rawValue), "ready": .bool(status.ready),
+                ])
+            }
+            return .record(value)
+        } |> distinctUntilChanged
+    }
+    AppActions.register(.settingsDictatorOpen) { context, _ in
+        if AIAssistantService.shared.currentConnection.status.map({ $0.pairingRequested && !$0.paired }) == true {
+            AIAssistantService.shared.refreshPairingPrompt(force: true)
+            return
+        }
+        AIAssistantService.shared.refresh()
+        LoomScreens.present("ai.dictator", context: context)
+    }
 }
 
 enum LocalAgentWidgetHooks {

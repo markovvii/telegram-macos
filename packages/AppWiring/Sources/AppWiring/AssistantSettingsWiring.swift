@@ -10,39 +10,6 @@ import SwiftSignalKit
 import TelegramContext
 import TelegramCore
 
-public func installAssistantSettingsActions() {
-    AppActions.register(.settingsDictatorStatus) { _, _ in
-        guard DictatorInstaller.runsOnThisMac else { return .single(nil) }
-        return combineLatest(queue: .mainQueue(), DictatorInstaller.shared.state, AIAssistantService.shared.enabled |> distinctUntilChanged, AIAssistantService.shared.connection) |> map { state, enabled, connection -> Value? in
-            var value: [String: Value] = ["installed": .bool(state.app != nil), "enabled": .bool(enabled)]
-            switch state.task {
-            case .checking: value["task"] = "checking"
-            case let .downloading(percent): value["task"] = "downloading"; value["percent"] = .int(percent)
-            case .installing: value["task"] = "installing"
-            default: break
-            }
-            switch connection {
-            case .notRunning: value["connection"] = .record(["kind": "notRunning"])
-            case .unreachable: value["connection"] = .record(["kind": "unreachable"])
-            case let .connected(status):
-                value["connection"] = .record([
-                    "kind": "connected", "paired": .bool(status.paired), "hasKey": .bool(status.hasKey),
-                    "signInEnded": .bool(status.signInEnded), "phase": .string(status.phase.rawValue), "ready": .bool(status.ready),
-                ])
-            }
-            return .record(value)
-        } |> distinctUntilChanged
-    }
-    AppActions.register(.settingsDictatorOpen) { context, _ in
-        if AIAssistantService.shared.currentConnection.status.map({ $0.pairingRequested && !$0.paired }) == true {
-            AIAssistantService.shared.refreshPairingPrompt(force: true)
-            return
-        }
-        AIAssistantService.shared.refresh()
-        LoomScreens.present("ai.dictator", context: context)
-    }
-}
-
 func assistantAppSettings() -> [LocalAgentAppSetting] {
     func base(_ key: String, _ group: String, _ title: String, options: (() -> [String])? = nil, get: @escaping (BaseApplicationSettings) -> Any, set: @escaping (BaseApplicationSettings, Any) -> BaseApplicationSettings) -> LocalAgentAppSetting {
         LocalAgentAppSetting(key: key, group: group, title: title, options: options, read: {
