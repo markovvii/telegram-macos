@@ -316,15 +316,41 @@ def icon(pictures):
     return struct.pack("<HHH", 0, 1, len(pictures)) + entries + data
 
 
-def windows_resource(tree, folder, information):
-    root = app_folder(tree)
+def windows_icon(tree, folder):
     folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "Telegram.ico"
+    path.write_bytes(icon([(app_folder(tree) / ICONS.format(size)).read_bytes() for size in (16, 32, 64, 128, 256)]))
+    return path
+
+
+def windows_resource(tree, folder, information):
+    windows_icon(tree, folder)
     version = information["CFBundleShortVersionString"]
     script = RESOURCE.format(numbers=",".join(map(str, (numbers(version) + [0, 0, 0])[:3] + [0])), version=version, build=information["CFBundleVersion"])
-    (folder / "Telegram.ico").write_bytes(icon([(root / ICONS.format(size)).read_bytes() for size in (16, 32, 64, 128, 256)]))
     (folder / "Telegram.rc").write_text(script, "ascii")
     run("llvm-rc", "/fo", "Telegram.res", "Telegram.rc", cwd=folder)
     return folder / "Telegram.res"
+
+
+def setup_compiler():
+    folders = [Path(os.environ[name]) / "Inno Setup 6" for name in ("ProgramFiles(x86)", "ProgramFiles") if name in os.environ]
+    folders.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Inno Setup 6")
+    found = shutil.which("ISCC") or next((str(folder / "ISCC.exe") for folder in folders if (folder / "ISCC.exe").is_file()), None)
+    return found or sys.exit("ISCC is missing: install Inno Setup 6 from jrsoftware.org or leave --setup out")
+
+
+def windows_setup(tree, script, package, architecture, version):
+    with tempfile.TemporaryDirectory() as scratch:
+        values = {
+            "Version": version,
+            "Architecture": {"x64": "x64compatible"}.get(architecture, architecture),
+            "Folder": package.parent,
+            "Name": f"{package.name}-setup",
+            "Package": package,
+            "Icon": windows_icon(tree, Path(scratch)),
+        }
+        run(setup_compiler(), "/Qp", *(f"/D{name}={value}" for name, value in values.items()), script)
+    return package.parent / f"{package.name}-setup.exe"
 
 
 def numbers(version):
@@ -508,6 +534,7 @@ class App:
         self.smoke = description["smoke"]
         self.data = description.get("data", [])
         self.desktop = description.get("desktop")
+        self.setup = description.get("setup")
         self.programs = [PROGRAM(name) for name in description["programs"]]
         self.prebuilt, self.files, self.helpers = [], [], []
         if self.script:
@@ -603,6 +630,7 @@ def main():
     parser.add_argument("--tree", type=Path, default=Path.cwd(), help="the Swift package to build, with a package.json that names its parts (the current folder)")
     parser.add_argument("--configuration", choices=("debug", "release"), default="release", help="how the programs are built (release)")
     parser.add_argument("--smoke", action="store_true", help="unpack the package elsewhere, start it with an empty data folder and check its screenshot; it never signs in, and on Linux it has no network where unshare allows that")
+    parser.add_argument("--setup", action="store_true", help="on Windows, make a setup program beside the zip; it needs Inno Setup 6")
     options = parser.parse_args()
     for tool, hint in TOOLS.items():
         if shutil.which(tool) is None:
@@ -610,6 +638,10 @@ def main():
     app = App(options.tree.resolve())
     if app.script and SYSTEM == "Darwin":
         sys.exit(f"{app.script.name} builds packages for Linux and Windows only")
+    if options.setup:
+        if SYSTEM != "Windows" or not app.setup:
+            sys.exit("--setup is for Windows and for an app whose package.json names a setup script")
+        setup_compiler()
     if not app.script:
         check_assembler(app.assembled)
     check_paths(app.tree, tempfile.gettempdir())
@@ -636,6 +668,8 @@ def main():
     kind = {"Windows": "zip", "Linux": "gztar"}.get(SYSTEM)
     package = Path(shutil.make_archive(str(output), kind, output.parent, output.name)) if kind else output
     print(package)
+    if options.setup:
+        print(windows_setup(app.tree, app.tree / app.setup, output, architecture, information["CFBundleShortVersionString"]))
     if options.smoke:
         smoke(package, launched(app.programs), app.smoke)
 
