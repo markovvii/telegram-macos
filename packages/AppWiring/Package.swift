@@ -34,6 +34,7 @@ let package = Package(
             .product(name: "PollResultsUI", package: "PollResultsUI"),
             .product(name: "SharedCore", package: "SharedCore"),
             .product(name: "TelegramContext", package: "TelegramContext"),
+            .product(name: "TelegramTheme", package: "TelegramTheme"),
         ]),
     ]
 )
