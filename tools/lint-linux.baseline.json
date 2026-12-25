@@ -1,6 +1,7 @@
 {
-  "total": 370,
+  "total": 371,
   "packages": [
+    "AIAssistantUI",
     "ApiCredentials",
     "AppAnalytics",
     "AppWiring",
@@ -115,7 +116,7 @@
     "WindowsServices"
   ],
   "modules": {
-    "AIAssistantUI": ["AssistantMotion", "AssistantRules", "WidgetHTMLCompiler"],
+    "AIAssistantUI": ["AIAssistantUI", "AssistantMotion", "AssistantRules", "WidgetHTMLCompiler"],
     "ApiCredentials": ["ApiCredentials"],
     "AppAnalytics": ["AppAnalytics"],
     "AppWiring": ["AppWiring"],

@@ -81,8 +81,15 @@ class Module:
         found.discard(os.path.join(self.folder, "Package.swift"))
         return sorted(path for path in found if not any(path == skip or path.startswith(skip + os.sep) for skip in excluded))
 
+    def widget_inputs(self):
+        compiler = os.path.join(self.folder, "Sources", "WidgetHTMLCompiler", "main.swift")
+        pages = sorted(glob.glob(os.path.join(glob.escape(self.path), "WidgetHTML", "*.html")))
+        return [compiler, *pages]
+
     def inputs(self):
         found = {(os.path.relpath(path, self.path), path) for path in self.files() if path.endswith(".swift")}
+        if "WidgetHTMLPlugin" in self.plugins():
+            found.update((os.path.relpath(path, self.path), path) for path in self.widget_inputs() if os.path.isfile(path))
         for start in dict.fromkeys([self.path, *(flag[2:] for flag in self.settings("c", "cxx", "swift") if flag.startswith("-I"))]):
             for folder, folders, names in os.walk(start, followlinks=True):
                 folders[:] = [name for name in folders if not name.startswith(".")]
@@ -447,6 +454,13 @@ class Checker:
                 handle.write(RESOURCES)
             files = [*files, accessor]
         generated = self.app_data(output) if "AppDataPlugin" in plugins else []
+        if "WidgetHTMLPlugin" in plugins:
+            compiler, *pages = module.widget_inputs()
+            target = os.path.join(output, "WidgetHTML.swift")
+            done = subprocess.run(["swift", compiler, target, *pages], capture_output=True, text=True, errors="replace")
+            if done.returncode:
+                return {"state": "failed", "errors": self.errors(done.stderr + done.stdout, module)}
+            generated.append(target)
         product = os.path.join(output, module.identifier + ".swiftmodule")
         mode = [] if "-swift-version" in module.settings("swift") else ["-swift-version", "6" if module.view.startswith("6") else "5"]
         entry = [] if module.kind == "executable" and any(os.path.basename(path) == "main.swift" for path in files) else ["-parse-as-library"]
