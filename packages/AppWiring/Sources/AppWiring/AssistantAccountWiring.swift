@@ -23,12 +23,17 @@ import ThemeSettings
 public func assistantHooks() -> LocalAgentHooks {
     var hooks = LocalAgentHooks(folderPredicate: { chatListFilterPredicate(for: $0, communityCategories: [:]) })
     hooks.qrCode = localAgentQRCode
+    hooks.appSettings = assistantAppSettings()
     hooks.lockdownFileRule = { lockdownFileRule($0, scope: $1) }
     hooks.confirmLockdownFileAction = { confirmLockdownFileAction($0, for: $1, scope: $2, title: $3, information: $4, action: $5, completion: $6) }
     return hooks
 }
 
 public func installAssistantAccountActions() {
+    AppActions.register(.localAgentShortcuts) { context, _ in AIAssistantChats.shortcutLibrary(context: context) }
+    AppActions.register(.localAgentShortcutScreen) { AIAssistantChats.showShortcutScreen(context: $0, screen: $1) }
+    AppActions.register(.localAgentRunShortcut) { AIAssistantChats.runShortcut(context: $0, id: $1.0, peer: $1.1, completion: $1.2) }
+    AppActions.register(.chatAgentPairedInlineBot) { context, _ in LocalAgentPairedInlineBot.shared.peer(context: context) }
     AppActions.register(.localAgentSendFile) { enqueueAgentFile($0, $1.0, $1.1, $1.2, $1.3, $1.4, $1.5, nil, []) |> map { !$0.compactMap { $0 }.isEmpty } }
     AppActions.register(.aiAssistantForwardFile) { enqueueAgentFile($0, $1.0, $1.1, $1.2, $1.3, $1.4, $1.5, $1.6, $1.7) }
     AppActions.register(.localAgentForumTopics) { context, peerId in

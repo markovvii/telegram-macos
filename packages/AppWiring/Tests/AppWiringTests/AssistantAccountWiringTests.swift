@@ -29,6 +29,24 @@ final class AssistantAccountWiringTests: XCTestCase {
         XCTAssertTrue(AppActions.isRegistered(.localAgentRecognizeText))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateRead))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateWrite))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentShortcuts))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentShortcutScreen))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentRunShortcut))
+        XCTAssertTrue(AppActions.isRegistered(.chatAgentPairedInlineBot))
+    }
+
+    func testTheSettingsShowTheAssistant() {
+        installAssistantSettingsActions()
+        XCTAssertTrue(AppActions.isRegistered(.settingsDictatorStatus))
+        XCTAssertTrue(AppActions.isRegistered(.settingsDictatorOpen))
+    }
+
+    func testTheAssistantKnowsTheSettingsOfTheApp() {
+        let settings = assistantHooks().appSettings
+        XCTAssertEqual(Set(settings.map(\.key)).count, settings.count)
+        XCTAssertEqual(settings.first { $0.key == "calls.microphone" }?.options?().first, "default")
+        XCTAssertEqual(settings.first { $0.key == "power.low_battery" }?.options?().count, 10)
+        XCTAssertEqual(settings.first { $0.key == "input.send_with" }?.options?(), ["enter", "cmd_enter"])
     }
 
     func testTheChatListShowsTheAssistant() {
