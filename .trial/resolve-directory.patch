@@ -1,0 +1,82 @@
+--- a/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
+@@ -150,7 +150,7 @@
+                 clearDecryptedFiles()
+             }
+         }
+-        let root = rootDirectory.standardizedFileURL.resolvingSymlinksInPath().path
++        let root = resolvedDirectory(rootDirectory).path
+         let token = rotationToken(root)
+         if let existing = keys[root], existing != key { clearDecryptedFiles() }
+         keys[root] = key
+@@ -261,7 +261,7 @@
+     }
+ 
+     public static func isPreviousKeyMigrationComplete(rootDirectory: URL) -> Bool {
+-        let root = rootDirectory.standardizedFileURL.resolvingSymlinksInPath().path
++        let root = resolvedDirectory(rootDirectory).path
+         lock.lock()
+         let token = rotationToken(root)
+         let epoch = rotationEpochs[root] ?? 0
+@@ -293,8 +293,24 @@
+         scheduleMigration(root)
+     }
+ 
++    // Resolve the existing parent even when Foundation cannot open a new directory yet.
++    // In particular, a Windows short name must match the same root after the first write.
++    private static func resolvedDirectory(_ directory: URL) -> URL {
++        var parent = directory.standardizedFileURL
++        var missing: [String] = []
++        while PlatformFiles.kind(parent) == .missing {
++            let next = parent.deletingLastPathComponent()
++            guard next.path != parent.path else { break }
++            missing.append(parent.lastPathComponent)
++            parent = next
++        }
++        return missing.reversed().reduce(parent.resolvingSymlinksInPath()) {
++            $0.appendingPathComponent($1, isDirectory: true)
++        }
++    }
++
+     private static func configuredRoot(for file: URL) -> String? {
+-        let directory = file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
++        let directory = resolvedDirectory(file.standardizedFileURL.deletingLastPathComponent()).path
+         return keys.keys.filter({ directory == $0 || directory.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count })
+     }
+ 
+@@ -512,7 +528,7 @@
+ 
+     private static func legacyArchive(for file: URL) throws -> URL {
+         _ = try key(for: file)
+-        let directory = file.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path
++        let directory = resolvedDirectory(file.deletingLastPathComponent()).path
+         guard let root = keys.keys.filter({ directory == $0 || directory.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else { throw Failure.unavailable }
+         return URL(fileURLWithPath: root).appendingPathComponent(legacyPromptArchive)
+     }
+@@ -602,7 +618,7 @@
+         guard !locked else { throw Failure.unavailable }
+         let file = file.standardizedFileURL
+         if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { throw Failure.invalidPath }
+-        let directory = file.deletingLastPathComponent().resolvingSymlinksInPath()
++        let directory = resolvedDirectory(file.deletingLastPathComponent())
+         guard let root = keys.keys.filter({ directory.path == $0 || directory.path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }), let master = keys[root] else {
+             throw Failure.unavailable
+         }
+@@ -619,7 +635,7 @@
+     }
+ 
+     private static func isMigrated(_ file: URL, root: String) -> Bool {
+-        var directory = file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
++        var directory = resolvedDirectory(file.standardizedFileURL.deletingLastPathComponent()).path
+         while directory == root || directory.hasPrefix(root + "/") {
+             if migratedDirectories.contains(directory) { return true }
+             if FileManager.default.fileExists(atPath: directory + "/" + migratedMarkerName) {
+@@ -739,7 +755,7 @@
+     }
+ 
+     static func migrate(directory: URL, upgrading: Bool = false) {
+-        let path = directory.standardizedFileURL.resolvingSymlinksInPath().path
++        let path = resolvedDirectory(directory).path
+         let key = (upgrading ? "upgrade:" : "") + path
+         lock.lock()
+         let done = migrationsDone.contains(key)
