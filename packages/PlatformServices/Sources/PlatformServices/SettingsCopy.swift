@@ -6,11 +6,13 @@ struct SettingsCopy {
     let file: URL
     var lockAttempts = 10
     private let folder: URL
+    private let isLinked: Bool
     private let files = PlatformRegularFiles()
 
     var copy: URL { folder.appendingPathComponent("settings.plist") }
 
     init(of file: URL) {
+        isLinked = PlatformFiles.kind(file) == .other
         self.file = file.resolvingSymlinksInPath()
         folder = self.file.deletingPathExtension().appendingPathExtension("saved")
     }
@@ -38,6 +40,20 @@ struct SettingsCopy {
         let wasReadable = (try? Data(contentsOf: file)) != nil
         func mustReadAgain(isLocked: Bool) -> Bool { (try? contents(isLocked: isLocked)).map { $0.isRestored || !wasReadable } ?? false }
         return FileManager.default.fileExists(atPath: copy.path) ? locked(mustReadAgain) : mustReadAgain(isLocked: false)
+    }
+
+    func remove() -> Bool {
+        guard !isLinked else { return false }
+        var owned = [file]
+        if PlatformFiles.kind(folder) == .directory {
+            owned += [copy, folder.appendingPathComponent("settings.new")]
+            #if os(Windows)
+            owned.append(folder.appendingPathComponent(".lock"))
+            #endif
+        }
+        for item in owned where PlatformFiles.kind(item) == .file { PlatformFiles.remove(item) }
+        PlatformFiles.removeDirectory(folder)
+        return !owned.contains(where: PlatformFiles.exists)
     }
 
     func save(write: () -> Bool) -> Bool {
