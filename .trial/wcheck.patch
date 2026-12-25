@@ -1,0 +1,844 @@
+diff --git a/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift b/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
+index 9c9fd1f38fc5806ce7cd48d94e15a7d2e69fa876..40129aa56dc8a8a4ec7adbf47f59eca123c38ae4 100644
+--- a/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
++++ b/Packages/LocalAgent/Sources/LocalAgent/AIAssistantEncryptedStorage.swift
+@@ -150,7 +150,7 @@ public enum AIAssistantEncryptedStorage {
+                 clearDecryptedFiles()
+             }
+         }
+-        let root = rootDirectory.standardizedFileURL.resolvingSymlinksInPath().path
++        let root = resolvedDirectory(rootDirectory).path
+         let token = rotationToken(root)
+         if let existing = keys[root], existing != key { clearDecryptedFiles() }
+         keys[root] = key
+@@ -261,7 +261,7 @@ public enum AIAssistantEncryptedStorage {
+     }
+ 
+     public static func isPreviousKeyMigrationComplete(rootDirectory: URL) -> Bool {
+-        let root = rootDirectory.standardizedFileURL.resolvingSymlinksInPath().path
++        let root = resolvedDirectory(rootDirectory).path
+         lock.lock()
+         let token = rotationToken(root)
+         let epoch = rotationEpochs[root] ?? 0
+@@ -293,8 +293,24 @@ public enum AIAssistantEncryptedStorage {
+         scheduleMigration(root)
+     }
+ 
++    // Resolve the existing parent even when Foundation cannot open a new directory yet.
++    // In particular, a Windows short name must match the same root after the first write.
++    private static func resolvedDirectory(_ directory: URL) -> URL {
++        var parent = directory.standardizedFileURL
++        var missing: [String] = []
++        while PlatformFiles.kind(parent) == .missing {
++            let next = parent.deletingLastPathComponent()
++            guard next.path != parent.path else { break }
++            missing.append(parent.lastPathComponent)
++            parent = next
++        }
++        return missing.reversed().reduce(parent.resolvingSymlinksInPath()) {
++            $0.appendingPathComponent($1, isDirectory: true)
++        }
++    }
++
+     private static func configuredRoot(for file: URL) -> String? {
+-        let directory = file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
++        let directory = resolvedDirectory(file.standardizedFileURL.deletingLastPathComponent()).path
+         return keys.keys.filter({ directory == $0 || directory.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count })
+     }
+ 
+@@ -512,7 +528,7 @@ public enum AIAssistantEncryptedStorage {
+ 
+     private static func legacyArchive(for file: URL) throws -> URL {
+         _ = try key(for: file)
+-        let directory = file.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath().path
++        let directory = resolvedDirectory(file.deletingLastPathComponent()).path
+         guard let root = keys.keys.filter({ directory == $0 || directory.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else { throw Failure.unavailable }
+         return URL(fileURLWithPath: root).appendingPathComponent(legacyPromptArchive)
+     }
+@@ -602,7 +618,7 @@ public enum AIAssistantEncryptedStorage {
+         guard !locked else { throw Failure.unavailable }
+         let file = file.standardizedFileURL
+         if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { throw Failure.invalidPath }
+-        let directory = file.deletingLastPathComponent().resolvingSymlinksInPath()
++        let directory = resolvedDirectory(file.deletingLastPathComponent())
+         guard let root = keys.keys.filter({ directory.path == $0 || directory.path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }), let master = keys[root] else {
+             throw Failure.unavailable
+         }
+@@ -619,7 +635,7 @@ public enum AIAssistantEncryptedStorage {
+     }
+ 
+     private static func isMigrated(_ file: URL, root: String) -> Bool {
+-        var directory = file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath().path
++        var directory = resolvedDirectory(file.standardizedFileURL.deletingLastPathComponent()).path
+         while directory == root || directory.hasPrefix(root + "/") {
+             if migratedDirectories.contains(directory) { return true }
+             if FileManager.default.fileExists(atPath: directory + "/" + migratedMarkerName) {
+@@ -739,7 +755,7 @@ public enum AIAssistantEncryptedStorage {
+     }
+ 
+     static func migrate(directory: URL, upgrading: Bool = false) {
+-        let path = directory.standardizedFileURL.resolvingSymlinksInPath().path
++        let path = resolvedDirectory(directory).path
+         let key = (upgrading ? "upgrade:" : "") + path
+         lock.lock()
+         let done = migrationsDone.contains(key)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantAgentMessageTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantAgentMessageTests.swift
+index dc247464503bd25f1c4f0d2308767f75746d6462..49751e10437ff944a3e20a350207d2d446f69008 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantAgentMessageTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantAgentMessageTests.swift
+@@ -144,8 +144,8 @@ final class AIAssistantAgentMessageTests: LocalAgentTestCase {
+         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+         try Data(old.utf8).write(to: directory.appendingPathComponent("history.json"))
+         let history = AIAssistantHistory(directory: directory)
+-        XCTAssertEqual(history.records.count, 1)
+-        XCTAssertNil(history.records[0].sender)
++        XCTAssertEqual(history.records.map(\.text), ["hello"])
++        XCTAssertEqual(history.records.map(\.sender), [nil])
+     }
+ 
+     func testAnAgentsChatIsCreatedWithoutLeavingTheOneOnScreen() throws {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift
+index ab5bf902a4ae159c81f9447afaca2881e9cceb92..41d7d7cd2d1acd5661c604ad980f14914a91e4b1 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantCallLockTests.swift
+@@ -181,7 +181,7 @@ final class AIAssistantCallAudioTests: LocalAgentTestCase {
+         XCTAssertEqual(permissions(AIAssistantCallAudio.root), 0o700)
+         XCTAssertEqual(permissions(call.deletingLastPathComponent()), 0o700)
+         XCTAssertEqual(permissions(call), 0o700)
+-        XCTAssertTrue(call.deletingLastPathComponent().lastPathComponent.hasPrefix("\(getpid())-"))
++        XCTAssertTrue(call.deletingLastPathComponent().lastPathComponent.hasPrefix("\(ProcessInfo.processInfo.processIdentifier)-"))
+         AIAssistantCallAudio.release(call)
+         XCTAssertFalse(FileManager.default.fileExists(atPath: call.path))
+     }
+@@ -200,7 +200,11 @@ final class AIAssistantCallAudioTests: LocalAgentTestCase {
+         let manager = FileManager.default
+         let root = AIAssistantCallAudio.root
+         let dead = root.appendingPathComponent("99999999-dead")
++        #if os(Windows)
++        let alive = root.appendingPathComponent("4-system")
++        #else
+         let alive = root.appendingPathComponent("1-launchd")
++        #endif
+         let oldLegacy = base.appendingPathComponent("ai-assistant-call-old")
+         let freshLegacy = base.appendingPathComponent("ai-assistant-live-fresh")
+         for directory in [dead, alive, oldLegacy, freshLegacy] {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift
+index afd56c10fa60c0a4577117d07de5d85a6b0a1b76..26882f224a4937d296ced7152ca9d400f022ffe6 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantDamagedStorageTests.swift
+@@ -384,8 +384,8 @@ final class AIAssistantDamagedStorageTests: LocalAgentTestCase {
+         stored["conversations"] = list
+         try JSONSerialization.data(withJSONObject: stored).writeAssistantFixture(to: file)
+         let damaged = try Data(assistantContentsOf: file)
+-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
++        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory)
++        defer { XCTAssertNoThrow(try restoreWrites()) }
+ 
+         let reopened = AIAssistantConversations(directory: directory)
+         XCTAssertEqual(names("conversations.damaged-"), [])
+@@ -437,8 +437,8 @@ final class AIAssistantDamagedStorageTests: LocalAgentTestCase {
+         let file = directory.appendingPathComponent("history.json")
+         let garbage = Data("{\"this is\": not a history".utf8)
+         try garbage.writeAssistantFixture(to: file)
+-        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path) }
++        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory, mode: 0o555)
++        defer { XCTAssertNoThrow(try restoreWrites()) }
+ 
+         let history = AIAssistantHistory(directory: directory)
+         XCTAssertTrue(history.records.isEmpty)
+@@ -500,7 +500,7 @@ final class AIAssistantDamagedStorageTests: LocalAgentTestCase {
+         let saver = AIAssistantHistorySaver.saver(for: folder.appendingPathComponent("history.json"))
+         let deadline = Date().addingTimeInterval(10)
+         while !saver.isWriting, Date() < deadline {
+-            usleep(100)
++            Thread.sleep(forTimeInterval: 0.0001)
+         }
+         XCTAssertTrue(saver.isWriting, "the write never began")
+         XCTAssertEqual(AIAssistantHistory(directory: folder).records.last?.text, "the newest message", "a second reader waits for the write instead of reading the file from before it")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantEncryptedStorageTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantEncryptedStorageTests.swift
+index adea3c459787151a1e9590bdf47ca7c78af5935c..2f3f0ccc0be7677196ae01be84b4cb9c9872c1c7 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantEncryptedStorageTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantEncryptedStorageTests.swift
+@@ -32,6 +32,42 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
+         XCTAssertEqual(try Data(contentsOf: file), ciphertext)
+     }
+ 
++    func testFirstWriteThroughAnAliasResolvesBothNewAndExistingProfiles() throws {
++        let manager = FileManager.default
++        let target = directory.deletingLastPathComponent().appendingPathComponent("profiles-\(UUID().uuidString)")
++        try manager.createDirectory(at: target.appendingPathComponent("existing"), withIntermediateDirectories: true)
++        defer { try? manager.removeItem(at: target) }
++        let alias = directory.appendingPathComponent("alias")
++        #if os(Windows)
++        // A directory junction needs neither symlink privileges nor enabled 8.3 names.
++        let command = Process()
++        let systemRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
++        command.executableURL = URL(fileURLWithPath: systemRoot).appendingPathComponent("System32/cmd.exe")
++        command.currentDirectoryURL = directory
++        command.arguments = ["/d", "/c", "mklink", "/J", "alias", "..\\" + target.lastPathComponent]
++        try command.run()
++        command.waitUntilExit()
++        XCTAssertEqual(command.terminationStatus, 0)
++        #else
++        try manager.createSymbolicLink(at: alias, withDestinationURL: target)
++        #endif
++        defer { try? manager.removeItem(at: alias) }
++
++        let data = Data("draft".utf8)
++        XCTAssertThrowsError(try AIAssistantEncryptedStorage.write(data, to: alias.appendingPathComponent("outside/draft.txt")))
++        XCTAssertFalse(manager.fileExists(atPath: target.appendingPathComponent("outside").path))
++
++        for name in ["existing", "new"] {
++            let profile = alias.appendingPathComponent(name)
++            AIAssistantEncryptedStorage.configure(rootDirectory: profile, key: key, legacyPreferences: nil)
++            let file = profile.appendingPathComponent("chat-2/draft.txt")
++            XCTAssertFalse(manager.fileExists(atPath: file.deletingLastPathComponent().path))
++            XCTAssertNoThrow(try AIAssistantEncryptedStorage.write(data, to: file), name)
++            XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), data, name)
++            XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: target.appendingPathComponent(name + "/chat-2/draft.txt")), data, name)
++        }
++    }
++
+     func testEveryCiphertextByteIsAuthenticatedIncludingTheHeader() throws {
+         let file = directory.appendingPathComponent("history.json")
+         try AIAssistantEncryptedStorage.write(Data("sensitive".utf8), to: file)
+@@ -230,11 +266,11 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
+         let file = directory.appendingPathComponent("history.json")
+         let plaintext = Data("[]".utf8)
+         try plaintext.write(to: file)
+-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
++        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory)
++        defer { XCTAssertNoThrow(try restoreWrites()) }
+         XCTAssertThrowsError(try AIAssistantEncryptedStorage.read(from: file))
+         XCTAssertEqual(try Data(contentsOf: file), plaintext)
+-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
++        try restoreWrites()
+         XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), plaintext)
+         XCTAssertNotEqual(try Data(contentsOf: file), plaintext)
+     }
+@@ -366,11 +402,11 @@ final class AIAssistantEncryptedStorageTests: LocalAgentTestCase {
+         defer { preferences.removePersistentDomain(forName: suite) }
+         let name = "ai_assistant_failed_prompt_4"
+         preferences.set("pending request", forKey: name)
+-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
++        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: directory)
++        defer { XCTAssertNoThrow(try restoreWrites()) }
+         XCTAssertThrowsError(try AIAssistantEncryptedStorage.migrateLegacyPreferences(preferences, rootDirectory: directory))
+         XCTAssertEqual(preferences.string(forKey: name), "pending request")
+-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
++        try restoreWrites()
+         try AIAssistantEncryptedStorage.migrateLegacyPreferences(preferences, rootDirectory: directory)
+         XCTAssertNil(preferences.string(forKey: name))
+         XCTAssertEqual(try AIAssistantEncryptedStorage.recoverLegacyPrompt(name, to: directory.appendingPathComponent("chat-4/failed-prompt.txt"), confirmed: true), "pending request")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift
+index fe26f2e0cff4c8f613bd0d00ffe9e2f87a6c8a33..390c506884996e55b2383805e67735f71a0cebf4 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantKeyRotationTests.swift
+@@ -18,7 +18,7 @@ final class AIAssistantKeyRotationTests: LocalAgentTestCase {
+     override func setUp() {
+         AIAssistantStorageLog.setSink { _ in }
+         AIAssistantEncryptedStorage.rotationHook = nil
+-        let temporary = FileManager.default.temporaryDirectory
++        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+         directory = temporary.appendingPathComponent("assistant-rotation-\(UUID().uuidString)").resolvingSymlinksInPath()
+         builder = temporary.appendingPathComponent("assistant-rotation-builder-\(UUID().uuidString)").resolvingSymlinksInPath()
+         checker = temporary.appendingPathComponent("assistant-rotation-checker-\(UUID().uuidString)").resolvingSymlinksInPath()
+@@ -327,7 +327,8 @@ final class AIAssistantKeyRotationTests: LocalAgentTestCase {
+     func testAFileThatCannotBeResealedKeepsCompletionFalseUntilItIs() throws {
+         let file = try store("locked folder", at: "account-1/ai-assistant/chat-5/history.json")
+         AIAssistantEncryptedStorage.waitForMigrations()
+-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: file.deletingLastPathComponent().path)
++        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: file.deletingLastPathComponent())
++        defer { XCTAssertNoThrow(try restoreWrites()) }
+         let finished = expectation(forNotification: AIAssistantEncryptedStorage.previousKeyMigrationDidFinish, object: nil) { [directory] notification in
+             return notification.userInfo?["root"] as? String == directory!.path && notification.userInfo?["complete"] as? Bool == false
+         }
+@@ -337,7 +338,7 @@ final class AIAssistantKeyRotationTests: LocalAgentTestCase {
+         XCTAssertFalse(isComplete)
+         XCTAssertEqual(try AIAssistantEncryptedStorage.read(from: file), Data("locked folder".utf8))
+         XCTAssertThrowsError(try readWithCurrentOnly(file))
+-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.deletingLastPathComponent().path)
++        try restoreWrites()
+         AIAssistantEncryptedStorage.setLocked(true)
+         AIAssistantEncryptedStorage.setLocked(false)
+         waitForCompletion()
+@@ -506,7 +507,7 @@ final class AIAssistantKeyRotationTests: LocalAgentTestCase {
+             finished = isComplete
+             worst = max(worst, Date().timeIntervalSince(began))
+             samples += 1
+-            usleep(500)
++            Thread.sleep(forTimeInterval: 0.0005)
+         }
+         XCTAssertTrue(finished)
+         XCTAssertGreaterThan(samples, 20)
+@@ -539,7 +540,8 @@ final class AIAssistantKeyRotationTests: LocalAgentTestCase {
+         let stuck = try store("stuck", at: "account-1/ai-assistant/chat-1/history.json")
+         let movable = try store("movable", at: "account-1/ai-assistant/chat-2/history.json")
+         AIAssistantEncryptedStorage.waitForMigrations()
+-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: stuck.deletingLastPathComponent().path)
++        let restoreWrites = try AIAssistantTestStorage.denyWrites(in: stuck.deletingLastPathComponent())
++        defer { XCTAssertNoThrow(try restoreWrites()) }
+         let finished = expectation(forNotification: AIAssistantEncryptedStorage.previousKeyMigrationDidFinish, object: nil) { [directory] notification in
+             return notification.userInfo?["root"] as? String == directory!.path && notification.userInfo?["complete"] as? Bool == false
+         }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift
+index c51ca2144079579f19547c12d5d0e8d67bcf9e87..1631e2810f55579dad2ea6a6a05852a2731c3b97 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTemporaryChatTests.swift
+@@ -117,6 +117,7 @@ final class AIAssistantTemporaryChatTests: LocalAgentTestCase {
+         XCTAssertTrue(AIAssistantHistory(directory: root, persistent: false).records.isEmpty, "a temporary history never reads an old file either")
+     }
+ 
++    #if !os(Windows)
+     func testAStreamFromATemporaryChatIsMarkedAndUntitled() {
+         let path = NSTemporaryDirectory() + "la-temp-\(getpid()).sock"
+         let server = TestSocket.listening(at: path, backlog: 2)
+@@ -154,4 +155,5 @@ final class AIAssistantTemporaryChatTests: LocalAgentTestCase {
+         XCTAssertFalse(received[1].contains("\"temporary\""), received[1])
+         XCTAssertTrue(received[1].contains("\"title\":\"Plans\""), received[1])
+     }
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTestStorage.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTestStorage.swift
+index c4396a27fc6e51dabf68e6238545054a78d6823f..1dc11123c341d1cd4f0fe0fed9bdaa60415f022c 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTestStorage.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTestStorage.swift
+@@ -1,4 +1,8 @@
+ import Foundation
++#if os(Windows)
++import PlatformServices
++import XCTest
++#endif
+ @testable import LocalAgent
+ 
+ enum AIAssistantTestStorage {
+@@ -9,6 +13,48 @@ enum AIAssistantTestStorage {
+         AIAssistantEncryptedStorage.setLocked(false)
+         return directory
+     }
++
++    static func denyWrites(in folder: URL, mode: Int = 0o500) throws -> () throws -> Void {
++        #if os(Windows)
++        guard PlatformFiles.kind(folder) == .directory else { throw CocoaError(.fileNoSuchFile) }
++        let backup = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".acl")
++        let probe = folder.appendingPathComponent(".probe-" + UUID().uuidString)
++        let systemRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
++        func icacls(_ arguments: [String]) throws {
++            let process = Process()
++            process.executableURL = URL(fileURLWithPath: systemRoot).appendingPathComponent("System32/icacls.exe")
++            process.currentDirectoryURL = folder.deletingLastPathComponent()
++            process.arguments = arguments + ["/Q"]
++            try process.run()
++            process.waitUntilExit()
++            guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
++        }
++
++        // Save just this test directory. Deny adding entries without changing children's permissions.
++        let name = folder.lastPathComponent
++        try icacls([name, "/save", backup.displayPath])
++        var active = true
++        func restore() throws {
++            guard active else { return }
++            try icacls([".", "/restore", backup.displayPath])
++            active = false
++            try FileManager.default.removeItem(at: backup)
++            try Data().write(to: probe)
++            try FileManager.default.removeItem(at: probe)
++        }
++        do {
++            try icacls([name, "/deny", "*S-1-1-0:(WD,AD)"])
++            XCTAssertThrowsError(try Data().write(to: probe))
++            return restore
++        } catch {
++            try restore()
++            throw error
++        }
++        #else
++        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: folder.path)
++        return { try FileManager.default.setAttributes([.posixPermissions: mode | 0o200], ofItemAtPath: folder.path) }
++        #endif
++    }
+ }
+ 
+ extension Data {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift
+index bc2cb206172a8c72fec200157c1213bf817b0bd8..9343c918e419f784aa878cce41e13a846777f778 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/AIAssistantTests.swift
+@@ -406,6 +406,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
+         XCTAssertEqual(launches, 2, "dying again right after that relaunch waits again")
+     }
+ 
++    #if !os(Windows)
+     func testAHarnessThatQuitIsNotRelaunchedByALeftoverSharedSocketButACrashedOneIs() {
+         let leftoverShared = ScriptedAgentServer("quit-shared")
+         defer { leftoverShared.stop() }
+@@ -432,6 +433,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
+         XCTAssertEqual(service.currentConnection, .notRunning)
+         XCTAssertEqual(launches, 1, "a crash leaves the harness socket behind, and that still brings the harness back")
+     }
++    #endif
+ 
+     func testTheSwitchSurvivesAnUnverifiedPairing() {
+         let unverified = LocalAgentStatus(["phase": "ready", "paired": false, "pairing": "unverified"])
+@@ -479,6 +481,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
+         XCTAssertTrue(service.isEnabled)
+     }
+ 
++    #if !os(Windows)
+     func testPairingRequestRecoversAfterLateHandlerBlockedPresentationDisconnectAndActivation() {
+         let server = ScriptedAgentServer("pairing-prompt")
+         defer { server.stop() }
+@@ -596,6 +599,7 @@ final class AIAssistantConnectionTests: LocalAgentTestCase {
+         XCTAssertEqual(service.currentConnection.status?.pairingRequested, false)
+         XCTAssertTrue(server.requests.contains(where: { $0.contains("POST /v1/pair ") }))
+     }
++    #endif
+ 
+     private func drainMain() {
+         let done = expectation(description: "main")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift
+index eef1c963689297fb80f77c096f4a1d398cf9d342..e8daf1f2753c26c3373d2d3e72a987724f1cfccf 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/DictatorAssetsTests.swift
+@@ -7,6 +7,9 @@ import Foundation
+ import Postbox
+ import SwiftSignalKit
+ import XCTest
++#if os(Windows)
++import WinSDK
++#endif
+ @testable import LocalAgent
+ 
+ #if canImport(CryptoKit)
+@@ -72,7 +75,12 @@ final class DictatorAssetsTests: LocalAgentTestCase {
+         let fingerprint = try XCTUnwrap(DictatorAssets.fingerprint(entries))
+         let archive = root.appendingPathComponent(DictatorAssets.archiveName(name: name, fingerprint: fingerprint))
+         let process = Process()
++        #if os(Windows)
++        let systemRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
++        process.executableURL = URL(fileURLWithPath: systemRoot).appendingPathComponent("System32/tar.exe")
++        #else
+         process.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
++        #endif
+         process.arguments = ["-c", "-f", archive.path, "-C", source.path] + entries.map(\.path)
+         try process.run()
+         process.waitUntilExit()
+@@ -220,6 +228,11 @@ final class DictatorAssetsTests: LocalAgentTestCase {
+         try handle.truncate(atOffset: 384 << 20)
+         try handle.close()
+         func peak() -> Int {
++            #if os(Windows)
++            var used = PROCESS_MEMORY_COUNTERS()
++            XCTAssertTrue(K32GetProcessMemoryInfo(GetCurrentProcess(), &used, DWORD(MemoryLayout<PROCESS_MEMORY_COUNTERS>.size)))
++            return Int(used.PeakWorkingSetSize)
++            #else
+             var usage = rusage()
+             #if canImport(Darwin)
+             getrusage(RUSAGE_SELF, &usage)
+@@ -228,6 +241,7 @@ final class DictatorAssetsTests: LocalAgentTestCase {
+             getrusage(0, &usage)
+             return usage.ru_maxrss * 1024
+             #endif
++            #endif
+         }
+         let before = peak()
+         let done = expectation(description: "hashed on a background queue, as the fetcher does")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift
+index 1fa7e61ad5b16afa5a1af5acb8c94eebda7d7ac0..0b42193a1b94e0f1bc9daed9dd07d42cc6cacab3 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionLoopTests.swift
+@@ -3,6 +3,7 @@ import Foundation
+ import SwiftSignalKit
+ @testable import LocalAgent
+ 
++#if !os(Windows)
+ private final class ClosingServer {
+     let path: String
+     private let fd: Int32
+@@ -47,8 +48,10 @@ private func eventually(_ timeout: TimeInterval = 10, _ condition: () -> Bool) -
+     }
+     return condition()
+ }
++#endif
+ 
+ final class LocalAgentActionLoopTests: LocalAgentTestCase {
++    #if !os(Windows)
+     func testTheActionLoopRunsOnlyWhileTheDictatorSocketExists() throws {
+         let directory = (NSTemporaryDirectory() as NSString).appendingPathComponent("la-loop-\(UUID().uuidString.prefix(8))")
+         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+@@ -97,6 +100,7 @@ final class LocalAgentActionLoopTests: LocalAgentTestCase {
+         service.stop()
+         XCTAssertTrue(eventually { !service.isLoopRunning })
+     }
++    #endif
+ 
+     func testModelInfoIsFetchedWhenTheStatusChangesAndRarelyOtherwise() {
+         let status = LocalAgentStatus(phase: .ready, ready: true, paired: true, hasKey: true, provider: "openai", model: "a")
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift
+index 13f10311c1d9ee630c45467b435595d493c354e8..7b167009f2e6c17546fa2fdf44173ee66f89087a 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentActionTests.swift
+@@ -790,6 +790,7 @@ final class LocalAgentDispatcherTests: LocalAgentTestCase {
+     }
+ }
+ 
++#if !os(Windows)
+ final class LocalAgentServiceTests: LocalAgentTestCase {
+     func testServicePollsExecutesAndReportsOverSocket() throws {
+         let path = NSTemporaryDirectory() + "las-\(getpid()).sock"
+@@ -845,6 +846,7 @@ final class LocalAgentServiceTests: LocalAgentTestCase {
+         XCTAssertTrue((posted["a2"]?["error"] as? String)?.contains("attachment") == true)
+     }
+ }
++#endif
+ 
+ final class LocalAgentPolicyOverrideTests: LocalAgentTestCase {
+     func testHarnessPolicyOverridesTheLocalFileButNotTheFixedRules() {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift
+index b5067499b718b610d0ef861d02b652007c0da21b..30951fc244e2693b6d3851a19b45eb4c40ca24c8 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentClientTests.swift
+@@ -20,6 +20,20 @@ final class LocalAgentClientTests: LocalAgentTestCase {
+         XCTAssertEqual(client.telegramBot(), .bot(nil))
+     }
+ 
++    #if os(Windows)
++    func testOrdinaryFileIsNotAnAgentEndpoint() throws {
++        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++        try Data([42]).write(to: file)
++        defer { try? FileManager.default.removeItem(at: file) }
++        let client = LocalAgentClient(socketPath: file.path, requirement: nil)
++        XCTAssertFalse(client.isAvailable)
++        XCTAssertFalse(LocalAgentSocketWatcher.isSocket(file.path))
++        XCTAssertNil(LocalAgentSocketWatcher.nearestDirectory(of: file.path))
++        XCTAssertEqual(client.send(chat: 1, text: "hi").map { _ in "" }, .failure(.unavailable))
++        XCTAssertEqual(client.telegramBot(), .bot(nil))
++        XCTAssertEqual(try Data(contentsOf: file), Data([42]))
++    }
++    #else
+     func testTelegramBotOverUnixSocket() {
+         let path = NSTemporaryDirectory() + "la-tgbot-\(getpid()).sock"
+         let (server, done) = serveOnce(path, body: "{\"username\":\"@dictator_bot\",\"user_id\":77,\"inline\":true,\"paired\":true}")
+@@ -205,6 +219,7 @@ final class LocalAgentClientTests: LocalAgentTestCase {
+         XCTAssertEqual(request.permissions?.blockedChats, ["@bank"])
+         XCTAssertEqual(request.permissions?.rule(for: "list_chats"), .allow)
+     }
++    #endif
+ 
+     func testBrokenPolicyFailsClosedAndFullAccessIsHonoured() {
+         XCTAssertFalse(LocalAgentPermissions.decode("nonsense").enabled)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift
+index 08459c1b81c052568fc84d475010c9c61575071b..8f5f95101f85a900998490cc76f98714d25394ad 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentDeliveryTests.swift
+@@ -1,6 +1,7 @@
+ import XCTest
+ @testable import LocalAgent
+ 
++#if !os(Windows)
+ func readMockHTTPRequest(from fd: Int32) -> String {
+     var data = Data()
+     var buffer = [UInt8](repeating: 0, count: 65536)
+@@ -180,8 +181,10 @@ final class LocalAgentUploadDeliveryTests: LocalAgentTestCase {
+         }
+     }
+ }
++#endif
+ 
+ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
++    #if !os(Windows)
+     func testLockInterruptsWaitingForTheAgentResponse() {
+         assertWaitingRequestFails(with: .passcodeLocked) { $0.setLocked(true) }
+     }
+@@ -347,6 +350,7 @@ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
+         XCTAssertEqual(LocalAgentClient.resultRetryPauses, [0.1, 0.3])
+         XCTAssertEqual(LocalAgentClient.resultTimeout, 15)
+     }
++    #endif
+ 
+     func testOnlyTransportFailuresCountAsUndelivered() {
+         XCTAssertTrue(LocalAgentClient.isTransportFailure(.unavailable))
+@@ -355,6 +359,7 @@ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
+         XCTAssertFalse(LocalAgentClient.isTransportFailure(.stopped))
+     }
+ 
++    #if !os(Windows)
+     func testARequestToAPeerThatStopsReadingGivesUpInsteadOfBlockingForever() {
+         let server = ScriptedAgentServer("stalled")
+         server.listenWithoutAccepting()
+@@ -377,8 +382,10 @@ final class LocalAgentResultDeliveryTests: LocalAgentTestCase {
+             XCTFail("the stalled request did not fail")
+         }
+     }
++    #endif
+ }
+ 
++#if !os(Windows)
+ final class LocalAgentReattachTests: LocalAgentTestCase {
+     private func stream(deltas: @escaping (String) -> Void) -> LocalAgentTurnStream {
+         return LocalAgentTurnStream(sink: nil, onTranscript: { _ in }, onProgress: { _ in }, onDelta: deltas)
+@@ -426,6 +433,7 @@ final class LocalAgentReattachTests: LocalAgentTestCase {
+         XCTAssertTrue(server.requests.first?.contains("\"after_text\":3") ?? false)
+     }
+ }
++#endif
+ 
+ final class LocalAgentScopeCacheTests: LocalAgentTestCase {
+     func testTheFolderScopeCacheDropsExpiredEntriesWhenANewOneIsStored() {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift
+index 8ef74eb9975918e54e516300fa945250fadbb543..3167e63e1dd0be109579a5cd40c024e9a3751c55 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentFileTransferTests.swift
+@@ -36,6 +36,19 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+     }
+ 
++    #if os(Windows)
++    func testUnavailableTransferFolderCannotReadOrRemoveFiles() throws {
++        let ref = LocalAgentTransferRef(name: String(repeating: "a", count: 32), bytes: 1,
++                                        sha256: String(repeating: "b", count: 64), key: key, iv: iv)
++        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
++        let file = folder.url.appendingPathComponent(ref.name)
++        try Data([42]).write(to: file)
++        XCTAssertEqual(folder.data(ref, limit: 1), .failure(.unavailable))
++        folder.remove(ref.name)
++        XCTAssertEqual(folder.sweep(olderThan: 0), 0)
++        XCTAssertEqual(try Data(contentsOf: file), Data([42]))
++    }
++    #else
+     func testRoundTripIsEncryptedOnDiskVerifiedAndDeleted() throws {
+         let data = bytes(2 * LocalAgentFileTransfer.chunkSize + 11)
+         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
+@@ -64,6 +77,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         XCTAssertEqual(try deep.data(ref, limit: 100).get(), data)
+     }
+     #endif
++    #endif
+ 
+     func testPiecesOfEverySizeGiveTheBytesOfOpenSSL() throws {
+         let data = Data((0 ..< 5000).map { UInt8(truncatingIfNeeded: $0 * 31 + ($0 >> 8)) }), key = Data(0 ..< 32)
+@@ -84,12 +98,14 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         }
+     }
+ 
++    #if !os(Windows)
+     func testWrongKeyFailsTheHash() throws {
+         let data = bytes(5000)
+         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
+         let other = LocalAgentTransferRef(name: ref.name, bytes: ref.bytes, sha256: ref.sha256, key: key, iv: iv)
+         XCTAssertEqual(folder.data(other, limit: 10_000), .failure(.hashMismatch))
+     }
++    #endif
+ 
+     func testReaderPayloadIsReadInPiecesLikeMediaBox() throws {
+         let data = bytes(LocalAgentFileTransfer.chunkSize + 4097)
+@@ -103,9 +119,14 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         })
+         XCTAssertEqual(payload.data(), data)
+         XCTAssertEqual(payload.base64().flatMap { Data(base64Encoded: $0) }, data)
++        #if os(Windows)
++        XCTAssertNil(folder.write(payload))
++        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.url.path))
++        #else
+         let ref = try XCTUnwrap(folder.write(payload))
+         XCTAssertGreaterThan(calls, 3)
+         XCTAssertEqual(try folder.data(ref, limit: data.count).get(), data)
++        #endif
+     }
+ 
+     func testRefsAreValidatedByShapeAndSize() {
+@@ -143,10 +164,15 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+ 
+         let modern = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: folder))
+         let modernObject = try object(modern.body)
++        XCTAssertEqual(((modernObject["files"] as? [[String: Any]])?.first?["data"] as? String).flatMap { Data(base64Encoded: $0) }, small, "small payloads stay inline")
++        #if os(Windows)
++        XCTAssertEqual(modern.materialized.files, [])
++        XCTAssertEqual((modernObject["audio"] as? String).flatMap { Data(base64Encoded: $0) }, big)
++        #else
+         let ref = try XCTUnwrap(LocalAgentTransferRef(modernObject["audio"]))
+         XCTAssertEqual(modern.materialized.files, [ref.name])
+-        XCTAssertEqual(((modernObject["files"] as? [[String: Any]])?.first?["data"] as? String).flatMap { Data(base64Encoded: $0) }, small, "small payloads stay inline")
+         XCTAssertEqual(try folder.data(ref, limit: big.count).get(), big)
++        #endif
+ 
+         let plain = try XCTUnwrap(LocalAgentFileTransfer.encode(["text": "hi"], folder: folder))
+         XCTAssertEqual(try object(plain.body)["text"] as? String, "hi")
+@@ -157,6 +183,10 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         let json: [String: Any] = ["id": "1", "ok": true, "result": ["name": "clip.mov", "bytes": big.count, "data": LocalAgentPayload(data: big)]]
+         let encoded = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: folder, declaringUnder: "result"))
+         let body = try object(encoded.body)
++        #if os(Windows)
++        XCTAssertNil(body["transfers"])
++        XCTAssertEqual(((body["result"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }, big)
++        #else
+         let result = try XCTUnwrap(body["result"] as? [String: Any])
+         XCTAssertTrue(result["data"] is NSNull, "the result itself carries no reference")
+         XCTAssertFalse(LocalAgentFileTransfer.containsReference(result))
+@@ -167,6 +197,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         let ref = try XCTUnwrap(LocalAgentTransferRef(fields))
+         XCTAssertEqual(encoded.materialized.files, [ref.name])
+         XCTAssertEqual(try folder.data(ref, limit: big.count).get(), big)
++        #endif
+ 
+         let inline = try XCTUnwrap(LocalAgentFileTransfer.encode(json, folder: nil, declaringUnder: "result"))
+         let inlineBody = try object(inline.body)
+@@ -174,6 +205,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         XCTAssertEqual(((inlineBody["result"] as? [String: Any])?["data"] as? String).flatMap { Data(base64Encoded: $0) }, big)
+     }
+ 
++    #if !os(Windows)
+     func testIncomingRefsBecomeDataAtTheServiceAndNowhereElse() throws {
+         let data = bytes(LocalAgentFileTransfer.threshold * 2)
+         let ref = try XCTUnwrap(folder.write(LocalAgentPayload(data: data)))
+@@ -195,6 +227,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         XCTAssertEqual((message["file"] as? [String: Any])?["data"] as? Data, data)
+         XCTAssertEqual(LocalAgentFileTransfer.resolveEventParams(["widget": ["file": "x", "sha256": "y"]], folder: folder).map { _ in true }, .failure(.malformed))
+     }
++    #endif
+ 
+     func testUnreadablePayloadLeavesNothingBehind() {
+         let broken = LocalAgentPayload(count: LocalAgentFileTransfer.threshold * 2, read: { _, _, _ in -1 })
+@@ -203,6 +236,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         XCTAssertEqual(files(), [])
+     }
+ 
++    #if !os(Windows)
+     func testSymlinkAndHardlinkAreRejected() throws {
+         let secret = root.appendingPathComponent("secret")
+         try Data("secret".utf8).write(to: secret)
+@@ -238,6 +272,7 @@ final class LocalAgentFileTransferTests: LocalAgentTestCase {
+         XCTAssertEqual(files(), [fresh.name])
+         XCTAssertLessThanOrEqual(LocalAgentFileTransfer.maxAge, 8 * 60)
+     }
++    #endif
+ 
+     func testOnlyAPeerThatSaidSoGetsFiles() {
+         let modern = LocalAgentPeerIdentity(pid: 101, version: 1)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift
+index 30e29b8e5c09e0679081e2cbbd93190593c0ed7d..f36ea43ab5837c267bb4f353c4ee98a7c91ba741 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentGroupsTests.swift
+@@ -75,6 +75,7 @@ final class LocalAgentGroupModelTests: LocalAgentTestCase {
+     }
+ }
+ 
++#if !os(Windows)
+ private final class OneShotHarness {
+     let path: String
+     let served: XCTestExpectation
+@@ -127,6 +128,7 @@ private final class OneShotHarness {
+         unlink(path)
+     }
+ }
++#endif
+ 
+ final class LocalAgentGroupClientTests: LocalAgentTestCase {
+     private func event(_ line: String) -> LocalAgentGroupEvent? {
+@@ -156,6 +158,7 @@ final class LocalAgentGroupClientTests: LocalAgentTestCase {
+         XCTAssertNil(event(#"{"hello": 1}"#))
+     }
+ 
++    #if !os(Windows)
+     func testGroupStreamDeliversInterleavedMembers() throws {
+         let lines = [
+             #"{"transcript": "plan Lisbon"}"#,
+@@ -295,6 +298,7 @@ final class LocalAgentGroupClientTests: LocalAgentTestCase {
+         wait(for: [removal.served], timeout: 5)
+         removal.finish()
+     }
++    #endif
+ }
+ 
+ final class LocalAgentGroupAccessTests: LocalAgentTestCase {
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift
+index 77d94c9aa1a8e36198e2f253f8ac30254c7badeb..6acd114aef006d3be01c1367f293ba3b1288c74c 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentPeerTrustTests.swift
+@@ -186,7 +186,7 @@ final class LocalAgentPeerTrustTests: LocalAgentTestCase {
+         let codeSigning = Platform.headless().codeSigning
+         let trust = LocalAgentPeerTrust(makeRequirement: { codeSigning.requirement($0) }, check: { _, _ in true })
+         for text in [requirement, "anchor apple", ""] {
+-            XCTAssertFalse(trust.satisfies(peer(pid: getpid(), pidVersion: 7), requirement: text))
++            XCTAssertFalse(trust.satisfies(peer(pid: ProcessInfo.processInfo.processIdentifier, pidVersion: 7), requirement: text))
+         }
+         XCTAssertEqual(trust.validityChecks, 0)
+     }
+@@ -224,7 +224,7 @@ final class LocalAgentPeerTrustTests: LocalAgentTestCase {
+         }
+         XCTAssertEqual(trust.validityChecks, 6)
+     }
+-    #else
++    #elseif !os(Windows)
+     func testARealSocketPeerIsKnownButNeverTrusted() throws {
+         let path = NSTemporaryDirectory() + "la-trust-\(getpid()).sock"
+         let server = TestSocket.listening(at: path, backlog: 16)
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift
+index d417a1c4c52bc8c3c642d38c3a8f1d23ccf52c56..59fb6ab3f4a0d177c9ec0f96df0946747ef6031f 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentSocketWatcherTests.swift
+@@ -1,3 +1,4 @@
++#if !os(Windows)
+ import XCTest
+ import Foundation
+ import PlatformServices
+@@ -213,3 +214,4 @@ final class LocalAgentSocketWatcherTests: LocalAgentTestCase {
+         XCTAssertEqual(events.count, 1)
+     }
+ }
++#endif
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift
+index e4e5d8706337a7df0384627cbe0850f9135f4615..28a5b2b3af00a5f5df706246c8d2a3ecff144e22 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTelegramBotTests.swift
+@@ -294,6 +294,7 @@ final class LocalAgentTelegramBotSourceTests: LocalAgentTestCase {
+         XCTAssertEqual(fetcher.fetches, 3)
+     }
+ 
++    #if !os(Windows)
+     func testWatcherNoticesDictatorSocket() throws {
+         let directory = NSTemporaryDirectory() + "tgbot-\(getpid())-\(UInt32.random(in: 0 ..< .max))"
+         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+@@ -319,4 +320,5 @@ final class LocalAgentTelegramBotSourceTests: LocalAgentTestCase {
+         XCTAssertEqual(source.cached, bot)
+         XCTAssertEqual(fetcher.fetches, 2)
+     }
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift
+index b669633116310241a31d5029da0dc87bc0a28b9a..2de93dd6bf15f2cba540f9e14a8d32fdecb7de79 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/LocalAgentTurnsTests.swift
+@@ -84,6 +84,7 @@ final class LocalAgentTurnsTests: LocalAgentTestCase {
+         XCTAssertNil(LocalAgentTurnInfo(["state": "done"]))
+     }
+ 
++    #if !os(Windows)
+     private func serve(_ path: String, _ responses: [(check: (String) -> Void, body: String)]) -> (Int32, XCTestExpectation) {
+         let server = TestSocket.listening(at: path, backlog: 4)
+         let done = expectation(description: "served")
+@@ -147,4 +148,5 @@ final class LocalAgentTurnsTests: LocalAgentTestCase {
+         wait(for: [done], timeout: 5)
+         XCTAssertEqual(result, .failure(.agent("HTTP 200")), "no turn id, so there is nothing to reattach to")
+     }
++    #endif
+ }
+diff --git a/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift b/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift
+index e9b182e9b93a8839516f42f11f51858f6ad343ef..501ff0d6d31b3aa63c80d39ba580acd2d9cd69c2 100644
+--- a/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift
++++ b/Packages/LocalAgent/Tests/LocalAgentTests/TestSocket.swift
+@@ -1,3 +1,4 @@
++#if !os(Windows)
+ import Foundation
+ import XCTest
+ 
+@@ -65,3 +66,4 @@ private func listenOnSocket(_ server: Int32, _ backlog: Int32) -> Int32 {
+ private func connectSocket(_ client: Int32, _ address: UnsafePointer<sockaddr>, _ length: socklen_t) -> Int32 {
+     return connect(client, address, length)
+ }
++#endif
