@@ -22,7 +22,7 @@ CALL_ENGINE = ROOT / "core-xprojects/calls/build"
 FFMPEG = ROOT / "core-xprojects/ffmpeg/build"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(ROOT / "tools/package-app"))
-from package import ARCHITECTURES, PROGRAM, SYSTEM, app_information, windows_resource
+from package import ARCHITECTURES, PROGRAM, SYSTEM, app_information, copy_swift_libraries, swift_target, windows_resource
 HELPERS = {"DocumentXPC": ["DocumentService", "DocumentFastService"], "ImageDecodeXPC": ["ImageDecodeService"], "LiveCaptions": ["LiveCaptionsService"], "MediaDecodeXPC": ["MediaDecodeService", "MediaDecodeStandbyService"], "ModelPreviewUI": ["ModelPreviewService"], "TelegramXPC": ["LottieRenderService"]}
 NEWER_VISUAL_STUDIO = ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"]
 
@@ -76,11 +76,8 @@ def build_helper(output, jobs, package, name, suffix=""):
 
 
 def copy_swift_runtime(output):
-    runtime = next((Path(path) for path in os.get_exec_path() if (Path(path) / "swiftCore.dll").is_file()), None)
-    if runtime is None:
-        sys.exit("Add the Swift runtime folder to PATH: the helpers that run isolated load it from the folder of the app")
-    for library in runtime.glob("*.dll"):
-        shutil.copy2(library, output)
+    arch, folders = swift_target()
+    copy_swift_libraries(output, arch, [*folders, *(path for path in os.get_exec_path() if path)])
 
 
 def build_ffmpeg(jobs):
@@ -100,8 +97,6 @@ def build_helpers(output, jobs):
     for package in helper_packages():
         for name in HELPERS[package]:
             build_helper(output, jobs, package, name, ".exe" if SYSTEM == "Windows" else "")
-    if SYSTEM == "Windows":
-        copy_swift_runtime(output)
 
 
 def variables(engine, jobs=os.cpu_count() or 1):
@@ -197,6 +192,8 @@ def main():
     output = products(options.configuration, "--manifest-cache", "none", "--scratch-path", scratch, **folders)
     if SYSTEM != "Darwin":
         build_helpers(output, options.jobs)
+    if SYSTEM == "Windows":
+        copy_swift_runtime(output)
     for file in files(engine):
         place(file, output)
     (output / "Info.plist").write_bytes(plistlib.dumps(information))

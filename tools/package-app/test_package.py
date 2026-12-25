@@ -192,6 +192,36 @@ class RuntimeTests(unittest.TestCase):
         self.collect(visual=("other", "visual"))
         self.assertEqual({package.executable(path)[0] for path in (self.root / "output").iterdir()}, {"x64"})
 
+    def test_arm64_helpers_leave_the_swift_runtime_to_the_packager(self):
+        self.put("other/swiftCore.dll", ARM64, ["vcruntime140_1.dll"])
+        self.put("other/vcruntime140_1.dll", X64)
+        self.put("visual/vcruntime140_1.dll", ARM64)
+        output = self.root / "app"
+        output.mkdir()
+        self.put("app/Telegram.exe", ARM64, ["swiftCore.dll"])
+        app = package.App(HOST)
+        build = package.load(app.script)
+        with patch.object(package, "load", return_value=build), patch.object(build, "SYSTEM", "Windows"), \
+                patch.object(build, "bash"), patch.object(build, "build_ffmpeg"), patch.object(build, "build_helper"), \
+                patch.object(os, "get_exec_path", return_value=[str(self.root / "other")]):
+            app.copy_helper_files(output)
+        staged = list(output.glob("*.dll"))
+        package.collect_runtime(output, "arm64", [self.root / "other"], [self.root / "visual"], self.root / "system")
+        self.assertEqual(staged, [])
+        self.assertEqual(package.executable(output / "vcruntime140_1.dll")[0], "arm64")
+
+    def test_direct_host_build_only_copies_swift_libraries_for_its_target(self):
+        self.put("other/swiftCore.dll", ARM64)
+        self.put("other/Foundation.dll", ARM64)
+        self.put("other/vcruntime140_1.dll", X64)
+        output = self.root / "app"
+        output.mkdir()
+        with patch.object(package, "swift_target", return_value=("arm64", [])), \
+                patch.object(os, "get_exec_path", return_value=[str(self.root / "swift"), str(self.root / "other")]):
+            package.load(HOST / "build.py").copy_swift_runtime(output)
+        self.assertEqual({path.name for path in output.iterdir()}, {"swiftCore.dll", "Foundation.dll"})
+        self.assertEqual({package.executable(path)[0] for path in output.iterdir()}, {"arm64"})
+
     def test_missing_parts_are_named(self):
         self.assertIn("swiftCore.dll for arm64", self.refused(architecture="arm64"))
         self.assertIn("vcruntime140.dll for x64", self.refused(visual=("other",)))

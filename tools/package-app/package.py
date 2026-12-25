@@ -392,13 +392,18 @@ def system_folder():
     return Path(os.environ["SYSTEMROOT"], "System32")
 
 
-def collect_runtime(output, architecture, swift_folders, visual_folders, system):
+def copy_swift_libraries(output, architecture, swift_folders):
     core = matching(swift_folders, "swiftCore.dll", architecture)
     if core is None:
         sys.exit(f"swiftCore.dll for {architecture} is in none of these folders: {', '.join(map(str, swift_folders)) or 'PATH is empty'}. Install the {architecture} Swift toolchain with its runtime and open a new terminal")
     for library in core.parent.glob("*.dll"):
         if executable(library)[0] == architecture:
             shutil.copy2(library, output)
+    return core.parent
+
+
+def collect_runtime(output, architecture, swift_folders, visual_folders, system):
+    runtime = copy_swift_libraries(output, architecture, swift_folders)
     waiting = [path for path in sorted(output.iterdir()) if path.suffix.lower() in (".exe", ".dll")]
     present = {path.name.lower() for path in waiting}
     while waiting:
@@ -415,7 +420,7 @@ def collect_runtime(output, architecture, swift_folders, visual_folders, system)
                 waiting.append(output / name)
                 present.add(name)
             elif not WINDOWS_SET.fullmatch(name) and not (system / name).exists():
-                sys.exit(f"{program.name} needs {name}, which is neither part of Windows nor in {core.parent} for {architecture}")
+                sys.exit(f"{program.name} needs {name}, which is neither part of Windows nor in {runtime} for {architecture}")
 
 
 def compressed_blocks(data):
