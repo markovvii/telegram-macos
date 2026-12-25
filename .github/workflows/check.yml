@@ -1,0 +1,148 @@
+name: Assistant on Linux
+on:
+  push:
+    branches: [codex/verify-assistant-lint-25]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-assistant-lint-25
+  cancel-in-progress: true
+env:
+  CLIENT: 4ff62ee0561c15ae132e3389769a056e03f2c58c
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+  DICTATOR: a33ec5429fd79592b1bb57c6e6a7e07c302fe084
+  PYTHONUTF8: "1"
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Stage and build the real engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -yq libasound2-dev >/dev/null
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone -q --filter=blob:none --single-branch --no-checkout --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+          cd "$RUNNER_TEMP/engine"
+          cargo build --release --manifest-path native/Cargo.toml
+          tar --exclude=engine/cache --exclude=engine/native/target/release/deps --exclude=engine/native/target/release/build -czf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP" engine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-engine
+          path: ${{ runner.temp }}/engine.tgz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  linux:
+    needs: engine
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        if: matrix.check == 'packages'
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Check revisions, apply the test inputs and prepare native dependencies
+        id: ready
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD~2)" = "$CLIENT"
+          git diff --exit-code "$CLIENT" HEAD -- packages tools submodules
+          git log -3 --format='Client %H %s'
+          git apply --whitespace=error-all .trial/client-offline-accounts.patch .trial/client-widget-html-lint.patch
+          git diff --check
+          git diff --stat
+          mkdir -p .trial/logs
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tinyasr third-party/widget-sandbox third-party/twidget; do
+            git submodule update --init --depth 1 -- "$path"
+          done
+          git init -q tools/agent-harness
+          git -C tools/agent-harness fetch -q --depth=1 https://github.com/markovvii/Dictator.git "$DICTATOR"
+          git -C tools/agent-harness checkout -q --detach FETCH_HEAD
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = "$DICTATOR"
+          git -C tools/agent-harness log -1 --format='Dictator %H %s'
+          git -C tools/agent-harness apply --whitespace=error-all "$PWD/.trial/dictator-windows-tests.patch" "$PWD/.trial/dictator-assets-windows.patch"
+          git -C tools/agent-harness diff --check
+          git -C tools/agent-harness diff --stat
+          git -C tools/agent-harness diff --exit-code HEAD -- Packages/LocalAgent/Sources Packages/LocalAgent/Package.swift
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set --skip-checks submodules/TelegramUI submodules/MediaPlayer third-party/tinyasr/patches third-party/mtproto-engine
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          if [[ "$CHECK" = packages ]]; then
+            mkdir -p core-xprojects/calls/build
+            tar -xzf "$RUNNER_TEMP/calls.tgz" -C core-xprojects/calls/build
+            test -s core-xprojects/calls/build/x64/lib/libcall_engine.so
+            bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" > speech.log 2>&1 || { tail -60 speech.log; exit 1; }
+          fi
+          calls="$PWD/core-xprojects/calls/build/x64/lib"
+          docker run --detach --init --name checks -e CLIENT_CALLS_LIBRARY="$calls" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$calls:$RUNNER_TEMP/engine/native/target/release" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP/engine:$RUNNER_TEMP/engine" \
+            -w "$GITHUB_WORKSPACE" swift:6.4.4-noble sleep infinity
+          docker exec checks bash -euc '
+            apt-get update -q >/dev/null
+            apt-get install -yq python3 git libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcomposite-dev libxdamage-dev libxtst-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev >/dev/null
+            git config --global --add safe.directory "*"
+            swift --version
+          '
+      - name: Test the checker
+        if: matrix.check == 'lint'
+        run: docker exec checks python3 -B tools/tests/test_lint_linux.py
+      - name: Generate the Linux baseline and require all assistant modules to pass
+        if: "!cancelled() && steps.ready.outcome == 'success' && matrix.check == 'lint'"
+        run: docker exec checks python3 -B .trial/baseline.py
+      - name: AIAssistantUI package tests
+        if: "!cancelled() && steps.ready.outcome == 'success' && matrix.check == 'packages'"
+        run: docker exec checks bash .trial/package.sh AIAssistantUI
+      - name: AppWiring package tests
+        if: "!cancelled() && steps.ready.outcome == 'success' && matrix.check == 'packages'"
+        run: docker exec checks bash .trial/package.sh AppWiring
+      - name: Report and generated baseline
+        if: "!cancelled() && steps.ready.outcome == 'success' && matrix.check == 'lint'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-linux-assistant
+          path: .trial/logs/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+      - name: Save failing package diagnostics
+        if: "failure() && steps.ready.outcome == 'success' && matrix.check == 'packages'"
+        uses: actions/upload-artifact@v4
+        with:
+          name: assistant-package-logs
+          path: .trial/logs/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 1
