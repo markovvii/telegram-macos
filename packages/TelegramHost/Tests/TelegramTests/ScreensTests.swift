@@ -26,10 +26,10 @@ final class ScreensTests: XCTestCase {
 
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: folder) }
 
-    private func run(_ arguments: [String], environment: [String: String] = [:]) throws -> (status: Int32, elements: [[String: Any]], log: String) {
+    private func run(_ arguments: [String], root: Bool = true, environment: [String: String] = [:]) throws -> (status: Int32, elements: [[String: Any]], log: String) {
         let tree = folder.appendingPathComponent("tree.json"), output = Pipe(), process = Process()
         process.executableURL = Bundle.main.bundleURL.appendingPathComponent(Self.program)
-        process.arguments = ["--root", folder.appendingPathComponent("root").path] + arguments + ["--shot", folder.appendingPathComponent("shot.png").path, "--tree", tree.path]
+        process.arguments = (root ? ["--root", folder.appendingPathComponent("root").path] : []) + arguments + ["--shot", folder.appendingPathComponent("shot.png").path, "--tree", tree.path]
         process.environment = ProcessInfo.processInfo.environment.merging(["HOME": folder.path, "XDG_CONFIG_HOME": folder.path, "XDG_DATA_HOME": folder.path]) { $1 }.merging(environment) { $1 }
         process.standardError = output
         try? FileManager.default.removeItem(at: tree)
@@ -150,6 +150,35 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(second.log.contains("Telegram is already running with this folder"), second.log)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), ["lock"])
     }
+
+    func testRemovingTheDataEndsWithoutAWindowAndLeavesNothing() throws {
+        let root = folder.appendingPathComponent("root")
+        _ = try shown("--open", "settings.general")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.path))
+        let result = try run(["--remove-data"])
+        XCTAssertEqual(result.status, 0, result.log)
+        XCTAssertTrue(result.elements.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
+    }
+
+    #if os(Linux)
+    func testRemovingTheDataOfTheOwnFolderTakesTheSettingsToo() throws {
+        let names = [StartFolder.home.lastPathComponent, "6N38VWS5BX.ru.keepcoder.Telegram", "Telegram.saved"], file = folder.appendingPathComponent("Telegram.plist"), others = folder.appendingPathComponent("Other.plist")
+        for name in names { try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true) }
+        for url in [file, others] { try PropertyListSerialization.data(fromPropertyList: ["enablelogs": false], format: .xml, options: 0).write(to: url) }
+        let home = folder.appendingPathComponent(names[0]), arguments = ["--root", home.path, "--remove-data"]
+        XCTAssertNotEqual(try run(arguments, root: false).status, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        try Data().write(to: home.appendingPathComponent("telegram.folder"))
+        let result = try run(arguments, root: false)
+        XCTAssertEqual(result.status, 0, result.log)
+        let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        XCTAssertEqual(left.filter { (names + ["Telegram.plist", "Other.plist"]).contains($0) }, ["Other.plist"])
+        try Data(contentsOf: others).write(to: file)
+        XCTAssertEqual(try run(arguments, root: false).status, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+    }
+    #endif
 
     func testASecondCopyKeepsTheTemporaryFilesOfTheFirst() throws {
         let root = folder.appendingPathComponent("root"), earlier = root.appendingPathComponent("temp/app/temp-1")
