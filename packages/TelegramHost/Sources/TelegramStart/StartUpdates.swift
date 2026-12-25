@@ -13,7 +13,7 @@ final class StartUpdates {
     private static let interval: TimeInterval = 20 * 60
     static var installation: UpdateInstallation { UpdateInstallation(folder: Bundle.main.bundleURL, program: program) }
 
-    private let state = ValuePromise(LoomAppUpdate(status: "uptodate"), ignoreRepeated: true)
+    private let state: ValuePromise<LoomAppUpdate>
     private let source: AppUpdater.Source?, build: String?, installation = StartUpdates.installation, install: () -> Void
     private var updater: AppUpdater?, timer: Foundation.Timer?
     private var isReady = false, isInstalling = false
@@ -21,6 +21,7 @@ final class StartUpdates {
 
     init(_ information: [String: Any] = Bundle.main.infoDictionary ?? [:], install: @escaping () -> Void) {
         (source, build, self.install) = (Self.source(information), information["CFBundleVersion"] as? String, install)
+        state = ValuePromise(LoomAppUpdate(status: source == nil ? "unavailable" : "uptodate"), ignoreRepeated: true)
     }
 
     deinit { timer?.invalidate() }
@@ -34,7 +35,9 @@ final class StartUpdates {
 
     func start() {
         if let build { DispatchQueue.main.async { [installation] in installation.confirmStart(build: build) } }
-        guard let source, updater == nil, installation.claim() else { return }
+        guard let source, updater == nil else { return }
+        guard installation.isWritable else { return state.set(Self.shown(.failed(UpdateFailure.notWritable.localizedDescription))) }
+        guard installation.claim() else { return }
         _ = installation.recover()
         updater = AppUpdater(source, installation: installation) { [weak self] in self?.show($0) }
         timer = Foundation.Timer.scheduledTimer(withTimeInterval: Self.interval, repeats: true) { [weak self] _ in self?.updater?.check() }
