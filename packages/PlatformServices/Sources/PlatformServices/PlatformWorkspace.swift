@@ -34,6 +34,7 @@ public protocol PlatformWorkspace: AnyObject {
     func runningApplication(processIdentifier: Int32) -> PlatformRunningApplication?
     var frontmostApplication: PlatformRunningApplication? { get }
     func runningApplications(withBundleIdentifier bundleIdentifier: String) -> [PlatformRunningApplication]
+    func observeRunningApplications(withBundleIdentifier bundleIdentifier: String, _ handler: @escaping () -> Void) -> PlatformObservation
     @discardableResult func open(_ url: URL) -> Bool
     @discardableResult func openSettingsPage(_ page: PlatformSettingsPage) -> Bool
     func open(_ urls: [URL], withApplicationAt application: URL)
@@ -60,6 +61,7 @@ public extension PlatformWorkspace {
     @discardableResult func openSettingsPage(_ page: PlatformSettingsPage) -> Bool { false }
     var isScreenLocked: Bool? { nil }
     func runningApplications(withBundleIdentifier bundleIdentifier: String) -> [PlatformRunningApplication] { [] }
+    func observeRunningApplications(withBundleIdentifier bundleIdentifier: String, _ handler: @escaping () -> Void) -> PlatformObservation { PlatformBlockObservation({}) }
     func urlsForApplications(withBundleIdentifier bundleIdentifier: String) -> [URL] { urlForApplication(withBundleIdentifier: bundleIdentifier).map { [$0] } ?? [] }
     func becomeDefaultApplication(toOpenURLsWithScheme scheme: String) {}
     func trash(_ item: URL) throws -> URL? { throw CocoaError(.featureUnsupported) }
