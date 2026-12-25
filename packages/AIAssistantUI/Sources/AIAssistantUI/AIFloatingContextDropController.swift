@@ -14,7 +14,7 @@ final class AIFloatingContextDropController {
     func attachDirectly(_ target: AssistantDropTarget) {
         removeWindowObservers()
         attachedTarget = target
-        if let window = target.window {
+        if let window = target.hostWindow {
             observe(window)
         }
     }

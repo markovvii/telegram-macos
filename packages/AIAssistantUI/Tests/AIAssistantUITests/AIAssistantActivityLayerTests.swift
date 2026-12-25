@@ -1,13 +1,14 @@
 import XCTest
-import CoreGraphics
+import LoomCore
+import LoomUI
+import PlatformServices
 @testable import AIAssistantUI
 
 final class AIAssistantActivityLayerTests: XCTestCase {
-    private func image() -> CGImage {
-        let context = CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
-        return context.makeImage()!
+    private func image() -> LoomPixelImage {
+        var picture = LoomPictureDrawing(size: CGSize(width: 8, height: 8))
+        picture.fill(picture.bounds, LoomColor(red: 1, green: 0, blue: 0, alpha: 1))
+        return picture.image()!
     }
 
     func testPlaysAsMediaInTheOverlayWindow() {
@@ -28,10 +29,10 @@ final class AIAssistantActivityLayerTests: XCTestCase {
 
     func testMosaicSettlesBeforeCompleting() {
         let done = expectation(description: "settled")
-        let start = CACurrentMediaTime()
+        let start = PlatformClock.now
         let host = AIAssistantActivityLayer(image: image())
         host.finish(mark: nil, markSize: .zero) {
-            XCTAssertGreaterThanOrEqual(CACurrentMediaTime() - start, 0.6)
+            XCTAssertGreaterThanOrEqual(PlatformClock.now - start, 0.6)
             done.fulfill()
         }
         wait(for: [done], timeout: 3)

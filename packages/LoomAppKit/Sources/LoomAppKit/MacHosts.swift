@@ -83,7 +83,8 @@ extension LoomHostedSpritePipeline: SpriteProgram {
     func dialogWindow(_ content: LoomView, title: String, background: PlatformColor, isDark: Bool) -> DialogWindow { Window.makeDialogWindow(content, title: title, background: background, isDark: isDark) }
     func pickerWindow(_ content: LoomScreenHost, name: String, size: CGSize) -> HandlerWindow { Window.makePickerWindow(content, name: name, size: size) }
     func callWindow(_ rect: CGRect, minimum: CGSize, name: String, appearance: PlatformAppearance) -> CallWindow { Window.makeCallWindow(rect: rect, minSize: minimum, name: name, appearance: appearance) }
-    func floatingOverlay(frame: CGRect, title: String) -> FloatingOverlayWindow { PassThroughWindow(frame: frame, title: title) }
+    func floatingOverlay(frame: CGRect, title: String) -> FloatingOverlayWindow? { PassThroughWindow(frame: frame, title: title) }
+    func setPointerCursor(of view: LoomView, _ shape: @escaping (CGPoint) -> PlatformCursorShape?) { view.pointerCursor = { shape($0)?.nativeCursor } }
     func galleryWindow(_ frame: CGRect, title: String, on screen: PlatformScreen?) -> StageWindow { Window.makeGalleryWindow(frame, title: title, on: screen) }
     func playbackWindow(_ frame: CGRect, on screen: PlatformScreen, routingKeysTo parent: HandlerWindow?) -> StageWindow { Window.makePlaybackWindow(frame, on: screen, routingKeysTo: parent as? Window) }
     func sourceUnderCursor(fits: (CGSize) -> Bool) -> WindowSource? { LoomWindowSource.underCursor(fits: fits) }

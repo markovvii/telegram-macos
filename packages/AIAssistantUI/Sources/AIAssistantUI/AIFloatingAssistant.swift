@@ -535,9 +535,9 @@ public final class AIFloatingAssistant {
         return AIFloatingPlacement.screen(in: Platform.current.screens, saved: stored?.uint32Value, near: window?.frame)
     }
 
-    private func makeOverlay(on screen: PlatformScreen) -> FloatingOverlayWindow {
+    private func makeOverlay(on screen: PlatformScreen) -> FloatingOverlayWindow? {
         let rect = AIFloatingPlacement.space(on: screen)
-        let overlay = makeFloatingOverlay(frame: rect, title: AIAssistantChatContents.title)
+        guard let overlay = Hosts.current.floatingOverlay(frame: rect, title: AIAssistantChatContents.title) else { return nil }
         overlay.closeRequest = { [weak self] in self?.close(animated: true, reason: "window close request") }
         overlay.passesAccessibility = { [weak self] point in self?.accessibilityPasses(at: point) ?? true }
         overlay.scrollRoute = { [weak self] event in self?.routeScroll(event) ?? false }
@@ -555,7 +555,7 @@ public final class AIFloatingAssistant {
                 return
             }
             bubble.applyDuckMode()
-            let overlay = self.overlay ?? makeOverlay(on: screen)
+            guard let overlay = self.overlay ?? makeOverlay(on: screen) else { return }
             self.overlay = overlay
             guard let host, let content = bubble.content else { return }
             host.attachSlot(content, below: nil)
@@ -792,6 +792,7 @@ public final class AIFloatingAssistant {
             self?.panel == nil && self?.duckBubbleKey != nil && renderer?.contains(point) == true ? slot : nil
         }
         slot.onHostPrimaryPointer = { [weak self] event, _ in
+            guard let event = event.platformEvent else { return false }
             switch event.kind {
             case .mouseDown: self?.press(event)
             case .mouseDragged: self?.drag(event)
@@ -1153,7 +1154,7 @@ public final class AIFloatingAssistant {
             return adapted
         }
         let key = dropTarget.id
-        let hostView: PlatformHost = dropTarget.view ?? dropTarget.window?.contentHost ?? host ?? LoomHostView(frame: .zero)
+        let hostView: PlatformHost = dropTarget.host as? PlatformHost ?? (dropTarget.hostWindow as? PlatformWindow)?.contentHost ?? host ?? LoomHostView(frame: .zero)
         let rect = dropTarget.highlightRectInWindow.isEmpty ? hostView.rect(hostView.bounds, toHost: nil) : dropTarget.highlightRectInWindow
         return AIFloatingWindowTarget(
             key: key,
@@ -1212,7 +1213,7 @@ public final class AIFloatingAssistant {
                 return .window(target)
             }
         }
-        if let dropTarget = AssistantContextResolver.resolve(in: window, atWindowPoint: point) {
+        if let dropTarget = window.assistantTarget(at: point) {
             return .window(makeFloatingWindowTarget(from: dropTarget))
         }
         return nil
@@ -1318,7 +1319,7 @@ public final class AIFloatingAssistant {
         if overlay == nil {
             updateVisibility()
         }
-        if let targetWindow = target.window, let screen = Platform.current.screens.screen(for: targetWindow.frame), AIFloatingPlacement.space(on: screen) != overlaySpace {
+        if let targetWindow = target.hostWindow, let screen = Platform.current.screens.screen(for: targetWindow.frame), AIFloatingPlacement.space(on: screen) != overlaySpace {
             moveOverlay(to: screen)
         }
         let windowTarget = makeFloatingWindowTarget(from: target, attachment: attachment)
@@ -1369,7 +1370,7 @@ public final class AIFloatingAssistant {
         }
         if let ctxTarget = target.contextTarget {
             contextDropController.attachDirectly(ctxTarget)
-            if let docked = ctxTarget.window {
+            if let docked = ctxTarget.hostWindow {
                 syncPositionToDockedWindow(docked)
             }
         }

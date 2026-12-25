@@ -1,21 +1,28 @@
 import XCTest
-import AppKit
+import LoomCore
+import LoomUI
 @testable import AIAssistantUI
 
 final class AIDuckFrostTests: XCTestCase {
-    override func setUp() {
-        _ = NSApplication.shared
+    private func still(_ parts: CGRect...) -> LoomPixelImage {
+        var picture = LoomPictureDrawing(size: CGSize(width: 64, height: 64), space: LoomColorSpace(name: LoomColorSpace.sRGB))
+        for part in parts { picture.fill(part, LoomColor(red: 1, green: 1, blue: 1, alpha: 1)) }
+        return picture.image()!
     }
 
-    private func still(inset: Int) -> CGImage {
-        let side = 64
-        let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-        context.fill(CGRect(x: inset, y: inset, width: side - inset * 2, height: side - inset * 2))
-        return context.makeImage()!
+    private func still(inset: Int) -> LoomPixelImage {
+        still(CGRect(x: inset, y: inset, width: 64 - inset * 2, height: 64 - inset * 2))
     }
 
-    private func makeView(stills: [AIDuckPose: CGImage]) -> AIDuckFrost {
+    private func bytes(_ image: LoomPixelImage) -> Data? {
+        #if os(macOS)
+        return image.dataProvider?.data as Data?
+        #else
+        return Data(image.pixels)
+        #endif
+    }
+
+    private func makeView(stills: [AIDuckPose: LoomPixelImage]) -> AIDuckFrost {
         let view = AIDuckFrost(size: CGSize(width: 32, height: 32))
         view.stillSource = { _, pose in
             return stills[pose]
@@ -61,13 +68,7 @@ final class AIDuckFrostTests: XCTestCase {
     }
 
     func testTurningTheDuckMirrorsTheAppliedMaskAtOnce() {
-        let asymmetric: CGImage = {
-            let context = CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
-            context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
-            context.fill(CGRect(x: 4, y: 8, width: 36, height: 48))
-            context.fill(CGRect(x: 40, y: 30, width: 14, height: 10))
-            return context.makeImage()!
-        }()
+        let asymmetric = still(CGRect(x: 4, y: 8, width: 36, height: 48), CGRect(x: 40, y: 30, width: 14, height: 10))
         let view = makeView(stills: [.rest: asymmetric])
         view.update(style: .blue, pose: .rest, mirrored: false)
         settle(view)
@@ -79,14 +80,14 @@ final class AIDuckFrostTests: XCTestCase {
         XCTAssertNotNil(shown)
         XCTAssertNotNil(expected)
         if let shown, let expected {
-            XCTAssertEqual(shown.dataProvider?.data as Data?, expected.dataProvider?.data as Data?)
+            XCTAssertEqual(bytes(shown), bytes(expected))
         }
         view.update(style: .blue, pose: .rest, mirrored: false)
         XCTAssertNil(view.pending)
         let back = view.mask
         let original = AIDuckFrost.mask(asymmetric, size: CGSize(width: 32, height: 32), mirrored: false)
         if let back, let original {
-            XCTAssertEqual(back.dataProvider?.data as Data?, original.dataProvider?.data as Data?)
+            XCTAssertEqual(bytes(back), bytes(original))
         }
     }
 

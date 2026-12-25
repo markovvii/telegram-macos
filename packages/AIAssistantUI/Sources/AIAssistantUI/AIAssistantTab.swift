@@ -1,5 +1,5 @@
 import LoomCore; import Foundation
-import LoomUI; import TelegramTheme
+import LoomUI; import TelegramTheme; import LoomSignalBridge; import PlatformServices
 
 extension AIAssistantChats {
     public static var tabFooterHeight: CGFloat {
@@ -9,9 +9,8 @@ extension AIAssistantChats {
     }
 
     public static func tabIcons(size: NSSize) -> (normal: LoomPixelImage, selected: LoomPixelImage)? {
-        guard #available(macOS 11.0, *), let symbol = LoomImage(symbol: "sparkles", size: floor(size.height * 0.62), weight: .medium) else {
-            return nil
-        }
-        return (symbol.precomposed(theme.colors.text.cgColor), symbol.precomposed(theme.colors.accentIcon.cgColor))
+        func icon(_ color: PlatformColor) -> LoomPixelImage? { Hosts.current.symbol("sparkles", color: color, size: floor(size.height * 0.62), weight: .medium) }
+        guard let normal = icon(theme.colors.text), let selected = icon(theme.colors.accentIcon) else { return nil }
+        return (normal, selected)
     }
 }

@@ -61,7 +61,7 @@ final class AIAssistantSidebarHost: LoomBoundLibrary {
         if drag == nil {
             guard abs(dy) > 4, let el = view.element(id: "section:" + section) else { return }
             Platform.current.cursor.push(.closedHand)
-            let startY = Platform.current.input.nativeEvent.map { view.convert($0.locationInWindow, from: nil).y - dy }
+            let startY = Platform.current.input.currentEvent.map { view.convert($0.locationInWindow, from: nil).y - dy }
             drag = AIAssistantSidebarDrag(section: section, frame: view.rect(of: el), startY: startY)
         }
         drag?.update(in: view, dy: dy, visible: visible, call: call)

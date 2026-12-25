@@ -16,6 +16,7 @@ import LoomUI
 import LoomWidgets
 import TelegramUtils
 import InputDataUI
+import ZipArchive
 
 extension AIAssistantRecord: AssistantHistoryRecord {}
 extension AIAssistantHistory: AssistantHistoryRecords {}
@@ -1540,19 +1541,19 @@ public final class AIAssistantChatContents: ChatCustomContentsProtocol, ChatCust
 
     private static func packFolder(_ url: URL, completion: @escaping ([URL]?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            var packed: URL?
-            var error: NSError?
-            NSFileCoordinator().coordinate(readingItemAt: url, options: .forUploading, error: &error) { zip in
-                let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ai-staged-\(UUID().uuidString)", isDirectory: true)
-                let destination = folder.appendingPathComponent(url.lastPathComponent + ".zip")
-                do {
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                    try FileManager.default.copyItem(at: zip, to: destination)
-                    packed = destination
-                } catch {
-                    packed = nil
-                }
+            let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ai-staged-\(UUID().uuidString)", isDirectory: true)
+            let destination = folder.appendingPathComponent(url.lastPathComponent + ".zip")
+            func pack(_ write: () throws -> Void) -> URL? {
+                (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)).flatMap { try? write() }.map { destination }
             }
+            #if os(macOS)
+            var packed: URL?, error: NSError?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: .forUploading, error: &error) { zip in
+                packed = pack { try FileManager.default.copyItem(at: zip, to: destination) }
+            }
+            #else
+            let packed = pack { try ZipArchive.write([url], to: destination) }
+            #endif
             DispatchQueue.main.async {
                 completion(packed.map { [$0] })
             }

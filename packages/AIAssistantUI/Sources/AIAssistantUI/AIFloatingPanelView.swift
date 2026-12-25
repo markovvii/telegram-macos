@@ -1,7 +1,7 @@
 import Foundation; import PlatformServices; import LoomCore
 import FoundationUtils; import Colors
 import TelegramContext
-import InputDataUI
+import InputDataUI; import LoomSignalBridge
 import LoomUI
 
 final class AIFloatingPanelView {
@@ -71,13 +71,13 @@ final class AIFloatingPanelView {
         if #available(macOS 14.0, *) {
             view.clipsToBounds = false
         }
-        view.firstMouse = { event in (event?.window as? FirstMouseWindow)?.acceptFirstMouse ?? true }
+        view.firstMouse = { event in (event?.eventWindow as? FirstMouseWindow)?.acceptFirstMouse ?? true }
         view.hostHitTest = { [weak self] point, fallback in
             self?.frame.contains(point) == true ? fallback() : nil
         }
-        view.pointerCursor = { [weak self] point in
+        Hosts.current.setPointerCursor(of: view) { [weak self] point in
             guard let frame = self?.sheets.frame, frame.contains(point) else { return nil }
-            return AIFloatingPanelResize.cursor(at: point, in: frame, flipped: true)?.nativeCursor
+            return AIFloatingPanelResize.cursor(at: point, in: frame, flipped: true)
         }
         view.onHostLayout = { [weak self] in
             self?.layoutChat()

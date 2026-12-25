@@ -45,7 +45,7 @@ final class AIDuckRig {
     private var remoteGeneration = -1
     var displayColorSpace: LoomColorSpace? {
         didSet {
-            guard !AIDuckRig.sameSpace(displayColorSpace, oldValue) else {
+            guard displayColorSpace != oldValue else {
                 return
             }
             dirty = true
@@ -82,24 +82,12 @@ final class AIDuckRig {
 
     init() {
         layer.isOpaque = false
-        layer.needsDisplayOnBoundsChange = false
     }
 
     deinit {
         blinkTimer?.invalidate()
         link?.invalidate()
         remoteClient?.close()
-    }
-
-    static func sameSpace(_ lhs: LoomColorSpace?, _ rhs: LoomColorSpace?) -> Bool {
-        switch (lhs, rhs) {
-        case (nil, nil):
-            return true
-        case let (left?, right?):
-            return left === right || CFEqual(left, right)
-        default:
-            return false
-        }
     }
 
     private var remote: AIDuckRemote {

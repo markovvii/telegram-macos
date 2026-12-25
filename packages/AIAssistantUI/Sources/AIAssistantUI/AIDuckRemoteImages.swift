@@ -2,6 +2,16 @@ import Foundation
 import LoomCore
 import LoomUI
 
+#if !os(macOS)
+extension LoomColorSpace {
+    static let displayP3 = "kCGColorSpaceDisplayP3"
+}
+
+extension LoomPixelImage {
+    var colorSpace: LoomColorSpace? { nil }
+}
+#endif
+
 extension AIDuckRemote.Configuration {
     init(width: Int, height: Int, colorSpace: LoomColorSpace?) {
         self.init(width: width, height: height, space: AIDuckRemote.wireSpace(colorSpace), target: colorSpace)
@@ -14,7 +24,7 @@ extension AIDuckRemote {
     }
 
     static func sameSpace(_ lhs: LoomColorSpace, _ rhs: LoomColorSpace) -> Bool {
-        return lhs === rhs || CFEqual(lhs, rhs) || (lhs.name != nil && lhs.name == rhs.name)
+        return lhs == rhs || (lhs.name != nil && lhs.name == rhs.name)
     }
 
     static func cgSpace(_ space: DuckWire.ColorSpace) -> LoomColorSpace? {
@@ -34,9 +44,6 @@ extension AIDuckRemote {
     }
 
     private static func makeImage(_ pixels: AIDuckPixels, space: LoomColorSpace) -> LoomPixelImage? {
-        guard let provider = CGDataProvider(data: pixels.premultipliedBGRA as CFData) else {
-            return nil
-        }
-        return LoomPixelImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pixels.width * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        LoomBitmap.image([UInt8](pixels.premultipliedBGRA), width: pixels.width, height: pixels.height, bytesPerRow: pixels.width * 4, space: space)
     }
 }

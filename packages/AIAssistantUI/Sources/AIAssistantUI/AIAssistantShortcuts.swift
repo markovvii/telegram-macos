@@ -10,8 +10,8 @@ import LoomCore
 
 extension LoomModalSource {
     static func shortcutAnchor(_ host: LoomHost?, rect: CGRect? = nil) -> Self {
-        guard let host else { return .automatic }
-        return .region { [weak host] in host.map { .init(host: $0, rect: rect ?? $0.bounds) } }
+        guard let host = host as? LoomPlatformView else { return .automatic }
+        return .region { [weak host] in host.map { .init(view: $0, rect: rect ?? $0.bounds) } }
     }
 }
 
