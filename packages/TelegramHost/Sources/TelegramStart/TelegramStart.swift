@@ -85,6 +85,7 @@ public final class TelegramStart {
         TelegramPeerAvatars.install()
         ChatListUIHooks.install(.placeholder)
         StartChat.install()
+        StartAssistant.install()
         TelegramUtilsHooks.install(TelegramUtilsHooks(isLite: { [shared] in shared.isLite($0) }, topicFile: ForumUI.makeIconFile, topicImage: makeTopicIcon, generalTopicImage: makeGeneralTopicIcon))
         KeyboardShortcutsCatalog.install()
         StartMenuKeys.install(in: window, quit: { Platform.current.application.terminate() }, minimize: { Platform.current.application.hide() })
@@ -129,6 +130,7 @@ public final class TelegramStart {
         main?.close()
         main = nil
         if let context {
+            StartAssistant.stop()
             context.cleanup()
             LoomPopovers.closeAll(in: window)
             for modal in LoomModals.controllers(in: window) where modal !== signIn?.modal { modal.modal?.close() }
@@ -136,6 +138,7 @@ public final class TelegramStart {
         }
         context = account.map { StartContext($0, shared: shared, window: window, environment: environment) }
         main = context.map { MainWindow($0, window: window) }
+        if let context { StartAssistant.start(context) }
         navigation.view.isHidden = main != nil
         if main == nil { window.rootController = navigation }
         guard context != nil, let screen, !open(screen, state: state) else { return }
