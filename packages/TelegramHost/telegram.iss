@@ -1,15 +1,19 @@
-#define Program "Telegram.exe"
+﻿#define Program "Telegram.exe"
 #define Links "org.telegram.LinkHandler"
+#define Data "Telegram Desktop Loom"
 
 [Setup]
 AppId={{E33FB9D9-1BD1-41DA-84A1-2FBBD8555101}
 AppName=Telegram
 AppVersion={#Version}
 AppVerName=Telegram {#Version}
-AppPublisher=Telegram
+AppPublisher=Telegram FZ-LLC
+AppCopyright=Telegram FZ-LLC 2014-{#GetDateTimeString('yyyy', '', '')}
 AppPublisherURL=https://telegram.org
 VersionInfoVersion={#Version}
 DefaultDirName={autopf}\Telegram
+DefaultGroupName=Telegram
+AllowNoIcons=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed={#Architecture}
 ArchitecturesInstallIn64BitMode={#Architecture}
@@ -22,10 +26,8 @@ UninstallDisplayName=Telegram
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-DisableDirPage=yes
-DisableProgramGroupPage=yes
-DisableReadyPage=yes
-ShowLanguageDialog=no
+DisableDirPage=no
+DisableProgramGroupPage=no
 CloseApplications=force
 RestartApplications=no
 
@@ -46,7 +48,7 @@ Name: "uk"; MessagesFile: "compiler:Languages\Ukrainian.isl"
 OtherFiles=%1 holds other files. Choose an empty folder.
 
 [Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
 Type: filesandordirs; Name: "{app}\.telegram-update"
@@ -55,7 +57,8 @@ Type: filesandordirs; Name: "{app}\.telegram-update"
 Source: "{#Package}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\Telegram"; Filename: "{app}\{#Program}"
+Name: "{group}\Telegram"; Filename: "{app}\{#Program}"
+Name: "{group}\{cm:UninstallProgram,Telegram}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Telegram"; Filename: "{app}\{#Program}"; Tasks: desktopicon
 
 [Run]
@@ -63,6 +66,7 @@ Filename: "{app}\{#Program}"; Description: "{cm:LaunchProgram,Telegram}"; Flags:
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\{#Data}"
 
 [Code]
 function HoldsOtherFiles(Folder: String): Boolean;
@@ -92,10 +96,39 @@ begin
     and (Pos(Lowercase('"' + ExpandConstant('{app}\{#Program}') + '"'), Lowercase(Command)) = 1);
 end;
 
-procedure CurUninstallStepChanged(Step: TUninstallStep);
+function IsRunning: Boolean;
+var
+  Attempt: Integer;
+  Stream: TFileStream;
 begin
+  Result := FileExists(ExpandConstant('{app}\{#Program}'));
+  for Attempt := 1 to 10 do
+    if Result then
+      try
+        Stream := TFileStream.Create(ExpandConstant('{app}\{#Program}'), fmOpenReadWrite or fmShareExclusive);
+        Stream.Free;
+        Result := False;
+      except
+        Sleep(200);
+      end;
+end;
+
+procedure WaitUntilClosed;
+begin
+  while IsRunning do
+    if SuppressibleMsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['Telegram']), mbError, MB_OKCANCEL, IDCANCEL) <> IDOK then
+      Abort;
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if Step = usAppMutexCheck then
+    WaitUntilClosed;
   if Step <> usUninstall then
     Exit;
+  Exec(ExpandConstant('{app}\{#Program}'), '--remove-data', '', SW_HIDE, ewWaitUntilTerminated, Code);
   if OpensThisCopy('tg') then
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\tg');
   if OpensThisCopy('{#Links}.tg') then begin
