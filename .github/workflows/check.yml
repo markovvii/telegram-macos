@@ -1,0 +1,46 @@
+name: The app with updates on Linux
+on:
+  push:
+    branches: [codex/check-updates-loom]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: check-updates-loom
+  cancel-in-progress: true
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51803699012
+          github-token: ${{ github.token }}
+      - name: Build and check
+        shell: bash
+        run: |
+          set +e +o pipefail
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tg_owt submodules/tgcalls; do git submodule update --init --depth 1 -- $path; done
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          mkdir -p core-xprojects/calls/build && tar -xzf calls.tgz -C core-xprojects/calls/build
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" -v "$HOME/.cargo:/root/.cargo" -v "$HOME/.rustup:/root/.rustup" -w "$GITHUB_WORKSPACE" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$RUNNER_TEMP/engine/native/target/release"  swift:6.4.4-noble bash -c '
+              export PATH="/root/.cargo/bin:$PATH"
+              apt-get update -q >/dev/null && apt-get install -yq python3 curl gcc g++ libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers pkg-config xvfb clang-18 lld-18 llvm-18 make meson nasm ninja-build perl zlib1g-dev bubblewrap ca-certificates git cmake gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev >/dev/null 2>&1
+              git config --global --add safe.directory "*"
+              git config --global url."https://github.com/".insteadOf "git@github.com:"
+              python3 -B tools/engine/stage.py "$TELEGRAM_ENGINE" && rm -rf "$TELEGRAM_ENGINE/cache" && xvfb-run -a python3 -B packages/TelegramHost/build.py --engine "$TELEGRAM_ENGINE" --test' > test.log 2>&1; code=$?
+          grep -E "error:|Fatal|crash|undefined" test.log | sort | uniq -c | sort -rn | head -60
+          grep -E "Executed .* tests|Test Case .*(failed|skipped)" test.log
+          echo "--- tail"; tail -40 test.log
+          exit $code
