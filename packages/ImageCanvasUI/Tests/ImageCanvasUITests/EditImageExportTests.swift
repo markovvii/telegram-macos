@@ -66,6 +66,7 @@ final class EditImageExportTests: XCTestCase {
             SteppedVideoFrameWriter(url: url, size: size, fps: fps) { width, height, _ in open(url, width, height) }
         }
         func image(fromSampleBuffer sampleBuffer: AnyObject) -> PlatformImage? { nil }
+        func sizeAndDuration(path: String) -> (size: CGSize, duration: Double)? { nil }
     }
 
     func testAFilmHasItsFramesInOrderAndAnUnfinishedOneLeavesNoFile() throws {

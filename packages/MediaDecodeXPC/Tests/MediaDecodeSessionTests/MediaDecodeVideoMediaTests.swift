@@ -111,12 +111,16 @@ final class MediaDecodeVideoMediaTests: MediaDecodeHelperTestCase {
         for film in films {
             let path = try file(MediaDecodeProcessTests.movie(film.matrix, pixels: film.pixels), "mp4")
             for image in [preview(path), try reader(path, fps: 30).image(at: 0)] { XCTAssertEqual(image.map { [$0.width, $0.height] }, film.shown) }
+            let told = try XCTUnwrap(media.sizeAndDuration(path: path))
+            XCTAssertEqual([told.size.width, told.size.height].map { Int($0.rounded()) }, film.shown)
+            XCTAssertGreaterThan(told.duration, 0)
         }
     }
 
     func testWhatCannotBeReadHasNoPictureAndNoReader() throws {
         for path in ["/nowhere/sticker.webm", try file(Data(repeating: 7, count: 4096), "webm")] {
             XCTAssertNil(preview(path))
+            XCTAssertNil(media.sizeAndDuration(path: path))
             XCTAssertNil(media.makeFrameReader(path: path, pathExtension: "webm", targetFps: 30))
         }
         XCTAssertNil(media.makeFrameReader(path: sticker, pathExtension: "webm", targetFps: 0))

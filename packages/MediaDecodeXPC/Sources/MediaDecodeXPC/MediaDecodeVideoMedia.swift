@@ -20,6 +20,12 @@ public final class MediaDecodeVideoMedia: PlatformVideoMedia {
         return Self.image(shot.frame, cursor.info, maximumSize: maximumSize)
     }
 
+    public func sizeAndDuration(path: String) -> (size: CGSize, duration: Double)? {
+        guard let info = open(path, nil)?.info, info.width > 0, info.height > 0 else { return nil }
+        let turn = info.turn, width = Double(info.width) * info.sampleAspectRatio, height = Double(info.height)
+        return (CGSize(width: abs(width * turn.m11) + abs(height * turn.m21), height: abs(width * turn.m12) + abs(height * turn.m22)), info.durationSeconds)
+    }
+
     public func makeFrameReader(path: String, pathExtension _: String, targetFps: Int,
                                 openByteSource: (() -> PlatformVideoByteSource?)?) -> PlatformVideoFrameReader? {
         guard targetFps > 0, let cursor = open(path, openByteSource), cursor.info.durationSeconds > 0 else { return nil }
