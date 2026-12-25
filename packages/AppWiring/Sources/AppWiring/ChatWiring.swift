@@ -124,11 +124,11 @@ private func showChatDateSelector(context: any AccountContextProtocol, defaultDa
     LoomScreens.present(controller, for: context.window)
 }
 
-public func avatarPhotoResource(_ path: String) -> EngineMediaResource {
+func avatarPhotoResource(_ path: String) -> EngineMediaResource {
     EngineMediaResource(LocalFileReferenceMediaResource(localFilePath: path, randomId: Int64.random(in: .min ... .max)))
 }
 
-public func uploadAvatarPhoto(context: any AccountContextProtocol, peerId: PeerId?, path: String) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
+func uploadAvatarPhoto(context: any AccountContextProtocol, peerId: PeerId?, path: String) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
     let resource = avatarPhotoResource(path)
     let sizes: (EngineMediaResource, [TelegramMediaImageRepresentation]) -> Signal<[Int: Data], NoError> = { mapResourceToAvatarSizes(engine: context.engine, resource: $0, representations: $1) }
     if let peerId {

@@ -29,6 +29,8 @@ final class AssistantAccountWiringTests: XCTestCase {
         XCTAssertTrue(AppActions.isRegistered(.localAgentRecognizeText))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateRead))
         XCTAssertTrue(AppActions.isRegistered(.localAgentDoNotTranslateWrite))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentSetPhoto))
+        XCTAssertTrue(AppActions.isRegistered(.localAgentSetContactPhoto))
         XCTAssertTrue(AppActions.isRegistered(.localAgentShortcuts))
         XCTAssertTrue(AppActions.isRegistered(.localAgentShortcutScreen))
         XCTAssertTrue(AppActions.isRegistered(.localAgentRunShortcut))
