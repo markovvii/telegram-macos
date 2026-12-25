@@ -65,10 +65,6 @@ private func focusAgentWindow(_ context: any AccountContextProtocol, deminiaturi
     context.window.makeKeyAndOrderFront(nil)
 }
 
-private func isAgentExcludedPeer(_ peerId: PeerId) -> Bool {
-    peerId.namespace == Namespaces.Peer.SecretChat || (peerId.namespace == Namespaces.Peer.CloudUser && peerId.id._internalGetInt64Value() == 777000)
-}
-
 private func withAgentHistoryChat(_ context: AccountContext, peerId: PeerId, focus: ChatFocusTarget? = nil, focusesWindowFirst: Bool = false, apply: @escaping (ChatController) -> Void) {
     if focusesWindowFirst { focusAgentWindow(context) }
     let navigation = context.bindings.rootNavigation()
@@ -95,13 +91,6 @@ private func focusAgentMessage(_ context: AccountContext, messageId: MessageId, 
 private func awaitAgentPhotoUpload(_ update: Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError>) -> Signal<Bool, NoError> {
     let completed = update |> filter { if case .complete = $0 { return true }; return false } |> take(1)
     return (completed |> map { _ in true }) |> `catch` { _ in .single(false) }
-}
-
-private func loadAgentMediaFile(_ context: AccountContext, _ messageId: MessageId) -> Signal<(Message, TelegramMediaFile)?, NoError> {
-    (agentLoadMessage(context, messageId) |> deliverOnMainQueue) |> map { message in
-        guard let message, let file = message.effectiveMedia.compactMap({ $0 as? TelegramMediaFile }).first else { return nil }
-        return (message, file)
-    }
 }
 
 private let agentProfileModes: [String: PeerMediaCollectionMode] = [
@@ -192,8 +181,6 @@ func installLocalAgentHooks() {
     registerForAccount(.localAgentChatSearch) { context, input in
         withAgentHistoryChat(context, peerId: input.0) { $0.chatInteraction.update { $0.updatedSearchMode(.init(inSearch: true, query: input.1)) } }
     }
-    registerForAccount(.localAgentStartDownload, whenUnavailable: .single(.noFile), localAgentStartDownload)
-    registerForAccount(.localAgentRevealDownload, whenUnavailable: .single(false), localAgentRevealDownload)
     registerForAccount(.localAgentAppIconsRead, whenUnavailable: .single(([], false))) { context, _ in localAgentAppIconsRead(context) }
     AppActions.register(.localAgentAppIconsWrite) { context, file in updateDockSettings(accountManager: context.sharedContext.accountManager) { $0.withUpdatedIcon(file) } }
     registerForAccount(.localAgentOpenMedia, whenUnavailable: .single(false), localAgentOpenMedia)
@@ -201,13 +188,12 @@ func installLocalAgentHooks() {
         focusAgentWindow(context)
         showQrStudio(context: context, peerId: peerId)
     }
-    registerForAccount(.localAgentRecognizeText, whenUnavailable: .single(nil), localAgentRecognizeText)
     AppActions.register(.chatAgentPairedInlineBot) { context, _ in LocalAgentPairedInlineBot.shared.peer(context: context) }
 
     installAssistantAccountActions()
     LocalAgentWidgetHooks.install()
     LocalAgentHooks.install(hooks)
-    ChatAgentHooks.install(makeChatAgentHooks())
+    ChatAgentHooks.install(assistantChatHooks())
 }
 
 private func localAgentOpenChat(_ context: AccountContext, _ input: (PeerId, String?)) {
@@ -312,27 +298,6 @@ private func localAgentShowArchive(_ context: AccountContext) {
         main.chatList.open(with: .groupId(.archive))
     }
     focusAgentWindow(context)
-}
-
-private func localAgentStartDownload(_ context: AccountContext, _ messageId: MessageId) -> Signal<LocalAgentDownloadStart, NoError> {
-    loadAgentMediaFile(context, messageId) |> map { item -> LocalAgentDownloadStart in
-        guard let (message, file) = item else { return .noFile }
-        let name = file.fileName ?? "file"
-        if context.account.postbox.mediaBox.completedResourceStoragePath(file.resource) != nil { return .alreadyDownloaded(name: name) }
-        agentDownloadFetches[messageId]?.dispose()
-        agentDownloadFetches[messageId] = messageMediaFileInteractiveFetched(context: context, messageId: messageId, messageReference: .init(message), file: file, userInitiated: true).start(completed: {
-            DispatchQueue.main.async { agentDownloadFetches.removeValue(forKey: messageId) }
-        })
-        return .started(name: name, size: file.size)
-    }
-}
-
-private func localAgentRevealDownload(_ context: AccountContext, _ messageId: MessageId) -> Signal<Bool, NoError> {
-    loadAgentMediaFile(context, messageId) |> map { item -> Bool in
-        guard let (_, file) = item, context.account.postbox.mediaBox.completedResourceStoragePath(file.resource) != nil else { return false }
-        showInFinder(file, account: context.account)
-        return true
-    }
 }
 
 private func localAgentOpenMedia(_ context: AccountContext, _ messageId: MessageId) -> Signal<Bool, NoError> {
@@ -546,83 +511,6 @@ private func localAgentAppIconsRead(_ context: AccountContext) -> Signal<(icons:
     }
 }
 
-private func localAgentRecognizeText(_ context: AccountContext, messageId: MessageId) -> Signal<LocalAgentRecognition?, NoError> {
-    guard #available(macOS 10.15, *) else { return .single(nil) }
-    let mediaBox = context.account.postbox.mediaBox
-    return agentLoadMessage(context, messageId) |> mapToSignal { message -> Signal<LocalAgentRecognition?, NoError> in
-        guard let message, let image = message.effectiveMedia.compactMap({ $0 as? TelegramMediaImage }).first, let representation = largestImageRepresentation(image.representations) else { return .single(nil) }
-        let reference = ImageMediaReference.message(message: MessageReference(message), media: image).resourceReference(representation.resource)
-        let loaded = Signal<String, NoError> { subscriber in
-            let fetch = fetchedMediaResource(mediaBox: mediaBox, userLocation: .peer(message.id.peerId), userContentType: .image, reference: reference).start()
-            let data = (mediaBox.resourceData(representation.resource) |> filter { $0.complete } |> take(1)).start(next: {
-                subscriber.putNext($0.storagePath)
-                subscriber.putCompletion()
-            })
-            return ActionDisposable { fetch.dispose(); data.dispose() }
-        }
-        return (loaded |> deliverOn(Queue(queue: ImageDecodeClient.synchronousQueue))) |> mapToSignal { path -> Signal<LocalAgentRecognition?, NoError> in
-            guard let imageData = MediaBoxContent.read(path: path), let source = remoteImageSourceCreateWithData(imageData), let cgImage = remoteImageSourceCreateImageAtIndex(source, 0, nil) else { return .single(nil) }
-            let recognized: Signal<TextRecognizing.Result?, NoError> = (TextRecognizing.recognize(cgImage, postbox: context.account.postbox, stableId: image.imageId, failsWhenUnavailable: true) |> map(Optional.init)) |> `catch` { _ in .single(nil) }
-            return recognized |> mapToSignal { result -> Signal<LocalAgentRecognition?, NoError> in
-                guard let result else { return .single(nil) }
-                if case let .finish(_, text, barcodes) = result {
-                    return .single(LocalAgentRecognition(lines: text.map(\.text), codes: barcodes.map(\.payload)))
-                }
-                return .complete()
-            }
-        }
-    }
-}
-
-private func makeChatAgentHooks() -> ChatAgentHooks {
-    ChatAgentHooks(transformInAccount: { account, peerId, event, text in
-        let hookEvent: LocalAgentAppHook.Event
-        switch event {
-        case .send: hookEvent = .beforeSend
-        case .edit: hookEvent = .beforeEdit
-        case .caption: hookEvent = .beforeCaption
-        case .story: hookEvent = .beforeStoryPost
-        }
-        return agentTextTransform(peerId, hookEvent, text, account: account)
-    }, observeInAccount: { account, peerId, title, event in
-        if let peerId, isAgentExcludedPeer(peerId) { return }
-        guard AIAssistantService.shared.hasAppHooks else { return }
-        let chat = peerId?.toInt64() ?? 0
-        let (hookEvent, payload): (LocalAgentAppHook.Event, [String: Any])
-        switch event {
-        case .chatOpened: (hookEvent, payload) = (.chatOpened, [:])
-        case let .messageSent(text): (hookEvent, payload) = (.messageSent, ["from": "me", "text": String(text.prefix(2_000))])
-        case let .linkOpened(url): (hookEvent, payload) = (.linkOpened, ["url": String(url.prefix(2_000))])
-        }
-        guard !AIAssistantService.shared.appHooks(hookEvent, chat: chat, account: account).isEmpty else { return }
-        let kind: String
-        switch peerId?.namespace {
-        case Namespaces.Peer.CloudUser?: kind = "private"
-        case Namespaces.Peer.CloudChannel?, Namespaces.Peer.CloudGroup?: kind = "group"
-        default: kind = "app"
-        }
-        AIAssistantService.shared.postAppHookEvent(hookEvent, chat: chat, kind: kind, title: title.isEmpty ? "Telegram" : title, messages: [payload], account: account)
-    }, messageShortcuts: { context, message in
-        guard AIAssistantService.shared.currentConnection.isOnline, let peer = message.peers[message.id.peerId], !isAgentExcludedPeer(message.id.peerId) else { return nil }
-        var text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !message.media.isEmpty {
-            text = text.isEmpty ? "[media]" : "\(text) [with media]"
-        }
-        let quote = AIAssistantRecord.Quote(peer: message.id.peerId.toInt64(), namespace: message.id.namespace, id: message.id.id, chat: peer.displayTitle, author: message.author?.displayTitle ?? peer.displayTitle, text: text)
-        return AIFloatingAssistant.messageShortcuts(context: context, peer: peer, quote: quote)
-    })
-}
-
-func agentTextTransform(_ peerId: PeerId, _ event: LocalAgentAppHook.Event, _ text: String, account: Int64? = nil) -> Signal<String, NoError>? {
-    guard !isAgentExcludedPeer(peerId) else { return nil }
-    let chat = peerId.toInt64()
-    guard !AIAssistantService.shared.appHooks(event, chat: chat, account: account).isEmpty else { return nil }
-    return AIAssistantService.shared.runAppHooks(event, chat: chat, text: text, account: account)
-        |> map { $0.text }
-        |> `catch` { _ -> Signal<String, NoError> in .single(text) }
-        |> timeout(Double(LocalAgentAppHook.timeout) - 1, queue: .concurrentDefaultQueue(), alternate: .single(text))
-}
-
 private func currentAgentScreen(_ context: AccountContext) -> LocalAgentScreenState {
     let navigation = context.bindings.rootNavigation()
     let top = LoomModals.controllers(in: context.window).last
@@ -744,12 +632,6 @@ func openAIAssistantSettings(_ context: AccountContext, initialProvider: String?
         state["providerEdited"] = .bool(true)
     }
     LoomScreens.open("ai.settings", context: context, state: state, presentation: .push)
-}
-
-private var agentDownloadFetches: [MessageId: Disposable] = [:]
-
-private func agentLoadMessage(_ context: AccountContext, _ messageId: MessageId) -> Signal<Message?, NoError> {
-    context.engine.messages.loadChatMessage(messageId) |> `catch` { _ in .single(nil) }
 }
 
 private let agentBackgroundAccountsDisposable = MetaDisposable()
