@@ -161,10 +161,17 @@ final class ScreensTests: XCTestCase {
         let names = [StartFolder.home.lastPathComponent, "6N38VWS5BX.ru.keepcoder.Telegram", "Telegram.saved"], file = folder.appendingPathComponent("Telegram.plist"), others = folder.appendingPathComponent("Other.plist")
         for name in names { try FileManager.default.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true) }
         for url in [file, others] { try PropertyListSerialization.data(fromPropertyList: ["enablelogs": false], format: .xml, options: 0).write(to: url) }
-        let result = try run(["--root", folder.appendingPathComponent(names[0]).path, "--remove-data"], root: false)
+        let home = folder.appendingPathComponent(names[0]), arguments = ["--root", home.path, "--remove-data"]
+        XCTAssertNotEqual(try run(arguments, root: false).status, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        try Data().write(to: home.appendingPathComponent("telegram.folder"))
+        let result = try run(arguments, root: false)
         XCTAssertEqual(result.status, 0, result.log)
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         XCTAssertEqual(left.filter { (names + ["Telegram.plist", "Other.plist"]).contains($0) }, ["Other.plist"])
+        try Data(contentsOf: others).write(to: file)
+        XCTAssertEqual(try run(arguments, root: false).status, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
     }
     #endif
 

@@ -48,7 +48,9 @@ final class StartFolder {
         _ = arrivals.signal().start(next: { [weak self] in self?.received($0) })
     }
 
-    static func isOwn(_ folder: URL) -> Bool { isHome(folder) || PlatformFiles.kind(folder.appendingPathComponent(own)) == .file }
+    static func isMarked(_ folder: URL) -> Bool { PlatformFiles.kind(folder.appendingPathComponent(own)) == .file }
+
+    static func isOwn(_ folder: URL) -> Bool { isHome(folder) || isMarked(folder) }
 
     private static func isHome(_ folder: URL) -> Bool { folder.standardizedFileURL.path == home.standardizedFileURL.path }
 

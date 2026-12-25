@@ -51,6 +51,15 @@ final class SettingsCopyTests: XCTestCase {
         XCTAssertTrue(SettingsCopy(of: file).remove())
     }
 
+    func testRemovingSettingsKeepsOtherFilesInTheFolder() throws {
+        XCTAssertTrue(save(["first": 1]))
+        let other = folder.appendingPathComponent("other")
+        try Data([1]).write(to: other)
+        XCTAssertTrue(SettingsCopy(of: file).remove())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["other"])
+        XCTAssertEqual(try Data(contentsOf: other), Data([1]))
+    }
+
     func testAWriteThatIsCutShortLeavesTheSettingsAsTheyWere() {
         XCTAssertTrue(save(["first": 1]))
         for size in [0, 40, 200] {
@@ -335,6 +344,8 @@ final class SettingsCopyTests: XCTestCase {
         XCTAssertTrue(SettingsCopy(of: link).restore())
         XCTAssertEqual(values(file), ["first": 1])
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link.path), file.path)
+        XCTAssertFalse(SettingsCopy(of: link).remove())
+        XCTAssertEqual(values(file), ["first": 1])
     }
     #endif
 

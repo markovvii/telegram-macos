@@ -6,11 +6,13 @@ struct SettingsCopy {
     let file: URL
     var lockAttempts = 10
     private let folder: URL
+    private let isLinked: Bool
     private let files = PlatformRegularFiles()
 
     var copy: URL { folder.appendingPathComponent("settings.plist") }
 
     init(of file: URL) {
+        isLinked = PlatformFiles.kind(file) == .other
         self.file = file.resolvingSymlinksInPath()
         folder = self.file.deletingPathExtension().appendingPathExtension("saved")
     }
@@ -41,8 +43,17 @@ struct SettingsCopy {
     }
 
     func remove() -> Bool {
-        [file, folder].forEach { try? FileManager.default.removeItem(at: $0) }
-        return ![file, folder].contains { FileManager.default.fileExists(atPath: $0.path) }
+        guard !isLinked else { return false }
+        var owned = [file]
+        if PlatformFiles.kind(folder) == .directory {
+            owned += [copy, folder.appendingPathComponent("settings.new")]
+            #if os(Windows)
+            owned.append(folder.appendingPathComponent(".lock"))
+            #endif
+        }
+        for item in owned where PlatformFiles.kind(item) == .file { PlatformFiles.remove(item) }
+        PlatformFiles.removeDirectory(folder)
+        return !owned.contains(where: PlatformFiles.exists)
     }
 
     func save(write: () -> Bool) -> Bool {
