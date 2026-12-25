@@ -1,0 +1,26 @@
+name: Lints
+on:
+  push:
+    branches: [codex/check-lints-assist3]
+permissions:
+  contents: read
+concurrency:
+  group: check-lints-assist3
+  cancel-in-progress: true
+jobs:
+  lints:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: "git config --global url.https://github.com/.insteadOf git@github.com:"
+      - run: git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+      - run: git fetch --no-recurse-submodules --depth 1 https://github.com/TelegramMessenger/telegram-macos cbd8458df6176704f3742f1cd962ddfccee6d5a5 && git tag lint-base FETCH_HEAD
+      - run: |
+          names="lint-swift-size lint-portable lint-platform lint-deps lint-linux lint-libraries lint-platform-gates"
+          run() { mkdir -p /tmp/o/$1; for n in $names; do python3 -B tools/$n --ci > /tmp/o/$1/$n 2>&1; echo "$1 $n exit $?"; done; python3 -B tools/lint-native-ui --ci --base lint-base > /tmp/o/$1/lint-native-ui 2>&1; echo "$1 native exit $?"; }
+          run head; git checkout -q --force lint-base; run base
+          for n in $names lint-native-ui; do echo "== $n"; diff /tmp/o/base/$n /tmp/o/head/$n | head -20; done; echo "== end"
+        shell: bash {0}
