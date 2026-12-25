@@ -1,0 +1,30 @@
+name: The setup program for Windows
+on:
+  push:
+    branches: [codex/verify-setup-25]
+permissions:
+  contents: read
+concurrency:
+  group: verify-setup-25
+  cancel-in-progress: true
+jobs:
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install, start, replace and uninstall
+        shell: pwsh
+        run: |
+          $found = Get-ChildItem "C:\Program Files*\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $found) { choco install innosetup -y --no-progress | Select-Object -Last 4 }
+          Get-ChildItem "C:\Program Files*\Inno Setup *\ISCC.exe" | ForEach-Object { "$($_.FullName) $($_.VersionInfo.ProductVersion)" }
+          Get-ChildItem "C:\Program Files*\Inno Setup *\Languages" | ForEach-Object Name | Join-String -Separator " "
+          python --version
+          python -B tools/package-app/test_setup.py -v
