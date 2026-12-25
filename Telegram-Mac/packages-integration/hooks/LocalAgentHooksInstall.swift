@@ -9,9 +9,7 @@ import TelegramCore
 import InputView
 import ChatUI
 import ChatModeTypes
-import LockdownDialogs
 import LocalAgent
-import LockdownMode
 import LoomCore
 import LoomUI
 import LoomTools
@@ -47,17 +45,6 @@ import AppWiring
 import ChatExportUI
 import NewsUI
 import ApiCredentials
-
-private func localAgentResetInfo(_ info: String) -> ModalAlertData.RichText {
-    let target = "dictator-telegram-permissions"
-    let text = info + "\n\n[" + L.aiAssistant.setupStageOpenDictator + "](" + target + ")"
-    return ModalAlertData.RichText(markdown: text, emphasis: "semibold", link: { contents in
-        guard contents == target else { return nil }
-        return inAppLink.callback(target, { _ in
-            AIAssistantService.openHarness(section: "telegram")
-        })
-    })
-}
 
 private func focusAgentWindow(_ context: any AccountContextProtocol, deminiaturize: Bool = false) {
     Platform.current.application.activate(ignoringOtherApps: true)
@@ -310,54 +297,10 @@ private func localAgentOpenMedia(_ context: AccountContext, _ messageId: Message
 }
 
 private func localAgentConfirm(_ context: any AccountContextProtocol, confirmation: LocalAgentConfirmation, completion: @escaping (LocalAgentPendingConfirmation.Outcome) -> Void) {
-    let isAuthorized = LocalAgentPasscodeGate.shared.authorizationCheck()
-    guard isAuthorized() else {
-        completion(.declined)
-        return
-    }
-    var answered = false
-    let answer: (LocalAgentPendingConfirmation.Outcome) -> Void = { value in
-        guard !answered else { return }
-        answered = true
-        guard value == .approved else {
-            completion(value)
-            return
-        }
-        let allowed = isAuthorized() && LockdownMode.effectiveRule(for: .assistant) != .never && confirmation.lockdownCategory.map { LockdownMode.effectiveRule(for: $0, scope: .extended) != .never } != false
-        completion(allowed ? .approved : .declined)
-    }
-    let categories: [(LockdownMode.Category, LockdownMode.Scope)] = [(.assistant, .baseline)] + (confirmation.lockdownCategory.map { [($0, .extended)] } ?? [])
-    if let (category, scope) = categories.first(where: { LockdownMode.effectiveRule(for: $0.0, scope: $0.1) == .never }) ?? categories.first(where: { LockdownMode.effectiveRule(for: $0.0, scope: $0.1) == .ask }) {
-        if confirmation.handsOff {
-            answer(.declined)
-            return
-        }
-        Platform.current.application.activate(ignoringOtherApps: true)
-        confirmLockdownCategory(for: context.window, category: category, scope: scope, title: confirmation.title, information: confirmation.text, action: confirmation.actionTitle, blockedInformation: L.lockdown.blockedAssistantAction, useLoomCaption: true, completion: { answer($0 ? .approved : .declined) })
-        return
-    }
-    if !confirmation.botWebsite, AIAssistantChats.shared(context: context).confirm(confirmation, mainChat: {
+    confirmAssistantAction(context, confirmation, window: { LoomModalView.windowRedirect?(context.window.native()) as? HandlerWindow ?? context.window }, mainChat: {
         guard !context.isExternal, context.window.isKeyWindow, (context.window as? Window)?.isVisible == true, !LoomModals.has(in: context.window), !context.window.hasSheet else { return nil }
         return ChatController.binding(context.bindings.rootNavigation().controller)?.mode.customChatContents as? AIAssistantChatContents
-    }, completion: answer) {
-        return
-    }
-    LocalAgentRemoteConfirmation.prompt(LocalAgentPendingConfirmation(confirmation, timeout: 170), show: { decide in
-        Platform.current.application.activate(ignoringOtherApps: true)
-        let info = [confirmation.text, confirmation.oneTime?.text, confirmation.reset?.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
-        var data = ModalAlertData(title: confirmation.title, info: info, ok: confirmation.actionTitle, mode: .confirm(text: L.alert.cancel, isThird: false))
-        if confirmation.reset != nil { data.richInfo = localAgentResetInfo(info) }
-        if let always = confirmation.always { data.options = [ModalAlertData.Option(string: always.label, isSelected: false)] }
-        let window = LoomModalView.windowRedirect?(context.window.native()) as? HandlerWindow ?? context.window
-        if confirmation.draft != nil { window.makeKeyAndOrderFront(nil) }
-        return showDismissableModalAlert(for: window, data: data, completion: { result in
-            decide(true, confirmation.always != nil && result.selected[0] == true)
-        }, cancel: {
-            decide(false, false)
-        }, onDeinit: {
-            decide(false, false)
-        })
-    }, completion: answer)
+    }, completion: completion)
 }
 
 #if !APP_STORE
