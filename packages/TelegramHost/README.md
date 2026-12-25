@@ -31,7 +31,7 @@ The tray icon (`StartTray`) follows the switch in General Settings. A click on i
 
 ## Build and run
 
-Install what [the engine](../../tools/engine/README.md), [Loom's desktop kit](../Loom/Devkit/desktop/README.md) and [the call library](../../core-xprojects/calls/README.md#build) need, with its submodules, and stage the engine once. The first build also builds the call library, in a few minutes, and on Linux FFmpeg and the helpers that read photos, films, sounds and documents and draw animations, and puts them beside the program. The helpers are always built as release, because a debug one needs several seconds for a photo. On Windows the helpers are still missing:
+Install what [the engine](../../tools/engine/README.md), [Loom's desktop kit](../Loom/Devkit/desktop/README.md) and [the call library](../../core-xprojects/calls/README.md#build) need, with its submodules, and on Windows also what [FFmpeg](../../core-xprojects/ffmpeg/README.md) needs, and stage the engine once. The first build also builds the call library, in a few minutes, and FFmpeg and the helpers that read photos, films, sounds and documents and draw animations, and puts them beside the program. The helpers are always built as release, because a debug one needs several seconds for a photo:
 
 ```sh
 python3 -B tools/engine/stage.py <folder>
@@ -56,13 +56,15 @@ PDF files get no preview outside the Mac yet, and a GIF can't be sent as a film:
 
 The options of a window in [Loom's desktop kit](../Loom/Devkit/desktop/README.md), such as `--size`, `--click`, `--shot` and `--tree`, work too. The tests use them to read what the window shows.
 
-## Package for Linux
+## Package for Linux and Windows
 
 ```sh
 python3 -B tools/package-app/package.py --tree packages/TelegramHost Telegram-linux-x86_64
 ```
 
 This makes the folder `Telegram-linux-x86_64` and `Telegram-linux-x86_64.tar.gz` beside it: the program with the helpers that `build.py` builds, the strings of every language, the animations, the data and the libraries, all as real files. Unpack it anywhere and start `Telegram`; the machine needs a glibc at least as new as that of the build machine, a Vulkan driver and fonts. `./add-to-menu` puts it into the menu of the desktop, for the place where the folder lies. [`package.py`](../../tools/package-app/README.md) stages the engine in `.build/engine`, or in the folder that `TELEGRAM_ENGINE` names, and runs `build.py`. `package.json` here names what else goes in.
+
+On Windows run the same command with `python` and the folder `Telegram-windows-x86_64`. It makes the zip with the Swift and Visual C++ runtimes inside, so `Telegram.exe` starts on a machine without Swift or Visual Studio.
 
 ## On macOS
 
