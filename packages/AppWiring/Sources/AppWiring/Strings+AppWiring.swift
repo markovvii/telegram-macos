@@ -18,4 +18,8 @@ enum L {
     enum peerInfo {
         static var confirmClear: String { Localization.translate(key: "PeerInfo.Confirm.Clear", hash: 0xa31e99ee9dfc7abf) }
     }
+
+    enum unscoped {
+        static var unknownError: String { Localization.translate(key: "UnknownError", hash: 0xd3270e8817544a96) }
+    }
 }
