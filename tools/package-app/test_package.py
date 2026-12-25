@@ -286,7 +286,7 @@ class LinuxPackageTests(unittest.TestCase):
             app.collect(self.output, self.root / "app/.build/debug", None)
         self.assertEqual({path.relative_to(self.output).as_posix() for path in self.output.rglob("*") if path.is_file()},
                          {"Telegram.bin", "Helper", "LICENSE.txt", "duck.tgs", "en.lproj/Localizable.strings", "de.lproj/Localizable.strings",
-                          "zoneinfo/zones.res", "Some_Some.bundle/screen.loomb", "Fonts_Fonts.resources/math.otf", "telegram.desktop", "telegram.png", "add-to-menu"})
+                          "zoneinfo/zones.res", "Some_Some.bundle/screen.loomb", "Fonts_Fonts.resources/math.otf", "telegram.desktop", "telegram.png", "add-to-menu", "uninstall"})
         self.assertEqual([path for path in self.output.rglob("*") if path.is_symlink()], [])
 
     def test_a_new_helper_and_its_data_come_from_the_build_script(self):
@@ -366,7 +366,7 @@ class LinuxPackageTests(unittest.TestCase):
         self.assertEqual(self.menu("Telegram for Linux").returncode, 0)
         folder = self.root / "Telegram for Linux"
         self.assertEqual((self.root / "data/applications/telegram.desktop").read_text(),
-                         f'[Desktop Entry]\nType=Application\nName=Telegram\nExec="{folder}/Telegram" %u\nIcon={folder}/telegram.png\n')
+                         f'[Desktop Entry]\nType=Application\nName=Telegram\nExec="{folder}/Telegram" %u\nTryExec={folder}/Telegram\nIcon={folder}/telegram.png\n')
 
     @unittest.skipUnless(sys.platform == "linux" and shutil.which("gio"), "requires GLib's desktop launcher")
     def test_the_desktop_opens_the_launcher_in_a_folder_with_reserved_characters(self):
@@ -388,6 +388,109 @@ class LinuxPackageTests(unittest.TestCase):
         result = self.menu("two\nlines")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "data").exists())
+
+    def script(self, name, *arguments):
+        return subprocess.run(["sh", str(self.output / name), *arguments], env=os.environ | {"XDG_DATA_HOME": str(self.root / "data"), "XDG_CONFIG_HOME": str(self.root / "config")}, capture_output=True, text=True)
+
+    def installed(self, name="Telegram for Linux"):
+        self.root = self.root.resolve()
+        self.output = self.root / name
+        self.assertEqual(self.menu(name).returncode, 0)
+        self.put(f"{name}/Telegram", f'#!/bin/sh\necho "$@" >> "{self.root}/started"\n[ ! -e "{self.root}/refuses" ]\n').chmod(0o755)
+        self.put(f"{name}/en.lproj/Localizable.strings")
+        self.put(f"{name}/lib/sound/lib with space.so")
+        package.list_files(self.output)
+        return self.root / "data/applications/telegram.desktop"
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_a_copy_in_a_folder_with_reserved_characters_knows_its_own_entry(self):
+        for name in ("100% done", "a 'quote' and $5", "one\\two", "a=b", "one\ttwo", "-rf"):
+            with self.subTest(folder=name):
+                entry = self.installed(name)
+                written = entry.read_text()
+                self.script("add-to-menu", "--moved")
+                self.assertEqual(entry.read_text(), written)
+                self.assertEqual(self.script("uninstall").stderr, "")
+                self.assertFalse(self.output.exists() or entry.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_links_no_longer_open_a_removed_app_and_keep_their_other_apps(self):
+        handler, tg = "org.telegram.LinkHandler.tg.desktop", "x-scheme-handler/tg"
+        for name, listed, left in (
+            ("Telegram for Linux", f"[Default Applications]\ntext/html=web.desktop;\n{tg}=telegram.desktop;\n\n[Added Associations]\n{tg}=telegram.desktop;\n", "[Default Applications]\ntext/html=web.desktop;\n\n[Added Associations]\n"),
+            ("100% done", f"[Default Applications]\n{tg}={handler};other.desktop;\n\n[Added Associations]\n{tg}=other.desktop;{handler}\n", f"[Default Applications]\n{tg}=other.desktop;\n\n[Added Associations]\n{tg}=other.desktop;\n"),
+        ):
+            for owner in (None, "/opt/Telegram"):
+                with self.subTest(folder=name, owner=owner):
+                    entry = self.installed(name)
+                    links = self.put("config/mimeapps.list", listed)
+                    own = self.put(f"data/applications/{handler}", f"[Desktop Entry]\nTryExec={owner or self.output}/Telegram\n")
+                    if owner:
+                        entry.write_text(f"[Desktop Entry]\nTryExec={owner}/Telegram\n")
+                    self.assertEqual(self.script("uninstall").stderr, "")
+                    self.assertEqual((entry.exists(), own.exists()), (bool(owner), bool(owner)))
+                    self.assertEqual(links.read_text(), listed if owner else left)
+
+    def started(self):
+        return (self.root / "started").read_text().split() if (self.root / "started").exists() else []
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_removing_the_app_takes_the_menu_entry_and_the_accounts_only_with_the_option(self):
+        for arguments in ([], ["--remove-data"]):
+            with self.subTest(arguments=arguments):
+                entry = self.installed()
+                result = self.script("uninstall", *arguments)
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertFalse(self.output.exists() or entry.exists())
+                self.assertEqual(self.started(), arguments)
+                (self.root / "started").unlink(missing_ok=True)
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_nothing_is_removed_after_a_mistake_or_when_the_accounts_stay(self):
+        entry = self.installed()
+        for arguments in (["--all"], ["--remove-data", "more"]):
+            self.assertEqual(self.script("uninstall", *arguments).returncode, 2)
+        self.put("refuses")
+        self.assertEqual(self.script("uninstall", "--remove-data").returncode, 1)
+        (self.output / package.FILES).rename(self.root / "list")
+        self.assertIn("package-files is missing", self.script("uninstall").stderr)
+        self.assertTrue(entry.exists() and (self.output / "en.lproj/Localizable.strings").exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_files_of_others_and_the_entry_of_another_copy_stay(self):
+        entry = self.installed()
+        entry.write_text(entry.read_text().replace(str(self.output), "/opt/Telegram"))
+        for name in ("notes.txt", "lib/mine.so"):
+            self.put(f"Telegram for Linux/{name}")
+        self.assertIn("holds other files and stays", self.script("uninstall").stdout)
+        self.assertEqual({path.relative_to(self.output).as_posix() for path in self.output.rglob("*")}, {"notes.txt", "lib", "lib/mine.so"})
+        self.assertTrue(entry.exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "reads /proc")
+    def test_a_running_app_is_not_removed(self):
+        self.installed()
+        shutil.copy2(shutil.which("sleep"), self.output / "Telegram.bin")
+        running = subprocess.Popen([self.output / "Telegram.bin", "60"])
+        try:
+            self.assertIn("Telegram is running", self.script("uninstall").stderr)
+            self.assertTrue((self.output / "Telegram").exists())
+        finally:
+            running.kill()
+            running.wait()
+
+    @unittest.skipUnless(sys.platform == "linux", "a script for Linux")
+    def test_the_menu_entry_follows_a_moved_folder_but_not_a_second_copy(self):
+        entry = self.installed()
+        written = entry.read_text()
+        shutil.copytree(self.output, self.root / "Second copy")
+        first, self.output = self.output, self.root / "Second copy"
+        self.assertEqual((self.script("add-to-menu", "--moved").returncode, entry.read_text()), (0, written))
+        shutil.rmtree(first)
+        self.script("add-to-menu", "--moved")
+        self.assertEqual(entry.read_text(), written.replace(str(first), str(self.output)))
+        entry.unlink()
+        self.script("add-to-menu", "--moved")
+        self.assertFalse(entry.exists())
 
 
 class InformationTests(unittest.TestCase):

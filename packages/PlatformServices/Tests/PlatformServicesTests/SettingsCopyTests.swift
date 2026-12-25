@@ -43,6 +43,14 @@ final class SettingsCopyTests: XCTestCase {
         }
     }
 
+    func testRemovedSettingsTakeTheirCopyAlong() throws {
+        XCTAssertTrue(save(["first": 1]))
+        XCTAssertNotNil(values(saved))
+        XCTAssertTrue(SettingsCopy(of: file).remove())
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [])
+        XCTAssertTrue(SettingsCopy(of: file).remove())
+    }
+
     func testAWriteThatIsCutShortLeavesTheSettingsAsTheyWere() {
         XCTAssertTrue(save(["first": 1]))
         for size in [0, 40, 200] {
