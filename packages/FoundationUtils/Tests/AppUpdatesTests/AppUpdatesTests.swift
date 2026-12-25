@@ -388,6 +388,24 @@ final class AppUpdatesTests: XCTestCase {
     }
 
     #if os(Windows)
+    private func holdBriefly(_ file: URL) throws {
+        let handle = try XCTUnwrap(Platform.current.regularFiles.openReadOnly(file.path, maximumBytes: 1))
+        XCTAssertThrowsError(try manager.moveItem(at: file, to: scratch.appendingPathComponent("moved"))) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteNoPermission)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { try? handle.close() }
+    }
+
+    func testReplacementWaitsForTheProgramToBeReleased() throws {
+        try write([program: "1"], to: app)
+        let installation = try prepared([program: "2"], build: "2")
+        try holdBriefly(app.appendingPathComponent(program))
+        try installation.replace()
+        XCTAssertEqual(read(program), "2")
+        XCTAssertEqual(read(".telegram-update/old/" + program), "1")
+        XCTAssertEqual(installation.journal?.phase, .starting)
+    }
+
     func testRollbackWaitsForTheOldProgramToBeReleased() throws {
         try write([program: "1"], to: app)
         let installation = try prepared([program: "2"], build: "2")
@@ -396,12 +414,7 @@ final class AppUpdatesTests: XCTestCase {
         journal.phase = .replacing
         try JSONEncoder().encode(journal).write(to: installation.work.appendingPathComponent("journal.json"))
 
-        let old = installation.work.appendingPathComponent("old/" + program)
-        let handle = try XCTUnwrap(Platform.current.regularFiles.openReadOnly(old.path, maximumBytes: 1))
-        XCTAssertThrowsError(try manager.moveItem(at: old, to: scratch.appendingPathComponent("moved"))) {
-            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteNoPermission)
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.25) { try? handle.close() }
+        try holdBriefly(installation.work.appendingPathComponent("old/" + program))
         XCTAssertTrue(installation.recover())
         XCTAssertEqual(read(program), "1")
         XCTAssertNil(installation.journal)
