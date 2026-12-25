@@ -71,6 +71,7 @@ final class StartApp {
         openings.loginCode = { [weak self] in self?.signIn?.applyExternalLoginCode($0) }
         installLinks(openings)
         StartChat.install()
+        StartAssistant.install()
         installCalls(shared: { [shared] in shared }, accountContext: { id in StartContext.current.flatMap { $0.account.id == id ? $0 : nil } }, activeWindow: { [window] in window })
         HiddenChatsCoordinator.shared.install(rootPath: folder.url.path, accountManager: shared.accountManager, isPasscodeLocked: shared.isPasscodeLocked, context: { [weak self] in self?.context },
                                               showEmptyPage: { [weak self] in self?.main?.showEmptyPage(isPrivate: $0) })
@@ -146,6 +147,7 @@ final class StartApp {
         main?.close()
         main = nil
         if let context {
+            StartAssistant.stop()
             context.cleanup()
             LoomPopovers.closeAll(in: window)
             for modal in LoomModals.controllers(in: window) where modal !== signIn?.modal && !shared.lock.isLockScreen(modal) { modal.modal?.close() }
@@ -156,7 +158,10 @@ final class StartApp {
         main?.hide(shared.lock.state.isPasscodeLocked)
         if context != nil { AppHooks.prepareMenuIcons() }
         HiddenChatsCoordinator.shared.leaveAll()
-        if let context { HiddenChatsCoordinator.shared.reconcilePins(context: context) }
+        if let context {
+            HiddenChatsCoordinator.shared.reconcilePins(context: context)
+            StartAssistant.start(context)
+        }
         navigation.view.isHidden = main != nil
         if main == nil { window.rootController = navigation }
         openWaitingLink()

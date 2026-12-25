@@ -6,7 +6,7 @@ let hostLibrary = Context.environment["LOOM_HOST_LIBRARY"] ?? Context.packageDir
 let engine = Context.environment["TELEGRAM_ENGINE"] ?? ""
 let packages = ["ApiCredentials", "AppWiring", "AuthUI", "CallsUI", "FeatureNavigation", "InputDataUI", "LocalAnimations", "LockdownMode", "LoomAppKit", "LoomTelegram", "LoomTelegramAPI", "LottiePlayer", "MediaDecodeXPC", "PeerInfoUI", "SettingsUI", "SharedCore", "TelegramCallsCore", "TelegramContext", "TelegramCoreBackend", "TelegramHelpers", "TelegramMedia", "TelegramMediaImages", "TelegramTheme", "TelegramUtils"]
 
-let shared = ["AvatarEditorUI", "ChatCore", "ChatHistoryModel", "ChatInputPanel", "ChatListUI", "ChatModeTypes", "ChatUI", "EntertainmentUI", "FeatureScreensUI", "MediaRecorder", "ModelPreviewUI"]
+let shared = ["AIAssistantUI", "AvatarEditorUI", "ChatCore", "ChatHistoryModel", "ChatInputPanel", "ChatListUI", "ChatModeTypes", "ChatUI", "EntertainmentUI", "FeatureScreensUI", "MediaRecorder", "ModelPreviewUI"]
 
 #if os(Linux)
 let screens = shared + ["ChannelSettingsUI", "ImageCanvasUI", "InstantPageUI", "InviteLinksUI"]
@@ -77,7 +77,7 @@ let helperTests: [Target.Dependency] = [
 ]
 #endif
 
-let dependencies: [Package.Dependency] = [.package(name: "Loom", path: "../Loom"), .package(name: "LoomDesktop", path: "../Loom/Devkit/desktop"), .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramEngine", path: engine)]
+let dependencies: [Package.Dependency] = [.package(name: "LocalAgent", path: "../../tools/agent-harness/Packages/LocalAgent"), .package(name: "Loom", path: "../Loom"), .package(name: "LoomDesktop", path: "../Loom/Devkit/desktop"), .package(name: "PlatformServices", path: "../PlatformServices"), .package(name: "TelegramEngine", path: engine)]
 let features: [Package.Dependency] = (screens + packages + helperPackages).map { .package(name: $0, path: "../" + $0) }
 let linkerFlags: [String] = link.flatMap { ["-Xlinker", $0] }
 
@@ -99,6 +99,7 @@ let package = Package(
             .product(name: "EncryptionProvider", package: "TelegramEngine"),
             .product(name: "FeatureNavigation", package: "FeatureNavigation"),
             .product(name: "InputDataUI", package: "InputDataUI"),
+            .product(name: "LocalAgent", package: "LocalAgent"),
             .product(name: "LockdownDialogs", package: "LockdownMode"),
             .product(name: "LoomCore", package: "Loom"),
             .product(name: "LoomNavigation", package: "Loom"),
