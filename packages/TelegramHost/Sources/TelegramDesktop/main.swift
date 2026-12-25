@@ -15,6 +15,9 @@ import WindowsServices
 #if os(Windows)
 WindowsOutput.prepare()
 #endif
+let removal: URL?
+do { removal = try TelegramStart.removalFolder(Array(CommandLine.arguments.dropFirst())) }
+catch { report("\(error)"); exit(1) }
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 let markedLinks = TelegramStart.takeMarkedLinks(from: &arguments)
@@ -38,7 +41,6 @@ let pages = take("--pages")
 let peer = take("--peer").flatMap(Int.init)
 let mapTiles = take("--map-tiles")
 let production = takeFlag("--production") || TelegramStart.hasOwnFolder && sample == nil
-let removesData = takeFlag("--remove-data")
 let isDark = takeFlag("--night") ? true : takeFlag("--day") ? false : nil
 let links = markedLinks + TelegramStart.takeLinks(from: &arguments)
 var windowButtons: CGPoint?
@@ -57,12 +59,12 @@ do {
     #else
     Platform.install(Platform.headless(input: WindowInput.start(), films: StartFilms.make()))
     #endif
-    let program = try LoomHostProgram(arguments, size: TelegramStart.size)
+    let program = try LoomHostProgram(removal == nil ? arguments : [], size: TelegramStart.size)
     #if os(Windows)
     WindowsTimeZone.repairCurrent()
     #endif
-    if removesData {
-        try TelegramStart.removeData(in: folder, warn: report)
+    if let removal {
+        try TelegramStart.removeData(in: removal, warn: report)
         exit(0)
     }
     let start = try TelegramStart(folder: folder, size: program.size, isDark: isDark, usesTestServers: !production, mapTiles: mapTiles, links: links, warn: report)

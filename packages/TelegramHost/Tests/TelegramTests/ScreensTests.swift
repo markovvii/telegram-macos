@@ -29,7 +29,8 @@ final class ScreensTests: XCTestCase {
     private func run(_ arguments: [String], root: Bool = true, environment: [String: String] = [:]) throws -> (status: Int32, elements: [[String: Any]], log: String) {
         let tree = folder.appendingPathComponent("tree.json"), output = Pipe(), process = Process()
         process.executableURL = Bundle.main.bundleURL.appendingPathComponent(Self.program)
-        process.arguments = (root ? ["--root", folder.appendingPathComponent("root").path] : []) + arguments + ["--shot", folder.appendingPathComponent("shot.png").path, "--tree", tree.path]
+        let capture = arguments.contains("--remove-data") ? [] : ["--shot", folder.appendingPathComponent("shot.png").path, "--tree", tree.path]
+        process.arguments = (root ? ["--root", folder.appendingPathComponent("root").path] : []) + arguments + capture
         process.environment = ProcessInfo.processInfo.environment.merging(["HOME": folder.path, "XDG_CONFIG_HOME": folder.path, "XDG_DATA_HOME": folder.path]) { $1 }.merging(environment) { $1 }
         process.standardError = output
         try? FileManager.default.removeItem(at: tree)

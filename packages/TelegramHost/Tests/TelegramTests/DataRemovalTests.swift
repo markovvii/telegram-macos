@@ -3,6 +3,30 @@ import PlatformServices
 @testable import TelegramStart
 import XCTest
 
+final class DataRemovalArgumentsTests: XCTestCase {
+    func testOnlyAnUnambiguousRequestSelectsAFolder() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("two words").path
+        XCTAssertEqual(try TelegramStart.removalFolder(["--remove-data"]), TelegramStart.home)
+        for arguments in [["--remove-data", "--root", path], ["--root", path, "--remove-data"]] {
+            XCTAssertEqual(try TelegramStart.removalFolder(arguments), URL(fileURLWithPath: path))
+        }
+        for arguments in [["--remove-data", "--root"], ["--root", "--remove-data"], ["--root", "--remove-data", path],
+                          ["--root", "", "--remove-data"], ["--remove-data", "--root", " "], ["--remove-data", "--root", "--night"],
+                          ["--root", path, "--root", path, "--remove-data"], ["--remove-data", "--remove-data"],
+                          ["--remove-data", "--root=" + path], ["--install-update", "--remove-data"],
+                          ["--remove-data", "tg://open"], ["--root", "TG://open", "--remove-data"], ["--remove-data", "--", "tg://open"]] {
+            XCTAssertThrowsError(try TelegramStart.removalFolder(arguments), "\(arguments)")
+        }
+    }
+
+    func testLinksAndArgumentsAfterTheSeparatorCannotRequestRemoval() throws {
+        for arguments in [[], ["--root", "app"], ["tg://resolve?domain=--remove-data"], ["--", "--remove-data"],
+                          ["--root", "app", "--", "tg://open", "--remove-data", "--root", "other"]] {
+            XCTAssertNil(try TelegramStart.removalFolder(arguments), "\(arguments)")
+        }
+    }
+}
+
 final class DataRemovalTests: XCTestCase {
     private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("data-removal-" + UUID().uuidString), keyring = DatabaseKeyTests.Keyring()
     private var warnings: [String] = []

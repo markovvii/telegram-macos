@@ -4,6 +4,20 @@ import Foundation
 import PlatformServices
 
 public extension TelegramStart {
+    static func removalFolder(_ arguments: [String]) throws -> URL? {
+        guard arguments.prefix(while: { $0 != "--" }).contains("--remove-data") else { return nil }
+        if arguments == ["--remove-data"] { return home }
+        let root: ArraySlice<String>
+        if arguments.first == "--remove-data" { root = arguments.dropFirst() }
+        else if arguments.last == "--remove-data" { root = arguments.dropLast() }
+        else { throw DataRemoval.Failure.arguments }
+        guard root.count == 2, root.first == "--root", let path = root.last,
+              !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !path.hasPrefix("-"), !isLink(path) else {
+            throw DataRemoval.Failure.arguments
+        }
+        return URL(fileURLWithPath: path)
+    }
+
     static func removeData(in folder: URL, warn: (String) -> Void) throws {
         guard try DataRemoval.remove(folder, secrets: Platform.current.secrets, warn: warn) else { return }
         if folder.standardizedFileURL.path == home.standardizedFileURL.path { try DataRemoval.removeSharedFiles() }
@@ -12,10 +26,11 @@ public extension TelegramStart {
 
 enum DataRemoval {
     enum Failure: Error, Equatable, CustomStringConvertible {
-        case foreign(String), left(String)
+        case arguments, foreign(String), left(String)
 
         var description: String {
             switch self {
+            case .arguments: "Use --remove-data alone or with --root <folder>"
             case let .foreign(path): "\(path) wasn't made by Telegram, so nothing in it was removed"
             case let .left(path): "Telegram couldn't remove \(path), close the programs that use it and try again"
             }
