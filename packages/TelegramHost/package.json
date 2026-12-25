@@ -24,5 +24,6 @@
     "LICENSE-TDLib.txt": "../../submodules/telegram-ios/third-party/td/td/LICENSE_1_0.txt"
   },
   "desktop": {"entry": "telegram.desktop", "icon": "../../Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_256.png"},
+  "setup": "telegram.iss",
   "smoke": ["--open", "settings.general", "--wait", "10"]
 }

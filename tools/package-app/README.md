@@ -13,6 +13,8 @@ The package holds an `Info.plist` next to the program, where `Bundle.main` finds
 
 `--smoke` unpacks the finished package into a temporary folder, starts it with an empty data folder and `--shot` (on Windows with only the system folders on `PATH`, on Linux without a network where `unshare` allows that) and fails when the screenshot is missing or blank. It never signs in. The package holds the folder's name as its top folder, so name it like `Telegram-linux-arm64`. It is built for the machine's own processor and isn't signed.
 
+`--setup` also makes `<new folder>-setup.exe` on Windows, from the Inno Setup script that `package.json` names. It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php). `test_setup.py` installs, replaces and removes a stand-in for the app; it is skipped where Telegram is installed already.
+
 On Windows the helpers run in a sandbox that must be able to read the package. The app gives it that right itself in a folder its user owns, and Program Files has it already. When an administrator unpacked the folder for another user, pictures and films stay unavailable until `icacls <folder> /grant *S-1-15-2-1:(OI)(CI)(RX)` ran there once as administrator.
 
 ## Describe an app
@@ -33,6 +35,7 @@ A `package.json` in `--tree` names what goes in:
 | `resources` | The folder with the screens. The app compiles them with `--compile <folder>` |
 | `licenses` | Files to add: the name in the package and the source, which may hold `*` |
 | `prebuilt` | Libraries that come along when their variable names a folder, and under `linux` the ones and the programs only Linux has |
+| `setup` | The Inno Setup script for `--setup`. It gets `Version`, `Architecture`, `Folder`, `Name`, `Package` and `Icon`. Windows only |
 | `smoke` | The arguments for `--smoke` |
 
 The app has to understand `--compile <folder>`, `--root <folder>` and `--shot <file>`.
