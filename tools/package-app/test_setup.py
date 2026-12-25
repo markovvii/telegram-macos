@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import tempfile
 import time
@@ -16,6 +15,20 @@ if WINDOWS:
 
     SOFTWARE = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
     LINKS = ("tg", "org.telegram.LinkHandler.tg")
+    DATA = Path(os.environ["LOCALAPPDATA"]) / "Telegram Desktop Loom"
+
+STAND_IN = """
+using System;
+public class StandIn {
+    public static int Main(string[] all) {
+        if (all.Length == 0) { Console.In.ReadLine(); return 0; }
+        string says = Environment.GetEnvironmentVariable("TELEGRAM_SAYS");
+        if (says == null) return 0;
+        System.IO.File.WriteAllText(says, string.Join(" ", all));
+        return int.Parse(Environment.GetEnvironmentVariable("TELEGRAM_CODE"));
+    }
+}
+"""
 
 
 def value(key, name=""):
@@ -42,13 +55,13 @@ def compiler():
 class SetupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if value(application(), "DisplayName") or any(value(rf"Software\Classes\{name}\shell\open\command") for name in LINKS):
-            raise unittest.SkipTest("an installed Telegram would be replaced")
+        if value(application(), "DisplayName") or any(value(rf"Software\Classes\{name}\shell\open\command") for name in LINKS) or DATA.exists():
+            raise unittest.SkipTest("an installed Telegram or its accounts would be removed")
         cls.scratch = tempfile.TemporaryDirectory(prefix="Telegram setup ", ignore_cleanup_errors=True)
         cls.folder = Path(cls.scratch.name)
         files = cls.folder / "Telegram-windows"
         (files / "Telegram_Strings.resources").mkdir(parents=True)
-        shutil.copy2(package.system_folder() / "cmd.exe", files / "Telegram.exe")
+        cls.compile(files / "Telegram.exe")
         (files / "Telegram_Strings.resources/en.strings").write_text("strings", "utf-8")
         architecture = package.ARCHITECTURES[os.environ["PROCESSOR_ARCHITECTURE"].lower()]
         cls.setup = package.windows_setup(APP, SCRIPT, files, architecture, "13.5")
@@ -59,21 +72,27 @@ class SetupTests(unittest.TestCase):
 
     def setUp(self):
         self.app = self.folder / "app"
-        self.menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Telegram.lnk"
+        self.menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Telegram"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders") as folders:
+            self.desktop = Path(winreg.QueryValueEx(folders, "Desktop")[0]) / "Telegram.lnk"
         self.addCleanup(self.uninstall)
 
     def install(self, folder=None):
         log = self.folder / "setup.log"
-        result = subprocess.run([self.setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", f"/LOG={log}", f"/DIR={folder or self.app}"], timeout=300)
+        result = subprocess.run([self.setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LANG=en", f"/LOG={log}", f"/DIR={folder or self.app}"], timeout=300)
         return result.returncode, log.read_text("utf-8", errors="replace")
 
-    def uninstall(self):
+    def remove(self, environment={}):
+        program = Path(value(application(), "UninstallString").strip('"'))
+        return subprocess.run([program, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], timeout=300, env=os.environ | environment).returncode
+
+    def uninstall(self, **environment):
         command = value(application(), "UninstallString")
         if command:
             program = Path(command.strip('"'))
-            subprocess.run([program, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], check=True, timeout=300)
+            self.assertEqual(self.remove(environment), 0)
             end = time.monotonic() + 60
-            while (value(application(), "DisplayName") or program.parent.exists()) and time.monotonic() < end:
+            while (value(application(), "DisplayName") or any(path.exists() for path in (program.parent, self.menu, self.desktop))) and time.monotonic() < end:
                 time.sleep(0.2)
 
     def register(self, program):
@@ -92,7 +111,8 @@ class SetupTests(unittest.TestCase):
         code, log = self.install()
         self.assertEqual(code, 0, log)
         self.assertTrue((self.app / "Telegram_Strings.resources/en.strings").is_file())
-        self.assertTrue(self.menu.is_file())
+        self.assertEqual({link.name for link in self.menu.iterdir()}, {"Telegram.lnk", "Uninstall Telegram.lnk"})
+        self.assertTrue(self.desktop.is_file())
         self.assertEqual(value(application(), "DisplayName"), "Telegram")
         self.assertEqual(value(application(), "DisplayVersion"), "13.5")
         (self.app / "added-by-an-update.dll").write_bytes(b"new")
@@ -101,7 +121,7 @@ class SetupTests(unittest.TestCase):
         self.addCleanup(self.remove_links)
         self.uninstall()
         self.assertFalse(self.app.exists())
-        self.assertFalse(self.menu.exists())
+        self.assertFalse(self.menu.exists() or self.desktop.exists())
         self.assertIsNone(value(application(), "DisplayName"))
         self.assertEqual([value(rf"Software\Classes\{name}\shell\open\command") for name in LINKS], [None, None])
 
@@ -116,7 +136,7 @@ class SetupTests(unittest.TestCase):
     def test_a_running_copy_is_closed_and_replaced(self):
         self.assertEqual(self.install()[0], 0)
         (self.app / ".telegram-update").mkdir()
-        running = subprocess.Popen([self.app / "Telegram.exe", "/d", "/q", "/c", "set /p line="], stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        running = subprocess.Popen([self.app / "Telegram.exe"], stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NEW_CONSOLE)
         self.addCleanup(running.stdin.close)
         self.addCleanup(running.kill)
         with self.assertRaises(subprocess.TimeoutExpired):
@@ -125,6 +145,33 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(code, 0, log)
         self.assertIsNotNone(running.wait(30))
         self.assertFalse((self.app / ".telegram-update").exists())
+
+    def test_nothing_is_removed_while_the_app_runs(self):
+        self.assertEqual(self.install()[0], 0)
+        running = subprocess.Popen([self.app / "Telegram.exe"], stdin=subprocess.PIPE, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self.addCleanup(running.wait, 30)
+        self.addCleanup(running.stdin.close)
+        self.assertNotEqual(self.remove(), 0)
+        self.assertIsNone(running.poll())
+        self.assertTrue((self.app / "Telegram_Strings.resources/en.strings").is_file())
+        self.assertEqual(value(application(), "DisplayName"), "Telegram")
+
+    def test_the_accounts_go_with_the_app_and_a_broken_app_can_be_removed(self):
+        for code in (0, 3):
+            with self.subTest(code=code):
+                self.assertEqual(self.install()[0], 0)
+                said = self.folder / "said.txt"
+                DATA.mkdir()
+                (DATA / "accounts").write_text("accounts", "utf-8")
+                self.uninstall(TELEGRAM_SAYS=str(said), TELEGRAM_CODE=str(code))
+                self.assertFalse(self.app.exists() or DATA.exists())
+                self.assertEqual(said.read_text("utf-8"), "--remove-data")
+                said.unlink()
+
+    @staticmethod
+    def compile(program):
+        command = f"Add-Type -OutputAssembly '{program}' -OutputType ConsoleApplication -TypeDefinition ($input | Out-String)"
+        subprocess.run([package.system_folder() / "WindowsPowerShell/v1.0/powershell.exe", "-NoProfile", "-Command", command], input=STAND_IN, text=True, check=True, timeout=120)
 
     def test_a_folder_with_other_files_is_refused(self):
         folder = self.folder / "documents"
