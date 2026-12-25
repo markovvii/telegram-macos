@@ -1,0 +1,54 @@
+name: The media helper on Windows ARM64
+on:
+  push:
+    branches: [codex/check-arm-win]
+permissions:
+  contents: read
+concurrency:
+  group: check-arm-win
+  cancel-in-progress: true
+jobs:
+  ffmpeg:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - run: |
+          git config --global core.longpaths true
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          build_arch: arm64
+      - name: Tools
+        shell: pwsh
+        run: |
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC" -ErrorAction SilentlyContinue | Select-Object FullName
+          Get-ChildItem "C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Tools\MSVC" -ErrorAction SilentlyContinue | Select-Object FullName
+          python -m pip install -q meson ninja
+          Test-Path C:\msys64\usr\bin\pacman.exe
+          if (Test-Path C:\msys64\usr\bin\pacman.exe) { C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed make }
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set submodules/ffmpeg third-party/opus
+          git -C submodules/telegram-ios checkout -q
+          clang --version
+      - name: Build FFmpeg
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Program Files\Git\cmd;C:\msys64\usr\bin;C:\Program Files\Git\usr\bin;C:\Program Files\Git\bin;$env:PATH"
+          where.exe git sh make perl clang meson ninja
+          python -B core-xprojects/ffmpeg/test_ffmpeg_windows.py
+          python -B core-xprojects/ffmpeg/ffmpeg_windows.py core-xprojects/ffmpeg/build/arm64
+          $code = $LASTEXITCODE
+          if ($code) { foreach ($log in Get-ChildItem core-xprojects/ffmpeg/build/arm64/build/*.log) { Write-Output "=== $log"; Get-Content $log -Tail 40 }; Get-Content core-xprojects/ffmpeg/build/arm64/build/ffmpeg/ffbuild/config.log -Tail 40 -ErrorAction SilentlyContinue }
+          Get-ChildItem core-xprojects/ffmpeg/build/arm64/lib
+          exit $code
+      - name: Test the helper
+        shell: pwsh
+        run: |
+          llvm-readobj --file-headers core-xprojects/ffmpeg/build/arm64/lib/avcodec.lib | Select-String "Machine|Arch" | Group-Object | Select-Object Count, Name
+          swift test --manifest-cache none --package-path packages/MediaDecodeXPC -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
