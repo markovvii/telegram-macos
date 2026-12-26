@@ -17,6 +17,7 @@ import LottiePlayer
 import PlatformServices
 import Postbox
 import SceneEffects
+@testable import StoriesUI
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -40,6 +41,33 @@ final class PageWiringTests: WiringTestCase {
         XCTAssertFalse(LoomAppMenuHooks.hasIcon("menu_unknown"))
         XCTAssertNotNil(LoomAppMenuHooks.media)
         XCTAssertNotNil(LoomMediaControl.menu("lottie:menu_copy:menu"))
+    }
+
+    func testStoryVolumeMenuChangesTheVolume() throws {
+        AppHooks.install { nil }
+        let event = DesktopInputEvent(typeMask: PlatformEventKind.rightMouseDown.mask, kind: .rightMouseDown, hostWindow: window, location: CGPoint(x: 80, y: 80))
+        var changes: [Float] = []
+        let menu = StoryVolumeLoomMenu.make(volume: 0.25) { changes.append($0) }
+        defer { LoomMenuPresenter.closeAll() }
+        LoomMenuHost.present(menu, event: event, for: window.root)
+
+        func slider(in host: LoomHostView) -> LoomView? {
+            if let view = host as? LoomView, view.element(withId: "volume") != nil { return view }
+            return host.subviews.lazy.compactMap { slider(in: $0) }.first
+        }
+        let view = try XCTUnwrap(slider(in: window.root))
+        XCTAssertTrue(view.handle("step", [.int(1)]))
+        XCTAssertTrue(menu.isShown)
+        XCTAssertTrue(view.handle("pointer", [.double(76.5)]))
+        XCTAssertEqual(changes, [0.30, 0.50])
+        LoomMenuPresenter.closeAll()
+        XCTAssertFalse(menu.isShown)
+
+        let standard = LoomMenuHost.menu(LoomMenuHost.items(.list([.string("Copy")])) { _ in })
+        let present = try XCTUnwrap(LoomAppMenuHooks.customPresenter)
+        XCTAssertFalse(present(standard, LoomMenuOptions(event: event, anchor: window.root)))
+        LoomMenuHost.present(standard, event: event, for: window.root)
+        XCTAssertTrue(standard.isShown)
     }
 
     func testLockdownDialogsHooksAndAnimationSlotAreInstalled() {

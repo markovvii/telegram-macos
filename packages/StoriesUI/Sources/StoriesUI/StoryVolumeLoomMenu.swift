@@ -33,7 +33,11 @@ public enum StoryVolumeLoomMenu {
         context.theme.colors["storyVolumeTrack"] = menu.presentation.grayIcon.withAlphaComponent(0.14).darker(amount: 0.4).cgColor
         context.theme.colors["storyVolumeThumb"] = menu.presentation.text.cgColor
         let presenter = LoomMenuPresenter(entries: [LoomMenuEntry(title: item.title, enabled: item.isEnabled)], style: LoomMenuDocument.style(menu.presentation)) { _ in
-            makeContent(document, context: context, value: Float(volume), media: media, changeEvent: changeEvent, change: change)
+            makeContent(document, context: context, value: Float(volume), media: media)
+        }
+        presenter.onEvent = { event, args in
+            if event == changeEvent, let amount = args.first?.asDouble { change(Float(amount)) }
+            return false
         }
         presenter.name = name
         presenter.blocksParentInput = true
@@ -61,14 +65,10 @@ public enum StoryVolumeLoomMenu {
         return true
     }
 
-    static func makeContent(_ document: Document, context: LoomUIContext, value: Float, media: LoomNativeControlFactory? = nil, changeEvent: String = "change", change: @escaping (Float) -> Void) -> LoomView {
-        let view = LoomView(document: document, context: context, initialState: [
+    static func makeContent(_ document: Document, context: LoomUIContext, value: Float, media: LoomNativeControlFactory? = nil) -> LoomView {
+        LoomView(document: document, context: context, initialState: [
             "volume": .double(Double(value)),
             "volumeLabel": .string(L.voiceOver.commonVolume),
         ], media: media, trust: .app)
-        view.onEmit = { event, args in
-            if event == changeEvent, let amount = args.first?.asDouble { change(Float(amount)) }
-        }
-        return view
     }
 }

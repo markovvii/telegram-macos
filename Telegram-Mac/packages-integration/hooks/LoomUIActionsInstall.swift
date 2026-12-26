@@ -24,18 +24,12 @@ import ChatListUI
 import WalletUI
 import StarsUI
 import StatisticsUI
-import StoriesUI
 
 let telegramLoomLibraries: LoomLibraries = {
     let libraries = LoomTelegramLibraries.registry()
     #if DEBUG
     libraries.stubs = { LoomLiveStubs.shared?.libraries }
     #endif
-    LoomAppMenuHooks.customPresenter = { menu, options in
-        guard let event = options.event, let anchor = options.anchor else { return false }
-        return StoryVolumeLoomMenu.present(menu, event: event, for: anchor, media: LoomMediaControl.menuFactory(nil))
-            || StoryViewerLoomMenus.present(menu, event: event, for: anchor, media: LoomMediaControl.menuFactory(nil))
-    }
     let account = LoomAppDataInstall.account, window = AppCall.stageWindow
     func accountAction(_ name: String, _ body: @escaping (AccountContext, [Value], LoomCall) -> Void) {
         libraries.implementAction(name) { args, call in if let context = account(call) { body(context, args, call) } }
