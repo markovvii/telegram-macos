@@ -1,0 +1,146 @@
+name: Message attributes on Linux
+on:
+  push:
+    branches: [codex/verify-chat-attributes-26]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-chat-attributes-26
+  cancel-in-progress: true
+env:
+  CLIENT: ef3d55a72f50dbe78fd1610c49560b193dc6d9b0
+  BASE: 8b45cc8b30a38a8d34bf66c7339efc498ae08687
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine
+          run-id: 51848397765
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Load the pinned packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CLIENT"
+          test "$(git rev-parse HEAD~2)" = "$BASE"
+          git diff --exit-code "$CLIENT" HEAD -- packages tools submodules
+          git show --stat --no-patch "$CLIENT"
+          git diff --check "$BASE" "$CLIENT"
+          git diff --stat "$BASE" "$CLIENT"
+          mkdir -p .trial/logs
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tinyasr third-party/widget-sandbox third-party/twidget tools/agent-harness; do
+            git submodule update --init --depth 1 -- "$path"
+          done
+      - name: Check dependencies, Swift line counts and both skin rules
+        shell: bash
+        id: lints
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-swift-size --ci --top 1 || echo 'Check size against the base below'
+          python3 -B tools/lint-swift-size --json > .trial/logs/after.json
+          git restore --source="$BASE" -- packages/ChatModeTypes
+          python3 -B tools/lint-swift-size --ci --top 1 || echo 'Base exceeds the recorded total too'
+          python3 -B tools/lint-swift-size --json > .trial/logs/before.json
+          git restore --source="$CLIENT" -- packages/ChatModeTypes
+          python3 -B - <<'PY'
+          import json
+          a,b=(json.load(open('.trial/logs/'+s+'.json')) for s in ('before','after'))
+          print('Line counts',a['total'],b['total'])
+          assert b['total']<a['total'] and not b['new'] and not b['grown']
+          PY
+          python3 -B tools/lint-deps --ci
+      - name: Prepare the public engine and native libraries
+        if: "!cancelled() && steps.lints.outcome != 'skipped'"
+        id: ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$CLIENT" -- packages/ChatModeTypes
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set --skip-checks submodules/TelegramUI submodules/MediaPlayer third-party/tinyasr/patches third-party/mtproto-engine
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          mkdir -p core-xprojects/calls/build
+          tar -xzf "$RUNNER_TEMP/calls.tgz" -C core-xprojects/calls/build
+          test -s core-xprojects/calls/build/x64/lib/libcall_engine.so
+          bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" > speech.log 2>&1 || { tail -60 speech.log; exit 1; }
+          calls="$PWD/core-xprojects/calls/build/x64/lib"
+          docker run --detach --init --name checks -e CLIENT_CALLS_LIBRARY="$calls" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$calls:$RUNNER_TEMP/engine/native/target/release" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP/engine:$RUNNER_TEMP/engine" \
+            -w "$GITHUB_WORKSPACE" swift:6.4.4-noble sleep infinity
+          docker exec checks bash -euc '
+            apt-get update -q >/dev/null
+            apt-get install -yq python3 git libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcomposite-dev libxdamage-dev libxtst-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev >/dev/null
+            git config --global --add safe.directory "*"
+            swift --version
+          '
+          uid=$(id -u)
+          test "$uid" -gt 0
+          docker exec checks bash -euc 'getent passwd "$1" || useradd -M -u "$1" -d /tmp/qa-home qa' _ "$uid"
+          docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash -euc '
+            mkdir -p "$HOME"
+            id
+            test "$(id -u)" -ne 0
+            test -w .trial/logs
+            mkdir -p "$HOME/mode"
+            chmod 500 "$HOME/mode"
+            test ! -w "$HOME/mode"
+          '
+      - name: Exercise the same assertions on the original and the change
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        shell: bash
+        run: |
+          set -euo pipefail
+          function check_package() {
+            docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home -e PHASE="$1" checks bash -euc '
+              test -f "$TELEGRAM_ENGINE/Package.swift"
+              log=".trial/logs/$PHASE.log"
+              set +e
+              swift test --build-system native --package-path packages/ChatModeTypes --scratch-path /tmp/attributes >"$log" 2>&1
+              code=$?
+              set -e
+              echo "$PHASE exit $code"
+              grep -aE "Build complete|Test Case .* (failed|skipped)|Executed [0-9]+ tests" "$log" | tail -12 || true
+              if [ "$code" -ne 0 ]; then
+                grep -aE "error:|Fatal|undefined reference|Test Case .* failed" "$log" | cut -c1-350 | sort -u | head -32
+                exit "$code"
+              fi
+              for name in testMessageAttributesKeepTheFirstMatchOfEachType testPresenceChecksAndScheduledFlagFallback; do
+                grep -aE "Test Case .*$name.* passed" "$log"
+              done
+            '
+          }
+          file=packages/ChatModeTypes/Sources/ChatModeTypes/MessageUtils/MessageExtensions.swift
+          git restore --source="$BASE" -- "$file"
+          git diff --exit-code "$BASE" -- packages/ChatModeTypes/Sources
+          check_package original
+          git restore --source="$CLIENT" -- "$file"
+          git diff --exit-code "$CLIENT" -- packages/ChatModeTypes
+          check_package candidate
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chat-mode-types
+          path: .trial/logs
+          retention-days: 2
