@@ -1,0 +1,267 @@
+name: Right click on the speaker of a sample story in an offline TelegramHost
+on:
+  push:
+    branches: [codex/verify-story-desktop-26]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-story-desktop-26
+  cancel-in-progress: true
+env:
+  CLIENT: 01652c0f45bfcf2ded4ea7590f2b65a988d86081
+  BASE: f1979862132497a59ff8d32d30d584b9fd58cd02
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine
+          run-id: 51879821607
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Load the pinned packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CLIENT"
+          test "$(git rev-parse HEAD~2)" = "$BASE"
+          git diff --exit-code "$CLIENT" HEAD -- packages tools submodules
+          git checkout -q --detach "$CLIENT"
+          git show --stat --no-patch "$CLIENT"
+          git diff --check "$BASE" "$CLIENT"
+          git diff --stat "$BASE" "$CLIENT"
+          mkdir -p .trial/logs
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tinyasr third-party/widget-sandbox third-party/twidget tools/agent-harness; do
+            git submodule update --init --depth 1 -- "$path"
+          done
+      - name: Build LoomDesktop and set up Swift
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .trial/proof
+          sudo apt-get -qq update
+          sudo apt-get -yq install libasound2-dev libpulse-dev libpipewire-0.3-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libglib2.0-dev libudev-dev libvulkan-dev libxcursor-dev libxrandr-dev libxi-dev libxdamage-dev libxfixes-dev libxext-dev libxcomposite-dev libgl1-mesa-dev mesa-vulkan-drivers pkg-config libxdo-dev libxdo3 libxft-dev libxtst-dev libxkbcommon0 dbus-x11 xvfb xauth fonts-dejavu-core > /dev/null
+          (cd packages/Loom/Devkit/gpui && cargo rustc --locked --release --lib --crate-type cdylib --features capture --jobs 3) >.trial/logs/host.log 2>&1 || { tail -42 .trial/logs/host.log; exit 1; }
+          ls -l packages/Loom/Devkit/gpui/target/release/libloom_gpui.so
+          df -h .
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set --skip-checks submodules/TelegramUI submodules/MediaPlayer third-party/tinyasr/patches third-party/mtproto-engine
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          mkdir -p core-xprojects/calls/build
+          tar -xzf "$RUNNER_TEMP/calls.tgz" -C core-xprojects/calls/build
+          test -s core-xprojects/calls/build/x64/lib/libcall_engine.so
+          bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" > speech.log 2>&1 || { tail -60 speech.log; exit 1; }
+          calls="$PWD/core-xprojects/calls/build/x64/lib"
+          docker run --detach --init --name checks -e CLIENT_CALLS_LIBRARY="$calls" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$calls:$RUNNER_TEMP/engine/native/target/release" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP/engine:$RUNNER_TEMP/engine" \
+            -w "$GITHUB_WORKSPACE" swift:6.4.4-noble sleep infinity
+          docker exec checks bash -euc '
+            apt-get update -q >/dev/null
+            apt-get install -yq python3 git libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcomposite-dev libxdamage-dev libxtst-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers libxdo3 libxkbcommon-x11-0 libpulse0 libxcb-xfixes0 libwayland-client0 libx11-xcb1 dbus-x11 xvfb xauth fonts-dejavu-core python3-pil python3-numpy >/dev/null
+            git config --global --add safe.directory "*"
+            swift --version
+          '
+          uid=$(id -u)
+          test "$uid" -gt 0
+          docker exec checks bash -euc 'getent passwd "$1" || useradd -M -u "$1" -d /tmp/qa-home qa' _ "$uid"
+          docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash -euc '
+            mkdir -p "$HOME"
+            id
+            test "$(id -u)" -ne 0
+            test -w .trial/logs
+            mkdir -p "$HOME/mode"
+            chmod 500 "$HOME/mode"
+            test ! -w "$HOME/mode"
+          '
+          docker exec checks bash -euc '/usr/bin/python3 -c "import PIL,numpy"; ldd packages/Loom/Devkit/gpui/target/release/libloom_gpui.so'
+          cat > .trial/compile-host.py <<'PY'
+          from pathlib import Path
+          import sys, subprocess as sp,os,shutil,plistlib
+          root=Path.cwd()
+          sys.path.insert(0,str(root/'packages/TelegramHost'))
+          import build
+          assert build.SYSTEM=='Linux'
+          host=root/'packages/TelegramHost'
+          engine=Path(os.environ['TELEGRAM_ENGINE'])
+          scratch=Path('/tmp/host-story')
+          args=['swift','build','--build-system','native','--package-path',str(host),'--scratch-path',str(scratch),'--configuration','debug']
+          env=os.environ.copy()
+          env['LOOM_HOST_LIBRARY']=str(build.LIBRARY)
+          env['CLIENT_CALLS_LIBRARY']=str(build.CALL_ENGINE/'x64/lib')
+          env['VOICE_OPUS_LIBRARY']=str(build.CALL_ENGINE/'x64')
+          cmd=args+['--product','Telegram','--manifest-cache','none','--jobs','4','-Xswiftc','-gnone','-Xswiftc','-use-ld=lld','-Xlinker','-z','-Xlinker','nostart-stop-gc','-Xlinker','-lfreetype','-Xlinker','-lfontconfig']
+          sp.run(cmd,env=env,check=True)
+          output=Path(sp.check_output(args+['--show-bin-path'],text=True,env=env).strip())
+          assert (output/'Telegram').is_file(),output
+          for path in build.files(engine):
+              build.place(path,output)
+          build.place(build.GRAMMARS,output)
+          plane=output/'Assets.xcassets/PlaneLogoPlain.dataset'
+          if not plane.exists() and (root/'Telegram-Mac/Assets.xcassets/PlaneLogoPlain.dataset').is_dir():
+              build.copy_plane(output)
+          (output/'Info.plist').write_bytes(plistlib.dumps(build.app_information(build.PACKAGE,'Debug')))
+          exe=output/'Telegram'
+          sp.run(['ldd',str(exe)],check=True,env=env)
+          (root/'.trial/program').write_text(str(exe))
+          print(exe)
+          
+          PY
+          cat > .trial/see-story.py <<'PY'
+          from pathlib import Path
+          import tempfile,sys,subprocess as sp,os,json,math,shutil
+          import numpy as np
+          from PIL import Image
+          exe=Path(sys.argv[1]).resolve()
+          phase=sys.argv[2]
+          assert phase in ('before','after') and exe.is_file()
+          out=Path('.trial/proof').resolve()
+          out.mkdir(parents=True,exist_ok=True)
+          def shoot(name,*opts,theme='day'):
+              tag=f'{phase}-{name}'
+              png=out/(tag+'.png')
+              tree=out/(tag+'.json')
+              log=out/(tag+'.log')
+              with tempfile.TemporaryDirectory() as d:
+                  p=Path(d)
+                  folder=p/'media';folder.mkdir()
+                  Image.new("RGB",(64,36),(200,200,200)).save(folder/'photo.jpg',quality=90)
+                  shutil.copyfile(folder/'photo.jpg',folder/'photo.png')
+                  env=os.environ.copy()
+                  env.update(HOME=d,XDG_CONFIG_HOME=d,XDG_DATA_HOME=d,XDG_CACHE_HOME=d,TG_OFFLINE_SEED_STORIES='1', TG_ISOLATED_PROFILE='test-story-volume')
+                  args=[str(exe),'--root',d+'/root','--'+theme,'--size','900x700','--sample',str(folder),'--wait','9','--story','7770101','--wait','6',*opts,'--shot',str(png),'--tree',str(tree)]
+                  try:
+                      with log.open('wb') as f:
+                          result=sp.run(args,env=env,stdout=f,stderr=sp.STDOUT,timeout=85)
+                      print(tag,opts,result.returncode,flush=True)
+                  except sp.TimeoutExpired:
+                      print("Timed out",tag)
+                  if not png.is_file() or not tree.is_file():
+                      print(log.read_text(errors='replace')[-1300:])
+                      return None,[]
+              entries=json.loads(tree.read_text())
+              print(tag,'picture', Image.open(png).size,'elements',len(entries),'relevant',[(e.get('id'),e.get('frame'),e.get('text','')[:50]) for e in entries if e.get('id') in ('mute','volume','track','thumb','headerShadow','more','stageCube') or any(t in e.get('text','') for t in ('Volume','A film from the lab'))][:15],flush=True)
+              return png,entries
+          def find(entries,key):
+              return [e['frame'] for e in entries if e.get('id')==key and e['frame'][2]>0 and e['frame'][3]>0]
+          def locate(png,crop,entries,key):
+              w=900
+              im=np.asarray(Image.open(png).convert('RGB')).astype('int16')
+              scale=im.shape[1]/w
+              elem=find(entries,key)
+              if not elem: return []
+              x,y,a,b=elem[-1]
+              result=[]
+              if crop:
+                  target=np.asarray(Image.open(crop).convert('RGB')).astype('int16')
+                  H,W=target.shape[:2]
+                  if H<im.shape[0] and W<im.shape[1]:
+                      pts=sorted([(int(target[i,j].mean()),int(target[i,j].max()-target[i,j].min()),i,j) for i in range(0,H,max(1,H//18)) for j in range(0,W,max(1,W//18))])
+                      pts=pts[::max(1,len(pts)//24)]+pts[-5:]
+                      h,w=im.shape[0]-H+1,im.shape[1]-W+1
+                      err=np.zeros((h,w),np.float32)
+                      for _,__,dy,dx in pts:
+                          err+=abs(im[dy:dy+h,dx:dx+w]-target[dy,dx]).sum(axis=2)
+                      v,u=np.unravel_index(err.argmin(),err.shape)
+                      print('best match',key,int(u),int(v),W,H,round(float(err[v,u])/(3*len(pts)),2),flush=True)
+                      result.append(((u+W*.5)/scale,(v+H*.5)/scale))
+              result.append((x+a*.5,y+b*.5))
+              if key=='mute':
+                  for box in find(entries,'headerShadow'):
+                      result.extend([((900-box[2])*.5+x+a*.5, y+b*.5+dy) for dy in [0,10,20,30,40,50,60,70]])
+              return list(dict.fromkeys([(int(round(x)),int(round(y))) for x,y in result if 0<x<900 and 0<y<700]))
+          def spot(x,y):return f'{x},{y}'
+          def volume(entries):
+              return bool(find(entries,'volume') and find(entries,'thumb'))
+          def menu(entries):
+              return volume(entries) or any(t.get('text','').strip()=='Volume' for t in entries)
+          def main():
+              pic,tree=shoot('open')
+              assert pic and find(tree,'mute'), 'No speaker button in the opened film story'
+              crop,_=shoot('speaker','--element','mute')
+              choices=locate(pic,crop,tree,'mute')
+              print('Locations',choices)
+              marker=out/'speaker-xy.txt'
+              if marker.is_file():
+                  choices.insert(0,tuple(map(int,marker.read_text().split(','))))
+              shown=None
+              for i,coords in enumerate(list(dict.fromkeys(choices))[:7]):
+                  tap=spot(*coords)
+                  args=['--menu',tap,'--wait','0.32']
+                  shot,rows=shoot('menu'+str(i),*args)
+                  if shot and menu(rows):
+                      marker.write_text(tap)
+                      shown=(tap,shot,rows)
+                      break
+              if not shown:
+                  print('No recognized volume element. Inspect the captured menus.',flush=True)
+                  return 2
+              tap,shot,rows=shown
+              print('speaker',tap,'menu slider',volume(rows),flush=True)
+              press,held=shoot('hold','--mouse-down',tap,'--wait','1.1')
+              print("hold slider",volume(held),flush=True)
+              if phase=='before':
+                  return int(volume(rows))
+              if not volume(rows):
+                  return 3
+              piece,_=shoot('volume',*args,'--element','volume')
+              slider=locate(shot,piece,rows,'volume')
+              if not slider:return 4
+              x,y=slider[0]
+              positions=[]
+              for label,dx in [('low',-67),('middle',0),('high',63)]:
+                  image,entry=shoot(label,*args,'--click',spot(x+dx,y),'--wait','0.1')
+                  coords=find(entry,'thumb')
+                  print(label,'thumb',coords)
+                  if coords:positions.append(float(coords[-1][0]))
+              print('thumb x',positions)
+              if len(positions)!=3 or not (positions[0]+50<positions[1] and positions[1]+50<positions[2]):return 5
+              return 0 if volume(held) else 6
+          sys.exit(main())
+          
+          PY
+          df -h .
+      - name: Show the menu before and after the change
+        shell: bash
+        run: |
+          set -euo pipefail
+          status=0
+          for phase in before after; do
+            rev="$BASE"; if [[ "$phase" == after ]]; then rev="$CLIENT"; fi
+            git restore --source="$rev" -- packages/StoriesUI packages/AppWiring Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift
+            git diff --exit-code "$rev" -- packages/StoriesUI packages/AppWiring Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift
+            docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks python3 -B .trial/compile-host.py >".trial/logs/$phase-build.log" 2>&1 || { grep -E "error:|failed:|not found|refused|[E]xception:|[E]rror:|undefined reference" ".trial/logs/$phase-build.log" | tail -22 | cut -c1-230; tail -25 ".trial/logs/$phase-build.log" | cut -c1-210; exit 1; }
+            df -h .
+            tail -6 ".trial/logs/$phase-build.log"
+            grep -aE 'Build complete|not found' ".trial/logs/$phase-build.log" | tail -8
+            bin=$(cat .trial/program)
+            docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks xvfb-run -a /usr/bin/python3 -B -u .trial/see-story.py "$bin" "$phase" || status=1
+          done
+          exit "$status"
+      - name: Upload the captures of the sample account
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-story-check
+          retention-days: 2
+          path: |
+            .trial/proof/
+            .trial/logs/
+          include-hidden-files: true
