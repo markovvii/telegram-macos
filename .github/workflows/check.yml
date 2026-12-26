@@ -1,0 +1,138 @@
+name: Story volume via the shared menu installer on Windows
+on:
+  push:
+    branches: [codex/verify-story-volume-win-26]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-story-volume-win-26
+  cancel-in-progress: true
+env:
+  PYTHONUTF8: "1"
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, os: windows-2022, name: x86_64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    steps:
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows10-arm64' } else { 'windows10' }
+          curl.exe -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          "installer: $($p.ExitCode)"; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          python -m pip install -q meson ninja
+          choco install make -y --no-progress | Select-Object -Last 1
+          if ('${{ matrix.arch }}' -eq 'x64') { choco install nasm -y --no-progress | Select-Object -Last 1; "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH }
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Sources
+        shell: pwsh
+        run: |
+          git clone -q --depth=4 --single-branch --branch $env:GITHUB_REF_NAME "https://github.com/$env:GITHUB_REPOSITORY.git" C:\w
+          Set-Location C:\w
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          foreach ($path in 'packages/Loom', 'submodules/libprisma', 'submodules/tlottie', 'submodules/tinyasr', 'tools/agent-harness', 'third-party/widget-sandbox', 'third-party/twidget') { git submodule update --init --depth 1 -- $path; if ($LASTEXITCODE) { exit 1 } }
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach d97259c9d03100d284a1a1fe1da3428795872cfc
+          if ($LASTEXITCODE) { exit 1 }
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          where.exe git sh make perl clang meson ninja swift
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls-${{ matrix.arch }}
+          path: C:\w\core-xprojects\calls\build
+          run-id: 51808782323
+          github-token: ${{ github.token }}
+      - name: Build current TelegramEngine from public sources
+        shell: pwsh
+        run: |
+          Set-Location C:\w
+          python -B tools/engine/stage.py C:\e *> C:\engine.log
+          if ($LASTEXITCODE) { Get-Content C:\engine.log -Tail 30; exit 1 }
+          Remove-Item -Recurse -Force C:\e\cache -ErrorAction SilentlyContinue
+          cargo build --release --manifest-path C:\e\native\Cargo.toml *> C:\native.log
+          if ($LASTEXITCODE) { Get-Content C:\native.log -Tail 30; exit 1 }
+          'TELEGRAM_ENGINE=C:\e' | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          'C:\e\native\target\release' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - name: Prepare the dependencies and fixtures
+        id: inputs
+        shell: pwsh
+        run: |
+          Set-Location C:\w
+          if ((git rev-parse HEAD~2) -ne '01652c0f45bfcf2ded4ea7590f2b65a988d86081') { throw 'Wrong build' }
+          if ((git rev-parse HEAD~3) -ne 'f1979862132497a59ff8d32d30d584b9fd58cd02') { throw 'Wrong original' }
+          git diff --exit-code HEAD~2 HEAD -- packages tools submodules
+          if ($LASTEXITCODE) { exit 1 }
+          git apply --whitespace=error-all .trial/host.patch
+          if ($LASTEXITCODE) { exit 1 }
+          git diff --stat
+          'CLIENT_CALLS_LIBRARY=C:/w/core-xprojects/calls/build/x64/lib' | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          'C:\w\core-xprojects\calls\build\x64\lib' | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & 'C:\Program Files\Git\bin\bash.exe' core-xprojects/speech-native/speech-native/build.sh C:/w/third-party/speech-native C:/w/core-xprojects/speech-native/build *> C:\speech.log
+          if ($LASTEXITCODE) { Get-Content C:\speech.log -Tail 30; exit 1 }
+          swift --version
+      - name: Same story slider test against the old and new menu installers
+        id: slider
+        shell: pwsh
+        run: |
+          Set-Location C:\w
+          $status=0
+          foreach ($mode in 'before','after') {
+            $rev=if($mode -eq 'before'){'f1979862132497a59ff8d32d30d584b9fd58cd02'}else{'01652c0f45bfcf2ded4ea7590f2b65a988d86081'}
+            git restore --source=$rev -- packages/AppWiring/Sources/AppWiring/MenuWiring.swift Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift packages/StoriesUI
+            if ($LASTEXITCODE) { exit 1 }
+            git diff --exit-code $rev -- packages/AppWiring/Sources packages/StoriesUI
+            if ($LASTEXITCODE) { exit 1 }
+            git restore --source=01652c0f45bfcf2ded4ea7590f2b65a988d86081 -- packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift
+            if ($LASTEXITCODE) { exit 1 }
+            git diff --exit-code 01652c0f45bfcf2ded4ea7590f2b65a988d86081 -- packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift packages/AppWiring/Package.swift
+            if ($LASTEXITCODE) { exit 1 }
+            if ($mode -eq 'before') {
+              git apply --whitespace=error-all .trial/before.patch
+              if ($LASTEXITCODE) { exit 1 }
+            }
+            $log="C:\$mode.log"
+            foreach ($try in 1, 2, 3) {
+              swift test --build-system native --package-path packages/AppWiring --scratch-path C:\b --filter PageWiringTests.testStoryVolumeMenuChangesTheVolume -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xlinker /STACK:8388608 *> $log
+              $code=$LASTEXITCODE
+              "$mode try $try exit $code"
+              if ($code -eq 0 -or -not (Select-String -Quiet -Path $log -Pattern 'being used by another process')) { break }
+            }
+            Select-String -Path $log -Pattern 'error:|Fatal|testStoryVolumeMenuChangesTheVolume|Executed .* tests|Build complete' | Select-Object -ExpandProperty Line | Select-Object -Unique -First 35 | ForEach-Object {$_.Substring(0,[Math]::Min(330,$_.Length))}
+            if($mode -eq 'before'){
+              if(!$code -or !(Select-String -Quiet -Path $log -Pattern 'XCTUnwrap failed.*LoomView') -or !(Select-String -Quiet -Path $log -Pattern 'Test Case .*testStoryVolumeMenuChangesTheVolume.* failed')) { $status=1 }
+            } elseif($code -or !(Select-String -Quiet -Path $log -Pattern 'Test Case .*testStoryVolumeMenuChangesTheVolume.* passed')) { $status=1 }
+          }
+          exit $status
+      - name: Page wiring tests
+        shell: pwsh
+        run: |
+          Set-Location C:\w
+          swift test --build-system native --skip-build --package-path packages/AppWiring --scratch-path C:\b --filter PageWiringTests -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xlinker /STACK:8388608 *> C:\pages.log
+          $code=$LASTEXITCODE
+          Select-String -Path C:\pages.log -Pattern 'error:|Fatal|Test Case .*(failed|passed|skipped)|Executed .* tests' | Select-Object -ExpandProperty Line | Select-Object -Unique -First 45
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-story-tests
+          path: |
+            C:\before.log
+            C:\after.log
+            C:\pages.log
+          retention-days: 1
