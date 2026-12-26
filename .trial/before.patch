@@ -1,0 +1,12 @@
+--- a/packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift
+@@ -97,7 +97,8 @@
+         let event = DesktopInputEvent(typeMask: PlatformEventKind.rightMouseDown.mask, kind: .rightMouseDown, hostWindow: window, location: CGPoint(x: 80, y: 80))
+         var changes: [Float] = []
+         defer { LoomMenuPresenter.closeAll() }
+-        StoryVolumeLoomMenu.show(volume: 0.25, event: event, for: window.root) { changes.append($0) }
++        let menu = StoryVolumeLoomMenu.make(volume: 0.25) { changes.append($0) }
++        LoomMenuHost.present(menu, event: event, for: window.root)
+ 
+         func slider(in host: LoomHostView) -> LoomView? {
+             if let view = host as? LoomView, view.element(withId: "volume") != nil { return view }
