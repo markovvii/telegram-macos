@@ -1,0 +1,29 @@
+name: Precommit checks for ChatModeTypes
+on:
+  push:
+    branches: [codex/verify-chat-rules-26]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-chat-rules-26
+  cancel-in-progress: true
+env:
+  CLIENT: ef3d55a72f50dbe78fd1610c49560b193dc6d9b0
+  BASE: 8b45cc8b30a38a8d34bf66c7339efc498ae08687
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - run: |
+          set -eu
+          git checkout -q --detach "$CLIENT"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          python3 -B tools/tgprecommit --base "$BASE"
