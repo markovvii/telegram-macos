@@ -1,0 +1,172 @@
+name: Check native macOS Telegram with offline accounts
+on:
+  push:
+    branches: [codex/verify-mac-app-26d]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: macos-26-intel
+    timeout-minutes: 320
+    env:
+      BASE: 9de6c5189ff521f8930ee1c4be7c1c875d7b9b1e
+      IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_UPGRADE: '1'
+      SWIFT_DETERMINISTIC_HASHING: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Fetch public submodules for the native app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git checkout -q --detach "$BASE"
+          xcodebuild -version; uname -m; df -h .
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --jobs 5 --depth 1 -- packages/Loom submodules/Sparkle submodules/tgcalls submodules/tg_owt submodules/libprisma third-party/twidget submodules/tlottie third-party/widget-sandbox submodules/nova submodules/tinyasr tools/agent-harness
+          git init -q submodules/telegram-ios
+          git -C submodules/telegram-ios remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git -C submodules/telegram-ios fetch --quiet --depth=1 origin "$IOS"
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init --jobs 4 --depth 1 -- third-party/libvpx/libvpx third-party/dav1d/dav1d third-party/td/td third-party/wallet-engine/wallet-engine third-party/mtproto-engine third-party/tinyasr/tinyasr submodules/tlottie/tlottie third-party/tinylid/tinylid
+          git -C packages/Loom rev-parse HEAD
+          git -C submodules/telegram-ios rev-parse HEAD
+          df -h .
+      - name: Prepare Xcode and native libraries
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/native-tools"
+          "$RUNNER_TEMP/native-tools/bin/python" -m pip install -q --only-binary=:all: meson==1.12.1 ninja
+          export PATH="$RUNNER_TEMP/native-tools/bin:$PATH"
+          echo "$RUNNER_TEMP/native-tools/bin" >> "$GITHUB_PATH"
+          for tool in nasm yasm autoconf automake glibtool pkg-config cmake; do
+            if ! command -v "$tool" >/dev/null; then
+              pkg="$tool"
+              [[ "$tool" == glibtool ]] && pkg=libtool
+              brew install --quiet --force-bottle "$pkg"
+            fi
+            command -v "$tool"
+          done
+          meson --version; ninja --version; rustc --version; cargo --version
+          if ! xcrun --find metal >/dev/null 2>&1; then xcodebuild -downloadComponent MetalToolchain; fi
+          if xcodebuild -version | grep -q "^Xcode 27"; then bash scripts/xcode27.sh apply; fi
+          if [[ -d submodules/telegram-ios/submodules/RingBuffer && ! -L submodules/telegram-ios/submodules/RingBuffer ]]; then
+            mv submodules/telegram-ios/submodules/RingBuffer "$RUNNER_TEMP/RingBuffer"
+            ln -s ../../../packages/RingBuffer submodules/telegram-ios/submodules/RingBuffer
+          fi
+      - name: Build the matching flatc for Intel
+        run: |
+          set -euo pipefail
+          file scripts/flatc
+          if [[ "$(uname -m)" == x86_64 ]] && ! lipo -verify_arch x86_64 scripts/flatc; then
+            rev=a2cd1ea3b6d3fee220106b5fed3f7ce8da9eb757
+            dir="$RUNNER_TEMP/flatbuffers"
+            git clone -q --depth=1 --branch v24.12.23 https://github.com/google/flatbuffers.git "$dir"
+            test "$(git -C "$dir" rev-parse HEAD)" = "$rev"
+            cmake -G Ninja -S "$dir" -B "$dir/build" -DFLATBUFFERS_BUILD_TESTS=OFF -DFLATBUFFERS_BUILD_GRPCTEST=OFF -DFLATBUFFERS_BUILD_FLATLIB=OFF -DFLATBUFFERS_BUILD_SHAREDLIB=OFF -DFLATBUFFERS_STRICT_MODE=OFF -DCMAKE_CXX_FLAGS="-Wno-error -O0 -g0"
+            cmake --build "$dir/build" --target flatc --parallel 3
+            "$dir/build/flatc" --version | grep -Fx 'flatc version 24.12.23'
+            cp "$dir/build/flatc" scripts/flatc
+          fi
+          scripts/flatc --version
+      - name: Native frameworks
+        run: |
+          set -euo pipefail
+          export BUILD_TIMING_LOG="$RUNNER_TEMP/timing.tsv"
+          bash scripts/configure_frameworks.sh > "$RUNNER_TEMP/native.log" 2>&1 || { grep -Ei "(error:|failed|not found|No such file)" "$RUNNER_TEMP/native.log" | cut -c1-400 | tail -40 || true; tail -200 "$RUNNER_TEMP/native.log" | cut -c1-400; df -h .; exit 1; }
+          cat "$BUILD_TIMING_LOG"; df -h .
+      - name: Build Telegram for macOS
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/prepare-share-loom.sh ]]; then bash scripts/prepare-share-loom.sh; fi
+          printf '#include "%s/buildbox/swift-optimization.xcconfig"\nOTHER_SWIFT_FLAGS = $(inherited) -Xfrontend -import-module -Xfrontend CoreGraphics -DSAMPLE_ACCOUNT\n' "$PWD" > "$RUNNER_TEMP/sample.xcconfig"
+          xcodebuild -workspace Telegram-Mac.xcworkspace -scheme Telegram -configuration Debug -destination 'platform=macOS,arch=x86_64' \
+              -derivedDataPath "$RUNNER_TEMP/dd" -xcconfig "$RUNNER_TEMP/sample.xcconfig" -jobs 3 -skipPackagePluginValidation -skipMacroValidation -disableAutomaticPackageResolution \
+              SOURCE=DEBUG MACOSX_DEPLOYMENT_TARGET=12.0 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf ONLY_ACTIVE_ARCH=YES ARCHS=x86_64 SWIFT_OPTIMIZATION_LEVEL=-Onone build > "$RUNNER_TEMP/app.log" 2>&1 || { grep -E '(error|fatal error): ' "$RUNNER_TEMP/app.log" | cut -c1-400 | head -40 || true; tail -30 "$RUNNER_TEMP/app.log" | cut -c1-400; df -h .; exit 1; }
+          df -h .
+      - name: Open a synthetic profile in the native client and take window shots
+        run: |
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import os,json,sys,time,shutil,subprocess
+          root=Path.cwd()
+          sys.path.insert(0,str(root/'tools/render-compare'))
+          import apps
+          folder=Path(os.environ['RUNNER_TEMP'])/'macsample'
+          shots=folder/'shots'
+          shots.mkdir(parents=True,exist_ok=True)
+          target=folder/'Telegram.app'
+          apps.own_copy(Path(os.environ['RUNNER_TEMP'])/'dd/Build/Products/Debug/Telegram.app',target)
+          probe=apps.build_probe(folder)
+          try:
+              seed=apps.sample_media(folder)
+          except SystemExit:
+              seed=folder/'seed'
+              seed.mkdir(exist_ok=True)
+              icon=root/'Telegram-Mac/Assets.xcassets/AppIcon.appiconset/Logo_1024.png'
+              shutil.copyfile(icon,seed/'photo.png')
+              shutil.copyfile(root/'Resources/tgs/birthday_cake.tgs',seed/'sticker.tgs')
+              shutil.copyfile(root/'Resources/notifies/110.m4a',seed/'audio.m4a')
+          for p in ('photo.png','photo.jpg','animation.mp4','video.mp4'):
+              if (seed/p).exists():shutil.copyfile(seed/p,shots/('test-'+p))
+          profile='testmac26'
+          size=(1040,720)
+          a=apps.App('ca',target,probe,folder,profile,size,36,online=True)
+          def show(w,h):
+              a.ask('show',x=16,w=w,h=h)
+              time.sleep(1.3)
+          def play(steps):
+              a.ask('play',steps=steps)
+              time.sleep(.6)
+          def click(x,y):
+              play([{'kind':k,'x':x,'y':y,'at':t} for k,t in [('move',0),('down',.12),('up',.18)]])
+          def typing(s):
+              play([{'kind':'key','code':{'a':0,'l':37,'i':34,'c':8,'e':14,' ':49,'t':17,'s':1}.get(c,0),'text':c,'at':i*.15} for i,c in enumerate(s)])
+          def snap(n):
+              time.sleep(.7)
+              state=a.ask('picture',path=str(shots/(n+'.png')))
+              print(n,state,flush=True)
+              (shots/(n+'.json')).write_text(json.dumps(state))
+          try:
+              a.wait()
+              show(*size)
+              time.sleep(3)
+              snap('list')
+              click(150,125)
+              snap('first')
+              click(150,195)
+              snap('second')
+              click(150,265)
+              snap('chat')
+              click(630,688)
+              typing('test')
+              snap('typing')
+              show(760,640)
+              snap('narrow')
+              show(480,640)
+              snap('single')
+              show(*size)
+              play([{'kind':'dark','on':True,'at':0}])
+              snap('dark')
+              play([{'kind':'dark','on':False,'at':0}])
+              click(150,66)
+              typing('alice')
+              snap('find')
+              play([{'kind':'key','code':53,'text':chr(27),'at':.2},{'kind':'key','code':53,'text':chr(27),'at':.6}])
+              for name,x in [('settings',245),('chats',182),('contacts',49),('calls',110)]:
+                  click(x,680);snap(name)
+          finally:
+              a.stop()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-sample
+          path: ${{ runner.temp }}/macsample/shots
+          retention-days: 1
+          if-no-files-found: warn
