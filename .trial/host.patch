@@ -1,0 +1,16 @@
+--- a/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
+@@ -1,3 +1,4 @@
++import CRT
+ import AppWiring
+ import BuildConfig
+ import ColorPalette
+@@ -151,7 +152,7 @@
+ 
+     override class func setUp() {
+         super.setUp()
+-        setenv("XDG_CACHE_HOME", FileManager.default.temporaryDirectory.appendingPathComponent("wiring-" + UUID().uuidString).path, 1)
++        _ = _putenv_s("XDG_CACHE_HOME", FileManager.default.temporaryDirectory.appendingPathComponent("wiring-" + UUID().uuidString).path)
+         _ = englishTexts
+     }
+ 
