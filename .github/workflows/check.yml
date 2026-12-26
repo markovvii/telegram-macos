@@ -1,0 +1,42 @@
+name: Stage TelegramEngine for the new public loom on Linux
+on:
+  push:
+    branches: [codex/stage-engine-sync26]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: stage-engine-sync26
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "0c14339f9f37d5875b1cb8d617483c9957bc3426"
+          git diff --exit-code HEAD^ HEAD -- packages tools submodules
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -yq libasound2-dev >/dev/null
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git clone -q --filter=blob:none --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach d97259c9d03100d284a1a1fe1da3428795872cfc
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+          cd "$RUNNER_TEMP/engine"
+          rm -rf cache
+          cargo build --release --manifest-path native/Cargo.toml
+          rm -rf native/target/release/deps native/target/release/build
+          tar -czf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP" engine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-engine
+          path: ${{ runner.temp }}/engine.tgz
+          retention-days: 2
