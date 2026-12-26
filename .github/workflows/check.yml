@@ -1,0 +1,81 @@
+name: Check and render the story volume fixture on macOS
+on:
+  push:
+    branches: [codex/verify-story-render-26]
+permissions:
+  contents: read
+concurrency:
+  group: verify-story-render-26
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      LOOM_SWIFTPM_NATIVE: '1'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      TG_ISOLATED_PROFILE: 'story-volume-check'
+      SRC: packages/StoriesUI/Sources/StoriesUI/Loom
+      CLIENT: 8f930915d72dbe34638da6ca1cf68d656cc115f3
+      BASE: 0c14339f9f37d5875b1cb8d617483c9957bc3426
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - name: Fetch the pinned build dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CLIENT"
+          test "$(git rev-parse HEAD~2)" = "$BASE"
+          git checkout -q --detach "$CLIENT"
+          git diff --check "$BASE"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness submodules/libprisma third-party/widget-sandbox submodules/tlottie submodules/tinyasr third-party/twidget
+          sw_vers; xcodebuild -version; swift --version
+          df -h .
+          mkdir -p "$RUNNER_TEMP"/shots/{before,after}
+      - name: Build Telegram's own Loom CLI
+        id: cli
+        run: |
+          set -euo pipefail
+          bin=$(bash tools/loom/loom --print-bin-path 2> "$RUNNER_TEMP/cli.log") || { grep -E "error:|failed" "$RUNNER_TEMP/cli.log" | head -32; tail -20 "$RUNNER_TEMP/cli.log"; exit 1; }
+          test -x "$bin"
+          echo "LOOM_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Test and render the existing and new panels
+        if: "!cancelled() && steps.cli.outcome == 'success'"
+        run: |
+          set -euo pipefail
+          for phase in before after; do
+            rev="$BASE"; if [[ "$phase" == after ]]; then rev="$CLIENT"; fi
+            git restore --source="$rev" -- "$SRC/stories.viewer-volume.loom" "$SRC/stories.viewer-volume.test.loom"
+            "$LOOM_BIN" check stories.viewer-volume
+            "$LOOM_BIN" test stories.viewer-volume
+            "$LOOM_BIN" shot stories.viewer-volume --all "$RUNNER_TEMP/shots/$phase"
+          done
+          git diff --exit-code "$CLIENT" -- "$SRC"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,hashlib
+          p=Path(os.environ['RUNNER_TEMP'])/'shots'
+          def manifest(folder):
+              return {str(f.relative_to(folder)):hashlib.sha256(f.read_bytes()).hexdigest() for f in folder.rglob("*.png")}
+          a,b=manifest(p/'before'),manifest(p/'after')
+          print(a,b)
+          assert len(a)>=2 and a==b
+          PY
+      - name: Check the contributor rules and skins for the changed screen
+        if: "!cancelled()"
+        run: |
+          set -euo pipefail
+          git restore --source="$CLIENT" -- "$SRC"
+          python3 -B tools/tgprecommit --base "$BASE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: story-volume-mac
+          retention-days: 2
+          path: |
+            ${{ runner.temp }}/shots/
+            ${{ runner.temp }}/cli.log
+
