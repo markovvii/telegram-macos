@@ -34,7 +34,7 @@ public enum StoryViewerLoomMenus {
         }
     }
 
-    private static func announce(_ view: LoomView) {
+    static func announce(_ view: LoomView) {
         guard Platform.accessibilityTreeEnabled, Platform.current.accessibility.voiceOverEnabled else { return }
         view.announceLayoutChange(focusingFirst: true)
     }

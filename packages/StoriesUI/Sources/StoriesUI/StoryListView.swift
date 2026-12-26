@@ -297,8 +297,9 @@ final class StoryListView {
         case "noSound": arguments?.actions?.showTooltipText(L.story.controlsVideoNoSound, "menu_speaker_muted")
         case "volume":
             if let event = chrome?.currentEvent, let anchor = chrome?.headerAnchor(values.first) {
-                let menu = StoryVolumeLoomMenu.make(volume: FastSettings.volumeStoryRate) { [weak self] in self?.arguments?.interaction.setVolume($0) }
-                LoomMenuHost.present(menu, event: event, for: anchor)
+                StoryVolumeLoomMenu.show(volume: FastSettings.volumeStoryRate, event: event, for: anchor) { [weak self] in
+                    self?.arguments?.interaction.setVolume($0)
+                }
             }
         case "more":
             if let event = chrome?.currentEvent, let anchor = chrome?.headerAnchor(values.first), let story, let plan = arguments?.actions?.storyContextMenu(story) {

@@ -26,7 +26,10 @@ final class StoryVolumeLoomMenuTests: XCTestCase {
         let document = try bundledDocument()
         let context = LoomUIContext(theme: .light, localize: { $0 })
         var amounts: [Float] = []
-        let view = StoryVolumeLoomMenu.makeContent(document, context: context, value: 0.25) { amounts.append($0) }
+        let view = StoryVolumeLoomMenu.makeContent(document, context: context, value: 0.25)
+        view.onEmit = { event, args in
+            if event == "change", let amount = args.first?.asDouble { amounts.append(Float(amount)) }
+        }
         let size = LoomMenuLayout.measure(view, maxHeight: 600, screenHeight: 880)
         XCTAssertEqual(size, CGSize(width: 200, height: 38))
         let window = show(view)
@@ -69,11 +72,11 @@ final class StoryVolumeLoomMenuTests: XCTestCase {
         let window = show(host)
         let presenter = LoomMenuPresenter(entries: [.init(title: "", enabled: false)],
             style: .init(backdrop: .veil, dark: false, fill: CGColor(gray: 1, alpha: 1))) { _ in
-            StoryVolumeLoomMenu.makeContent(document, context: .init(theme: .light, localize: { $0 }), value: 0.5) { _ in }
+            StoryVolumeLoomMenu.makeContent(document, context: .init(theme: .light, localize: { $0 }), value: 0.5)
         }
         var volumeView: LoomView?
         presenter.onLevel = { view, _ in volumeView = view }
-        presenter.name = StoryVolumeLoomMenu.make(volume: 0.5) { _ in }.name
+        presenter.name = StoryVolumeLoomMenu.name
         presenter.blocksParentInput = true
         defer {
             presenter.close()

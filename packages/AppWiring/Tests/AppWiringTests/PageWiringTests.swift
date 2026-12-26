@@ -21,6 +21,7 @@ import PlatformServices
 import PollResultsUI
 import Postbox
 import SceneEffects
+@testable import StoriesUI
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -74,6 +75,25 @@ final class PageWiringTests: WiringTestCase {
         }
         XCTAssertEqual(window.root.subviews.count, views + 1)
         XCTAssertEqual(window.root.background, nightAccentPalette.background.cgColor)
+    }
+
+    func testStoryVolumeMenuChangesTheVolume() throws {
+        AppHooks.install { nil }
+        let event = DesktopInputEvent(typeMask: PlatformEventKind.rightMouseDown.mask, kind: .rightMouseDown, hostWindow: window, location: CGPoint(x: 80, y: 80))
+        var changes: [Float] = []
+        defer { LoomMenuPresenter.closeAll() }
+        StoryVolumeLoomMenu.show(volume: 0.25, event: event, for: window.root) { changes.append($0) }
+
+        func slider(in host: LoomHostView) -> LoomView? {
+            if let view = host as? LoomView, view.element(withId: "volume") != nil { return view }
+            return host.subviews.lazy.compactMap { slider(in: $0) }.first
+        }
+        let view = try XCTUnwrap(slider(in: window.root))
+        XCTAssertTrue(view.handle("step", [.int(1)]))
+        XCTAssertTrue(LoomMenuPresenter.isShown)
+        XCTAssertFalse(StoryInteraction.menuIsShown)
+        XCTAssertTrue(view.handle("pointer", [.double(76.5)]))
+        XCTAssertEqual(changes, [0.30, 0.50])
     }
 
     func testARowOfAMenuShowsItsIcon() {
