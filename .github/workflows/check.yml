@@ -1,0 +1,200 @@
+name: Story volume via shared AppWiring on Linux
+on:
+  push:
+    branches: [codex/verify-story-direct-linux-26]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: verify-story-direct-linux-26
+  cancel-in-progress: true
+env:
+  CLIENT: 8f930915d72dbe34638da6ca1cf68d656cc115f3
+  BASE: 0c14339f9f37d5875b1cb8d617483c9957bc3426
+  IOS: d97259c9d03100d284a1a1fe1da3428795872cfc
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 5
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-engine
+          run-id: 51876123922
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: calls
+          run-id: 51825283023
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}
+      - name: Load the pinned packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$CLIENT"
+          test "$(git rev-parse HEAD~2)" = "$BASE"
+          git diff --exit-code "$CLIENT" HEAD -- packages tools submodules
+          git checkout -q --detach "$CLIENT"
+          git show --stat --no-patch "$CLIENT"
+          git diff --check "$BASE" "$CLIENT"
+          git diff --stat "$BASE" "$CLIENT"
+          mkdir -p .trial/logs
+          tar -xzf "$RUNNER_TEMP/engine.tgz" -C "$RUNNER_TEMP"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          for path in packages/Loom submodules/libprisma submodules/tlottie submodules/tinyasr third-party/widget-sandbox third-party/twidget tools/agent-harness; do
+            git submodule update --init --depth 1 -- "$path"
+          done
+      - name: Check dependencies, Swift line counts and both skin rules
+        shell: bash
+        id: lints
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-swift-size --ci --top 1
+          python3 -B tools/lint-swift-size --json > .trial/logs/after.json
+          git restore --source="$BASE" -- packages/AppWiring Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift packages/StoriesUI
+          python3 -B tools/lint-swift-size --ci --top 1 || echo 'Base exceeds the recorded total too'
+          python3 -B tools/lint-swift-size --json > .trial/logs/before.json
+          git restore --source="$CLIENT" -- packages/AppWiring Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift packages/StoriesUI
+          python3 -B - <<'PY'
+          import json
+          a,b=(json.load(open('.trial/logs/'+s+'.json')) for s in ('before','after'))
+          print('Line counts',a['total'],b['total'])
+          assert b['total']<a['total'] and not b['new'] and not b['grown']
+          PY
+          python3 -B tools/tgprecommit --base "$BASE"
+      - name: Prepare the public engine and native libraries
+        if: "!cancelled() && steps.lints.outcome != 'skipped'"
+        id: ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          git restore --source="$CLIENT" -- packages/AppWiring Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift packages/StoriesUI
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set --skip-checks submodules/TelegramUI submodules/MediaPlayer third-party/tinyasr/patches third-party/mtproto-engine
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+          mkdir -p core-xprojects/calls/build
+          tar -xzf "$RUNNER_TEMP/calls.tgz" -C core-xprojects/calls/build
+          test -s core-xprojects/calls/build/x64/lib/libcall_engine.so
+          bash core-xprojects/speech-native/speech-native/build.sh "$PWD/third-party/speech-native" "$PWD/core-xprojects/speech-native/build" > speech.log 2>&1 || { tail -60 speech.log; exit 1; }
+          calls="$PWD/core-xprojects/calls/build/x64/lib"
+          docker run --detach --init --name checks -e CLIENT_CALLS_LIBRARY="$calls" \
+            -e TELEGRAM_ENGINE="$RUNNER_TEMP/engine" -e LD_LIBRARY_PATH="$calls:$RUNNER_TEMP/engine/native/target/release" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP/engine:$RUNNER_TEMP/engine" \
+            -w "$GITHUB_WORKSPACE" swift:6.4.4-noble sleep infinity
+          docker exec checks bash -euc '
+            apt-get update -q >/dev/null
+            apt-get install -yq python3 git libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libx11-dev libxext-dev libxfixes-dev libxrandr-dev libxcomposite-dev libxdamage-dev libxtst-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev >/dev/null
+            git config --global --add safe.directory "*"
+            swift --version
+          '
+          uid=$(id -u)
+          test "$uid" -gt 0
+          docker exec checks bash -euc 'getent passwd "$1" || useradd -M -u "$1" -d /tmp/qa-home qa' _ "$uid"
+          docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash -euc '
+            mkdir -p "$HOME"
+            id
+            test "$(id -u)" -ne 0
+            test -w .trial/logs
+            mkdir -p "$HOME/mode"
+            chmod 500 "$HOME/mode"
+            test ! -w "$HOME/mode"
+          '
+      - name: Reproduce the missing volume slider and check the same input after the change
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        shell: bash
+        id: volume
+        run: |
+          set -euo pipefail
+          function test_volume() {
+            docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home -e PHASE="$1" checks bash -euc '
+              log=".trial/logs/$PHASE.log"
+              code=0
+              swift test --build-system native --package-path packages/AppWiring --scratch-path /tmp/appwiring --filter PageWiringTests.testStoryVolumeMenuChangesTheVolume >"$log" 2>&1 || code=$?
+              echo "$PHASE exit $code"
+              grep -aE "Build complete|testStoryVolumeMenuChangesTheVolume|Executed [0-9]+ tests" "$log" | cut -c1-350 | tail -10 || true
+              if [ "$PHASE" = before ] && [ "$code" != 0 ] && grep -aEq "XCTUnwrap failed.*LoomView" "$log" && grep -aEq "Test Case .*testStoryVolumeMenuChangesTheVolume.* failed" "$log"; then exit 0; fi
+              if [ "$PHASE" = after ] && [ "$code" = 0 ] && grep -aEq "Test Case .*testStoryVolumeMenuChangesTheVolume.* passed" "$log"; then exit 0; fi
+              grep -aE "error:|Fatal|undefined reference|Test Case .* failed" "$log" | cut -c1-380 | sort -u | head -32 || true
+              tail -13 "$log" | cut -c1-400
+              exit 1
+            '
+          }
+          paths=(packages/AppWiring/Sources/AppWiring/MenuWiring.swift Telegram-Mac/packages-integration/hooks/LoomUIActionsInstall.swift packages/StoriesUI)
+          git restore --source="$BASE" -- "${paths[@]}"
+          git diff --exit-code "$BASE" -- packages/AppWiring/Sources packages/StoriesUI
+          python3 -B - <<'PY'
+          from pathlib import Path
+          p=Path('packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift')
+          text=p.read_text()
+          current='        StoryVolumeLoomMenu.show(volume: 0.25, event: event, for: window.root) { changes.append($0) }'
+          original='        let menu = StoryVolumeLoomMenu.make(volume: 0.25) { changes.append($0) }\n        LoomMenuHost.present(menu, event: event, for: window.root)'
+          assert text.count(current)==1
+          p.write_text(text.replace(current,original))
+          PY
+          before=0
+          test_volume before || before=$?
+          git restore --source="$CLIENT" -- "${paths[@]}" packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift
+          git diff --exit-code "$CLIENT" -- packages/AppWiring packages/StoriesUI
+          test_volume after
+          exit "$before"
+      - name: Run the rest of the portable wiring tests
+        if: "!cancelled() && steps.volume.outcome == 'success'"
+        shell: bash
+        run: |
+          docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash -euc '
+            log=.trial/logs/all.log
+            code=0
+            swift test --build-system native --package-path packages/AppWiring --scratch-path /tmp/appwiring --skip-build >"$log" 2>&1 || code=$?
+            grep -aE "error:|Test Case .* (failed|skipped)|Executed [0-9]+ tests|testStoryVolumeMenuChangesTheVolume.* passed" "$log" | cut -c1-325 | tail -29
+            grep -aE "Test Case .*testStoryVolumeMenuChangesTheVolume.* passed" "$log"
+            exit "$code"
+          '
+      - name: Verify that an unrelated menu keeps the standard presenter
+        if: "!cancelled() && steps.volume.outcome == 'success'"
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          p=Path('packages/AppWiring/Tests/AppWiringTests/PageWiringTests.swift')
+          text=p.read_text()
+          check='''    func testStandardMenuStillUsesTheDefaultPresenter() throws {
+                  AppHooks.install { nil }
+                  defer { LoomMenuPresenter.closeAll() }
+                  let event = DesktopInputEvent(typeMask: PlatformEventKind.rightMouseDown.mask, kind: .rightMouseDown, hostWindow: window, location: CGPoint(x: 80, y: 80))
+                  let standard = LoomMenuHost.menu(LoomMenuHost.items(.list([.string("Copy")])) { _ in })
+                  let present = try XCTUnwrap(LoomAppMenuHooks.customPresenter)
+                  XCTAssertFalse(present(standard, LoomMenuOptions(event: event, anchor: window.root)))
+                  LoomMenuHost.present(standard, event: event, for: window.root)
+                  XCTAssertTrue(standard.isShown)
+              }
+
+          '''
+          pos=text.index('    func testStoryVolumeMenuChangesTheVolume')
+          p.write_text(text[:pos]+check+text[pos:])
+          PY
+          docker exec -u "$(id -u):$(id -g)" -e HOME=/tmp/qa-home checks bash -euc '
+            log=.trial/logs/standard.log
+            code=0
+            swift test --build-system native --package-path packages/AppWiring --scratch-path /tmp/appwiring --filter PageWiringTests.testStandardMenuStillUsesTheDefaultPresenter >"$log" 2>&1 || code=$?
+            grep -aE "error:|Test Case .* (failed|skipped)|Executed [0-9]+ tests|testStandardMenuStillUsesTheDefaultPresenter.* passed" "$log" | cut -c1-325 | tail -19
+            grep -aE "Test Case .*testStandardMenuStillUsesTheDefaultPresenter.* passed" "$log"
+            exit "$code"
+          '
+      - name: Upload test results
+        if: "!cancelled()"
+        uses: actions/upload-artifact@v4
+        with:
+          name: story-test-logs
+          path: .trial/logs/
+          include-hidden-files: true
+          retention-days: 1
