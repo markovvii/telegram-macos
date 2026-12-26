@@ -1,0 +1,67 @@
+name: Render Telegram screens using macOS Loom
+on:
+  push:
+    branches: [codex/verify-mac-scenes-26]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: macos-26
+    timeout-minutes: 75
+    env:
+      LOOM_SWIFTPM_NATIVE: '1'
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+      TG_ISOLATED_PROFILE: 'screencheck'
+      BASE: 9de6c5189ff521f8930ee1c4be7c1c875d7b9b1e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check out the exact Telegram and Loom sources
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git checkout -q --detach "$BASE"
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 --jobs 4 -- packages/Loom tools/agent-harness submodules/libprisma third-party/widget-sandbox submodules/tlottie submodules/tinyasr third-party/twidget
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$(git rev-parse HEAD:packages/Loom)"
+          sw_vers; xcodebuild -version; swift --version; df -h .
+          mkdir -p "$RUNNER_TEMP/shots"
+      - name: Build Telegram's own CLI for Core Animation
+        run: |
+          set -euo pipefail
+          bin=$(bash tools/loom/loom --print-bin-path 2> "$RUNNER_TEMP/cli.log") || { grep -E "error:|failed" "$RUNNER_TEMP/cli.log" | head -32; tail -20 "$RUNNER_TEMP/cli.log"; exit 1; }
+          test -x "$bin"
+          echo "LOOM_BIN=$bin" >> "$GITHUB_ENV"
+          du -sh packages/LoomTelegram/.build/devtools; df -h .
+      - name: Render repository fixtures in the native renderer
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json,subprocess as sp,os,pathlib
+          shots=pathlib.Path(os.environ["RUNNER_TEMP"])/'shots'
+          result={}
+          selected="""auth.root auth.phone auth.qr auth.code auth.password auth.signup chatlist.list chatlist.header chatlist.pane chatlist.folders chatlist.search chatlist.search-tabs chatlist.search-field chatlist.stories-strip chat.header.title chat.screen chat.activity.black-hole chat.reactions.bar chat.input.selection chat.vcard chat.history.unsupported-warning contacts.list contacts.add calls.recent calls.settings peer.info.page peer.info.rows peer.info.pill settings.root settings.general settings.language settings.appearance settings.privacy settings.notifications settings.data_storage settings.about settings.folders settings.archive settings.autonight settings.transcription settings.passcode settings.litemode settings.network_usage stories.viewer stories.viewer-volume stories.media.grid media.volume media.video_editor media.image_canvas"""
+          for screen in selected.split():
+              dest=shots/screen
+              dest.mkdir()
+              try:
+                  check=sp.run([os.environ['LOOM_BIN'],'shot',screen,'--all',str(dest)],stdout=sp.PIPE,stderr=sp.STDOUT,timeout=80,text=True,errors='replace')
+                  count=len(list(dest.rglob('*.png')))
+                  result[screen]=[check.returncode,count]
+                  print(screen,check.returncode,count,check.stdout[-230:] if not count else '',flush=True)
+              except sp.TimeoutExpired:
+                  result[screen]=['timeout',0]
+          with (shots/'runs.json').open('w') as stream:
+              json.dump({'client':os.environ['BASE'],'loom':sp.check_output(['git','rev-parse','HEAD:packages/Loom'],text=True).strip(),'screens':result},stream)
+          assert any(n for _,n in result.values())
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-screens
+          path: ${{ runner.temp }}/shots
+          retention-days: 1
+          if-no-files-found: warn
