@@ -1,11 +1,6 @@
 state volume = 1.0
 state volumeLabel = ""
 state speakerHovered = false
-state items = []
-
-on menu(data) {
-    items = [["title": l10n("VoiceOver.Common.Volume"), "enabled": false, "slider": ["value": data.volume, "onChange": "change"]]]
-}
 
 on pointer(x) {
     let position = (x - 7) / 139

@@ -137,7 +137,7 @@ final class StoryInteraction {
         var inTransition: Bool { _inTransition || lock }
     }
 
-    static var menuIsShown: Bool { LoomMenuPresenter.isShown(excluding: ["volume"]) || Platform.current.application.hasWindow(named: "reactions") }
+    static var menuIsShown: Bool { LoomMenuPresenter.isShown(excluding: [StoryVolumeLoomMenu.name]) || Platform.current.application.hasWindow(named: "reactions") }
 
     struct Update: Equatable {
         let value: State

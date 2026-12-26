@@ -1,6 +1,7 @@
 test "Volume tracks the initial value and snaps only pointer changes" {
-    handle("menu", args: [["volume": 0.25]])
-    expect(state("items")[0].slider.value == 0.25)
+    set(volume: 0.25)
+    handle("step", args: [1])
+    expect(state("volume") == 0.3)
     handle("pointer", args: [16.73])
     expect(state("volume") == 0)
     handle("pointer", args: [83.45])
