@@ -1,0 +1,27 @@
+diff --git a/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift b/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
+--- a/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
+@@ -17,6 +17,9 @@
+ import TelegramTheme
+ import TelegramUtils
+ import XCTest
++#if os(Windows)
++import CRT
++#endif
+ @testable import InputDataUI
+ 
+ final class WiredShared: AppShared, SharedAccountContextProtocol {
+@@ -141,7 +144,12 @@
+ 
+     override class func setUp() {
+         super.setUp()
+-        setenv("XDG_CACHE_HOME", FileManager.default.temporaryDirectory.appendingPathComponent("wiring-" + UUID().uuidString).path, 1)
++        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("wiring-" + UUID().uuidString).path
++        #if os(Windows)
++        _ = _putenv_s("XDG_CACHE_HOME", cache)
++        #else
++        setenv("XDG_CACHE_HOME", cache, 1)
++        #endif
+     }
+ 
+     override func setUp() {
