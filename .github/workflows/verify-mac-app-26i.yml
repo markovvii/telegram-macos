@@ -1,4 +1,4 @@
-name: Check native macOS Telegram with offline accounts
+name: Compare search and drafts in native macOS Telegram with test data
 on:
   push:
     branches: [codex/verify-mac-app-26i]
@@ -21,12 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - name: Fetch public submodules for the native app
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           git checkout -q --detach "$BASE"
           xcodebuild -version; uname -m; df -h .
           git config --global url."https://github.com/".insteadOf "git@github.com:"
@@ -329,6 +329,9 @@ jobs:
               if (!image) { return NO; }'''
           data=source.read_text()
           assert data.count(needle)==1
+          anchor='    } else if ([kind isEqual:@"key"]) {'
+          assert data.count(anchor)==1
+          data=data.replace(anchor,'    } else if ([kind isEqual:@"windowkey"]) {\n        // Match the window\'s own shortcut tests, only Command-F on this test window.\n        dispatch_sync(dispatch_get_main_queue(), ^{\n            if (!window.isKeyWindow || !NSApp.isActive) { return; }\n            for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {\n                NSEvent *event = [NSEvent keyEventWithType:type.unsignedIntegerValue\n                      location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand\n                      timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:number\n                      context:nil characters:@"f" charactersIgnoringModifiers:@"f"\n                      isARepeat:NO keyCode:3];\n                [window sendEvent:event];\n            }\n        });\n\n'+anchor)
           file=folder/'qa-window.m'
           file.write_text(data.replace(needle,'''    if (!window || window.windowNumber <= 0) { return NO; }
               CGImageRef image = windowImage((uint32_t)window.windowNumber, CGRectNull);
@@ -355,109 +358,94 @@ jobs:
               shutil.copyfile(icon,seed/'photo.png')
               shutil.copyfile(root/'Resources/tgs/birthday_cake.tgs',seed/'sticker.tgs')
               shutil.copyfile(root/'Resources/notifies/110.m4a',seed/'audio.m4a')
-          for p in ('photo.png','photo.jpg','animation.mp4','video.mp4'):
-              if (seed/p).exists():shutil.copyfile(seed/p,shots/('test-'+p))
-          profile='testmac26'
-          size=(1040,720)
-          a=apps.App('ca',target,probe,folder,profile,size,36,online=True)
-          def show(w,h):
-              a.ask('show',x=16,w=w,h=h)
-              time.sleep(1.3)
-          def play(steps):
-              a.ask('play',steps=steps)
-              time.sleep(.6)
+          # The controls use only isolated sample profiles. There is no Return key.
           def click(x,y):
-              play([{'kind':k,'x':x,'y':y,'at':t} for k,t in [('move',0),('down',.12),('up',.18)]])
-          def typing(s):
-              play([{'kind':'key','code':{'a':0,'l':37,'i':34,'c':8,'e':14,' ':49,'t':17,'s':1}.get(c,0),'text':c,'at':i*.15} for i,c in enumerate(s)])
-          def snap(n):
-              time.sleep(.7)
-              state=a.ask('picture',path=str(shots/(n+'.png')))
-              print(n,state,flush=True)
-              (shots/(n+'.json')).write_text(json.dumps(state))
-          try:
-              a.wait()
-              show(*size)
-              time.sleep(3)
-              snap('list')
-              click(150,125)
-              snap('first')
-              click(150,195)
-              snap('second')
-              click(150,265)
-              snap('chat')
-              click(630,688)
-              typing('test')
-              snap('typing')
-              play([{'kind':'key','code':53,'text':chr(27),'at':.1}])
-              snap('after-escape')
-              show(760,640)
-              snap('narrow')
-              show(480,640)
-              snap('single')
-              click(150,265)
-              snap('single-open')
-              click(195,604)
-              typing('test')
-              snap('single-draft')
-              play([{'kind':'key','code':53,'text':chr(27),'at':.1}])
-              snap('single-back')
-              show(*size)
-              play([{'kind':'dark','on':True,'at':0}])
-              snap('dark')
-              play([{'kind':'dark','on':False,'at':0}])
-              click(150,66)
-              typing('alice')
-              snap('find')
-              play([{'kind':'key','code':53,'text':chr(27),'at':.2},{'kind':'key','code':53,'text':chr(27),'at':.6}])
-              for name,x in [('settings',245),('chats',182),('contacts',49),('calls',110)]:
-                  click(x,680);snap(name)
-          finally:
-              a.stop()
-              if not (shots/'list.png').is_file():
-                  print('Test window unavailable, process returned',a.process.poll())
-                  for line in Path(a.log.name).read_text(errors='replace').splitlines()[-30:]:
-                      if any(k in line.lower() for k in ('not loaded','crash','error','failed','fatal','offlineaccountseed')):print(line[:190])
-          # Fresh offline accounts only. No Return key or network action.
-          def trial(width,y,delay):
-              name=f'compare-{width}-{y}-{delay}'
-              x=141 if y==314 else 144
-              gap=delay/1000
-              a=apps.App('ca',target,probe,folder,name.replace('-',''),(width,640),36,online=True)
+              return [dict(kind=k,x=x,y=y,at=tm) for k,tm in [('move',0),('down',.12),('up',.18)]]
+          def word(text):
+              codes={'a':0,'b':11,'d':2,'e':14,'f':3,'l':37,'m':46,'r':15,'s':1,'t':17,'u':32,' ':49}
+              return [dict(kind='key',at=.05+idx*.13,text=ch,code=codes[ch]) for idx,ch in enumerate(text)]
+          def run_case(name,width=480,gap=3):
+              program=apps.App('ca',target,probe,folder,'test27'+name.replace('-',''),(width,640),36,online=True)
+              stats={}
+              def picture(phase):
+                  state=program.ask('picture',path=str(shots/(name+'-'+phase+'.png')))
+                  stats[phase]=state
+                  assert state['key'] and state['active'] and state['visible']
+                  return state
+              def play(label,steps):
+                  assert all(t.get('code') not in (36,76) and t.get('text') not in ('\n','\r') for t in steps)
+                  reply=program.ask('play',steps=steps)
+                  stats[label]={'steps':steps,'submitMs':[(t-reply['times'][0])*reply['tick']*1000 for t in reply['times']]}
               try:
-                  a.wait()
-                  a.ask('show',x=16,w=width,h=640)
+                  program.wait()
+                  program.ask('show',x=16,w=width,h=640)
                   time.sleep(4)
-                  def save(tag):
-                      path=shots/(name+'-'+tag+'.png')
-                      return a.ask('picture',path=str(path))
-                  begin=save('before')
-                  steps=[dict(kind=k,x=x,y=y,at=tm) for k,tm in [('move',0),('down',.12),('up',.18)]]
-                  steps.append(dict(kind='key',at=.18+gap,text='f',code=3,flags=1<<20))
-                  for i,(ch,code) in enumerate(zip('album',[0,37,11,32,46])):
-                      steps.append(dict(kind='key',code=code,text=ch,at=.18+gap+.8+.06*i))
-                  result=a.ask('play',steps=steps)
-                  time.sleep(3)
-                  end=save('after')
-                  stamps=result['times']
-                  mouse_to_key=(stamps[3]-stamps[2])*result['tick']*1000
-                  key_to_word=(stamps[4]-stamps[3])*result['tick']*1000
-                  (shots/(name+'.json')).write_text(json.dumps(dict(before=begin,after=end,steps=steps,postGapMs=mouse_to_key,postToWordMs=key_to_word)))
-                  print(name,begin['width'],begin['height'],round(mouse_to_key,1),round(key_to_word,1),flush=True)
+                  program.ask('show',x=16,w=width,h=640)
+                  time.sleep(2)
+                  start=picture('list')
+                  assert start['width']==width
+                  if name=='tabs':
+                      for tab,x in [('contacts',53),('chats',182),('calls',115),('settings',247)]:
+                          state=program.ask('state')
+                          play(tab+'Input',click(x,int(state['height'])-38))
+                          time.sleep(2.5)
+                          picture(tab)
+                      return
+                  if name=='draft':
+                      play('select',click(144,263))
+                      time.sleep(3)
+                      picture('opened')
+                      play('focus',click(214,program.ask('state')['height']-31))
+                      play('typing',word('test draft'))
+                      time.sleep(4.0)
+                      picture('typed')
+                      play('leave',[dict(kind='key',code=53,text=chr(27),at=.15)])
+                      time.sleep(14)
+                      picture('back')
+                      return
+                  def shortcut(at):
+                      return dict(kind='windowkey' if name.startswith('direct-') else 'key',code=3,flags=1<<20,text='f',at=at)
+                  if gap<2:
+                      play('fast',click(144,263)+[shortcut(.18+gap)])
+                  else:
+                      play('select',click(144,263))
+                      time.sleep(gap)
+                      picture('opened')
+                      if name.startswith('click-'):
+                          play('action',click(width-77,32))
+                      elif name.startswith('plain-'):
+                          time.sleep(.2)
+                      else:
+                          play('action',[shortcut(.15)])
+                  time.sleep(2)
+                  picture('before-typing')
+                  play('text',word('album'))
+                  time.sleep(2)
+                  picture('after')
               finally:
-                  a.stop()
-                  a.log.close()
-          for variant in [(480,314,250),(480,314,500),(480,263,250),(480,263,500),(480,263,1100),(1040,263,250)]:
+                  (shots/(name+'.json')).write_text(json.dumps(stats))
+                  print('finished',name,list(stats),flush=True)
+                  program.stop()
+                  program.log.close()
+          tests=[('click-narrow',480,4),('post-narrow',480,4),('direct-narrow',480,4),('plain-narrow',480,4),
+                 ('click-wide',1040,4),('post-wide',1040,4),('direct-wide',1040,4),
+                 ('direct-250',480,.25),('direct-500',480,.5),('direct-1100',480,1.1),
+                 ('post-250',480,.25),('post-500',480,.5),('draft',480,4),('tabs',1040,4)]
+          missed=[]
+          for name,width,pause in tests:
               try:
-                  trial(*variant)
+                  run_case(name,width,pause)
               except (Exception,SystemExit) as exc:
-                  print('Incomplete sample replay',variant,str(exc)[:155],flush=True)
-                  break
+                  print('Incomplete comparison',name,type(exc).__name__,str(exc)[:155],flush=True)
+                  missed.append(name)
+                  if len(missed)>=3:break
+          if missed:sys.exit('Incomplete test cases: '+', '.join(missed))
+
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: mac-sample
+          name: mac-controls
           path: ${{ runner.temp }}/macsample/shots
           retention-days: 1
           if-no-files-found: warn
