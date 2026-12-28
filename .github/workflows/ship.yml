@@ -1,0 +1,73 @@
+name: Desktop keyboard menus on the full sample client
+on:
+  push:
+    branches: [codex/qa28-menu-shipping]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52232394384'
+  EXPECTED_CI: 6b227d10a8974c333bf5e2ca453304c06ffce699
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the two unmodified bundles from one pinned run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          dir="$RUNNER_TEMP/archive"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n row-production -D "$dir"
+          test -s "$dir/after.tar.zst"
+          if ! gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n row-host -D "$dir"; then
+            echo "::warning::Optional row-host control unavailable"
+            rm -f "$dir/before.tar.zst"
+          fi
+          sha256sum "$dir/"*.tar.zst
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils python3-pil
+          /usr/bin/python3 -c 'import gi, PIL; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Check both shortcuts and measure resting CPU on isolated desktops
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY NO_AT_BRIDGE AT_SPI_BUS_ADDRESS
+          proof="$RUNNER_TEMP/proof"
+          mkdir -p "$proof"
+          failed=0
+          for label in after before; do
+            bundle="$RUNNER_TEMP/archive/$label.tar.zst"
+            if [[ "$label" = before && ! -s "$bundle" ]]; then
+              echo "row-host unavailable" > "$proof/before-skipped.txt"
+              continue
+            fi
+            app="$RUNNER_TEMP/bundle-$label"
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label"
+            mkdir -m700 -p "$app" "$XDG_RUNTIME_DIR"
+            tar --zstd -xf "$bundle" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 -Bu ship.py "$app/Telegram" "$proof/$label" "$label" || failed=1
+            rm -rf "$app"
+          done
+          if test -s "$proof/before.sha256"; then
+            diff <(tail -1 "$proof/after.sha256") <(tail -1 "$proof/before.sha256")
+          fi
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: menu-shipping
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
+          if-no-files-found: warn
