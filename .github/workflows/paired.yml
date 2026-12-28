@@ -1,0 +1,60 @@
+name: Check recipient choice and idle on a single Linux runner
+on:
+  push:
+    branches: [codex/qa28-share-cpu]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52236815669'
+  EXPECTED_CI: 3a0b2de32e25f5983031394c9d9c2bda42dbb5a5
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the signed-in runner's own sample build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          for LABEL in before after; do
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "picker-$LABEL" -D "$RUNNER_TEMP/archive"
+            sha256sum "$RUNNER_TEMP/archive/$LABEL.tar.zst"
+          done
+      - name: Window, accessibility and screenshot packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi; print(Atspi.Text.get_selection.__doc__,Atspi.Text.add_selection.__doc__)'
+          swift --version
+          uname -rm
+      - name: Verify the full app and load dependencies
+        run: |
+          set -eu
+          unset WAYLAND_DISPLAY
+          for LABEL in before after; do
+            export LABEL XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$LABEL"
+            mkdir -m700 -p "$XDG_RUNTIME_DIR"
+            app="$RUNNER_TEMP/build-$LABEL"
+            mkdir -p "$app"
+            tar --zstd -xf "$RUNNER_TEMP/archive/$LABEL.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            sha256sum "$app/Telegram"
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 -Bu paired.py "$app/Telegram" "$RUNNER_TEMP/keys/$LABEL"
+            df -h .
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: recipient-pair
+          path: ${{ runner.temp }}/keys
+          retention-days: 2
+          if-no-files-found: warn
