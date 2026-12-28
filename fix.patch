@@ -1,0 +1,48 @@
+diff --git a/packages/ChatUI/Sources/ChatUI/ChatCompactMediaItem.swift b/packages/ChatUI/Sources/ChatUI/ChatCompactMediaItem.swift
+index 5be63843..ee3c31ab 100644
+--- a/packages/ChatUI/Sources/ChatUI/ChatCompactMediaItem.swift
++++ b/packages/ChatUI/Sources/ChatUI/ChatCompactMediaItem.swift
+@@ -656,6 +656,6 @@ class ChatCompactMediaItem: ChatCompactBubbleItem, ChatCompactMediaHostedRow, Ch
+         ([accessibility.spoken.value] + [visibilityTitle].compactMap { $0 }).joined(separator: "\n")
+     }
+ 
+-    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions }
++    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions() }
+ 
+ }
+diff --git a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+index bcfc4794..ce7f3f1b 100644
+--- a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
++++ b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+@@ -71,14 +71,14 @@ extension ChatCompactChrome {
+ }
+ 
+ extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+-    var menuAndReplyActions: [PlatformAccessibilityAction]? {
+-        menuAndReplyActions(checkPrivateReply: true)
+-    }
+-
+-    func menuAndReplyActions(checkPrivateReply: Bool) -> [PlatformAccessibilityAction]? {
++    func menuAndReplyActions(checkPrivateReply: Bool = true) -> [PlatformAccessibilityAction]? {
+         guard chatInteraction.presentation.selectionState == nil else { return nil }
+         var actions = [PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
+-            self?.view?.accessibilityPerformShowMenu() ?? false
++            guard let self else { return false }
++            if let view { return view.accessibilityPerformShowMenu() }
++            guard let list = (chatHistory?.surface as? ChatLoomHistoryListHost)?.list,
++                  let key = list.drawnKey(for: self), list.item(for: key) === self else { return false }
++            return list.interaction.native?.showMenu(key: key) ?? false
+         }]
+         if chatInteraction.presentation.canReplyInRestrictedMode, !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(parent, accountPeerId: context.peerId) {
+             actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextReply) { [weak self] in
+diff --git a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactStickerRow.swift b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactStickerRow.swift
+index 5bf2515b..cdce56f6 100644
+--- a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactStickerRow.swift
++++ b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactStickerRow.swift
+@@ -286,5 +286,5 @@ class ChatCompactStickerLocationRow: HostedRowItem, ChatCompactMediaChromeRow {
+     override func accessibilityPerformPress() -> Bool {
+         chatInteraction.presentation.selectionState != nil ? performSelectionPress() : activateMedia()
+     }
+-    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions }
++    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions() }
+ }
