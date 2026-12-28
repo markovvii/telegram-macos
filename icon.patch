@@ -1,0 +1,13 @@
+diff --git a/skins/tdesktop/components/MenuRowFrame.loom b/skins/tdesktop/components/MenuRowFrame.loom
+index 58c5505c..fbd2f918 100644
+--- a/skins/tdesktop/components/MenuRowFrame.loom
++++ b/skins/tdesktop/components/MenuRowFrame.loom
+@@ -16,7 +16,7 @@ component MenuRowFrame(title, pick = -1, enabled = true, selected = false, heigh
+                  "menu_pause": key == "menu_pause" && title == l10n("ChatList.Context.Pause") ? "block" : nil,
+                  "menu_play": key == "menu_play" && title == l10n("ChatList.Context.Start") ? "restart_bot" : nil, "menu_channel": "channel",
+                  "menu_shared_media": "image", "menu_music": key == "menu_music" && title == l10n("ChatList.Context.Sound") ? "sound_select" : "sound_enable", "menu_poll": "create_poll",
+-                 "menu_list": "select", "menu_select_messages": "select", "menu_location": "payment_address",
++                 "menu_list": "select", "menu_select_messages": "select", "menu_select_multiple": "select", "menu_location": "payment_address",
+                  "menu_article": "article_rich", "menu_camera": "photo_set", "menu_folder_bot": "bot", "menu_reply": "reply",
+                  "menu_file": key == "menu_file" && title == l10n("ChatExport.MenuTitle") ? "export" : "file",
+                  "menu_autodelete_1d": "auto_delete", "menu_autodelete_1w": "auto_delete", "menu_autodelete_1m": "auto_delete",
