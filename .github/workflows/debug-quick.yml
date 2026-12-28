@@ -1,0 +1,117 @@
+name: Quick Search with a Debug build of the exact app CLI
+on:
+  push:
+    branches: [codex/qa28-quick-debug]
+permissions:
+  contents: read
+env:
+  SOURCE: bfba6325d804dd92ed0f9d292de87473b1fe7f06
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  screen:
+    runs-on: macos-15
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Pinned engine
+        working-directory: app
+        run: |
+          set -eu
+          for tool in /Applications/Xcode_26.4.app /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app; do
+            if test -d "$tool"; then sudo xcode-select --switch "$tool"; break; fi
+          done
+          xcodebuild -version; sw_vers; uname -m; swift --version
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git submodule status packages/Loom
+          rustup default stable; rustc --version
+          mkdir -p "$RUNNER_TEMP/results"
+          git apply ../checks/test.patch
+      - name: Compile the current Telegram bridge
+        working-directory: app
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+        run: |
+          set -eu
+          bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.dylib
+      - name: Compile the diagnostic CLI for this Mac
+        working-directory: app
+        run: |
+          set -eu
+          export LOOM_DEVELOPER_CLI=1
+          args=(--package-path packages/LoomTelegramCLI --scratch-path "$RUNNER_TEMP/cli" -c debug --disable-automatic-resolution --disable-sandbox --build-system native)
+          log="$RUNNER_TEMP/results/compile.txt"
+          if ! swift build -j 4 "${args[@]}" -Xswiftc -gnone -Xswiftc -DLOOM_DIAGNOSTICS -Xswiftc -target -Xswiftc "$(uname -m)-apple-macosx14.0" -Xlinker -rpath -Xlinker "$PWD/rust/app/build" --product loomc-telegram > "$log" 2>&1; then
+            grep -iE '(^error|error:|failed:|cannot find|cannot open)' "$log" |cut -c1-253 |head -30 || true
+            tail -14 "$log" |cut -c1-215
+            exit 1
+          fi
+          bin=$(swift build "${args[@]}" --show-bin-path)
+          test -x "$bin/loomc-telegram"
+          echo "LOOM_BIN=$bin/loomc-telegram" >> "$GITHUB_ENV"
+          echo "LOOM_DEVELOPER_CLI=1" >> "$GITHUB_ENV"
+          mkdir "$RUNNER_TEMP/cli-saved"
+          cp "$bin"/loomc-telegram rust/app/build/libloom_bridge.dylib "$RUNNER_TEMP/cli-saved/"
+          for p in "$bin"/*.bundle "$bin"/*.resources; do
+            if [ -e "$p" ]; then cp -R "$p" "$RUNNER_TEMP/cli-saved/"; fi
+          done
+          tar -czf "$RUNNER_TEMP/cli.tgz" -C "$RUNNER_TEMP/cli-saved" .
+          uname -rm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-qa-cli
+          path: ${{ runner.temp }}/cli.tgz
+          retention-days: 2
+          compression-level: 0
+      - name: Check that the added test fails on the original screen
+        working-directory: app
+        run: |
+          set -euo pipefail
+          if ! tools/loom/loom test quick.switcher --json > "$RUNNER_TEMP/results/before.json" 2> "$RUNNER_TEMP/build.log"; then
+            grep -aE 'error:|failed' "$RUNNER_TEMP/build.log" | cut -c1-245 | head -15 || true
+            tail -15 "$RUNNER_TEMP/build.log" |cut -c1-225
+          fi
+          python3 ../checks/results.py "$RUNNER_TEMP/results/before.json" before
+      - name: All Quick Search tests with the fix
+        working-directory: app
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        run: |
+          set -eu
+          git apply ../checks/fix.patch
+          git diff --check
+          git diff --stat
+          tools/loom/loom test quick.switcher --json > "$RUNNER_TEMP/results/after.json" || true
+          python3 ../checks/results.py "$RUNNER_TEMP/results/after.json" after
+      - name: Skin coverage and branches
+        if: always() && !cancelled()
+        working-directory: app
+        run: |
+          python3 -B tools/lint-skin-coverage --ci
+          python3 -B tools/lint-skin-branches --ci
+      - name: Check Loom documents
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          tools/loom/loom check quick.switcher
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-screen-tests
+          path: |
+            ${{ runner.temp }}/results
+            ${{ runner.temp }}/build.log
+          retention-days: 3

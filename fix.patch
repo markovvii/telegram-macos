@@ -1,0 +1,12 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/quick.switcher.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/quick.switcher.loom
+index 1d98d6c..c85dd6f 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/quick.switcher.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/quick.switcher.loom
+@@ -92,6 +92,7 @@ on change(name) {
+ }
+ 
+ on queryChanged(text) {
++    returned = nil
+     query = text
+     if inForum() {
+         topicItems = visibleTopics()
