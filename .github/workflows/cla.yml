@@ -1,0 +1,105 @@
+name: Compare Share and Forward keyboard selection on the same Mac
+on:
+  push:
+    branches: [codex/qa28-share-cli]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 46f3c851cf77aefeb9eb61e4df6700686d8dc6b9
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  screen:
+    runs-on: macos-26-intel
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Pinned engine
+        working-directory: app
+        run: |
+          set -eu
+          for tool in /Applications/Xcode_26.4.app /Applications/Xcode_26.3.app /Applications/Xcode_26.2.app; do
+            if test -d "$tool"; then sudo xcode-select --switch "$tool"; break; fi
+          done
+          xcodebuild -version; sw_vers; uname -m; swift --version
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git submodule status packages/Loom
+          rustup default stable; rustc --version
+          mkdir -p "$RUNNER_TEMP/results"
+          git apply --check ../checks/test.patch
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/results/coverage-before.txt" || cat "$RUNNER_TEMP/results/coverage-before.txt"
+          git apply ../checks/test.patch
+          test "$(git -C packages/Loom rev-parse HEAD)" = af3bd481c37cbe598feece9143d63f98a56c7a41
+      - name: Fetch our previous build of the CLI for the same engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: app
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52225722110" --jq .head_sha)" = 19fc29fa293be9d950f9f11d9eaa16da21adc74a
+          gh run download 52225722110 --repo "$GITHUB_REPOSITORY" -n macos-qa-cli -D "$RUNNER_TEMP/archive"
+          bin="$RUNNER_TEMP/qa-cli"
+          mkdir -p "$bin" rust/app/build
+          tar -xzf "$RUNNER_TEMP/archive/cli.tgz" -C "$bin"
+          test -x "$bin/loomc-telegram"
+          cp "$bin"/libloom_bridge.dylib rust/app/build/
+          otool -L "$bin"/loomc-telegram | grep loom_bridge || :
+          echo "LOOM_BIN=$bin/loomc-telegram" >> "$GITHUB_ENV"
+          echo "LOOM_DEVELOPER_CLI=1" >> "$GITHUB_ENV"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$bin:/usr/lib" >> "$GITHUB_ENV"
+      - name: Check that both added tests fail on the original screen
+        if: success() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          if ! tools/loom/loom test share.modal --json > "$RUNNER_TEMP/results/before.json" 2> "$RUNNER_TEMP/build.log"; then
+            grep -aE 'error:|failed' "$RUNNER_TEMP/build.log" | cut -c1-245 | head -15 || true
+            tail -15 "$RUNNER_TEMP/build.log" |cut -c1-225
+          fi
+          python3 ../checks/results.py "$RUNNER_TEMP/results/before.json" before
+      - name: All Forward and Share tests with the fix
+        working-directory: app
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        run: |
+          set -eu
+          git apply ../checks/fix.patch ../checks/docs.patch
+          git diff --check
+          git diff --stat
+          tools/loom/loom test share.modal --json > "$RUNNER_TEMP/results/after.json" || true
+          python3 ../checks/results.py "$RUNNER_TEMP/results/after.json" after
+      - name: Skin coverage and branches
+        if: always() && !cancelled()
+        working-directory: app
+        run: |
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/results/coverage-after.txt" || cat "$RUNNER_TEMP/results/coverage-after.txt"
+          diff -u "$RUNNER_TEMP/results"/coverage-{before,after}.txt
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-libraries --ci
+          python3 -B tools/lint-screen-registrations --ci
+      - name: Check Loom documents
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          tools/loom/loom check share.modal
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-share-tests
+          path: |
+            ${{ runner.temp }}/results
+            ${{ runner.temp }}/build.log
+          retention-days: 3
