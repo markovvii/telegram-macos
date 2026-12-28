@@ -1,0 +1,54 @@
+name: Check the search strip after its selected page disappears and isolate date assertions
+on:
+  push:
+    branches: [codex/qa28-filter-recovery]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    runs-on: macos-15-intel
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: app
+          ref: 48b775cb5a1384d91b5213a172dfaf0bb8206fd6
+          persist-credentials: false
+      - name: Fetch and verify the two unmodified diagnostic CLIs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(uname -m)" = x86_64
+          cd "$RUNNER_TEMP"
+          get_cli() {
+            local dir="$1" id="$2" run="$3" sha="$4" sum="$5" tgz="$6"
+            local api="repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+            test "$(gh api "$api" --jq '.workflow_run.id')" = "$run"
+            test "$(gh api "$api" --jq '.workflow_run.head_sha')" = "$sha"
+            gh api --allow-escape-sequences "$api/zip" > "$dir.zip"
+            echo "$sum  $dir.zip" | shasum -a 256 -c -
+            mkdir "$dir"
+            unzip -p "$dir.zip" "$tgz" | tar xzf - -C "$dir"
+          }
+          get_cli swift 18030857132 52248497045 7873c532c0d07d29758544d93795b3ef33aa86e6 071d091aa069b501ad4749ea3879042bf969303b3cbfb26e1f5cd937757c9c07 restored.tgz
+          get_cli rust 18057309644 52308248519 0a1d4b7a9a6e5208f90ce02032bd93f6fedd56f1 8b3824fc1c06ce31343f09aa4d88128bb6f2e65f6b384c08b1366289353322ef cli.tgz
+      - name: Run the identical document and test with each tool
+        run: bash checks/compare.sh
+      - name: Test tab moves after changes during the same search
+        if: always() && !cancelled()
+        working-directory: app
+        run: bash ../checks/missing.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: dates-arguments
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
