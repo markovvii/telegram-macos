@@ -1,0 +1,63 @@
+name: Track masked menu paint calls and changed path and image IDs
+on:
+  push:
+    branches: [codex/qa28-menu-calls]
+permissions:
+  contents: read
+env:
+  SOURCE: bfba6325d804dd92ed0f9d292de87473b1fe7f06
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  counter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      PIN: af3bd481c37cbe598feece9143d63f98a56c7a41
+      RUST: 8d2a0b3f10988c184b0f86867e8d60c4279fa7a8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+
+      - name: Use only the official window and the app sources
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$PIN"
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          rustup default stable
+          rustc --version
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom fetch --depth 1 origin "$RUST"
+          df -h .
+      - name: Add counters to the pinned window
+        working-directory: app
+        run: bash ../checks/build-window.sh pin "$PIN"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: menu-window-pin
+          path: ${{ runner.temp }}/pin
+          if-no-files-found: error
+          retention-days: 2
+      - name: Compare with the window from the Rust branch
+        working-directory: app
+        run: bash ../checks/build-window.sh rust "$RUST"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: menu-window-rust
+          path: ${{ runner.temp }}/rust
+          if-no-files-found: error
+          retention-days: 2
