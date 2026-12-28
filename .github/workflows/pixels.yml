@@ -1,0 +1,124 @@
+name: Select chats in the full Desktop skin by day and night
+on:
+  push:
+    branches: [codex/qa28-check-menu-pixels]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: c076622cc13ae6424a7a287447383a1e67f88ddc
+  BUILD: '52246824573'
+  EXPECTED_CI: e40f7de4ac6b63cf7d950e79910d559fc59bfc1c
+  APP_ARTIFACT: menu-actual
+  TARBALL: live.tar.zst
+  LIB_BUILD: '52246835785'
+  LIB_HEAD: 8ea016af5068c53522b46cde19f83bd224347602
+jobs:
+  sample:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 23
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: merged
+            theme: day
+            artifact: menu-window-5355
+            ref: 0371165084fd9ea6ac3c1870ea3599ce831b89fd
+          - case: merged
+            theme: night
+            artifact: menu-window-5355
+            ref: 0371165084fd9ea6ac3c1870ea3599ce831b89fd
+    env:
+      THEME: ${{ matrix.theme }}
+      CASE: ${{ matrix.case }}
+      LIB_ARTIFACT: ${{ matrix.artifact }}
+      LIB_PIN: ${{ matrix.ref }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Verify both run heads and download the sample binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$LIB_BUILD" --jq .head_sha)" = "$LIB_HEAD"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "$APP_ARTIFACT" -D "$RUNNER_TEMP/archive"
+          gh run download "$LIB_BUILD" --repo "$GITHUB_REPOSITORY" -n "$LIB_ARTIFACT" -D "$RUNNER_TEMP/lib"
+          test "$(cat "$RUNNER_TEMP/lib/ref.txt")" = "$LIB_PIN"
+          mkdir "$RUNNER_TEMP/proof"
+          cp "$RUNNER_TEMP/lib/"{ref.txt,probes.diff} "$RUNNER_TEMP/proof/"
+          cd "$RUNNER_TEMP"
+          sha256sum "archive/$TARBALL" lib/libloom_gpui.so | tee proof/binaries.sha256
+      - name: Window, accessibility and screenshot packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi; print(Atspi.init.__doc__)'
+          swift --version
+          uname -rm
+      - name: Confirm the counter library implements the packaged ABI
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          mkdir build
+          tar --zstd -xf "archive/$TARBALL" --no-same-owner -C build
+          test -x build/Telegram
+          sha256sum build/Telegram | tee -a proof/binaries.sha256
+          export LC_ALL=C
+          for folder in build lib; do
+            nm -D --defined-only "$folder/libloom_gpui.so" | awk 'NF == 3 && $3 ~ /^loom_/ {print $3}' | sort -u > "$folder.txt"
+            test -s "$folder.txt"
+          done
+          comm -23 build.txt lib.txt > proof/missing.txt
+          test ! -s proof/missing.txt || { head proof/missing.txt; exit 1; }
+          cp lib/libloom_gpui.so build/libloom_gpui.so
+          LD_LIBRARY_PATH="$RUNNER_TEMP/build" ldd -r build/Telegram > checks.txt 2>&1
+          if grep -E 'not found|undefined symbol:.*loom_' checks.txt; then exit 1; fi
+          grep -i 'loom_gpui.so' checks.txt
+      - name: Compare warmed menu damage and the visible icon, including retained frames
+        run: |
+          set -euo pipefail
+          test "$(git -C app rev-parse HEAD)" = "$SOURCE"
+          git -C app grep -n -E 'observeCheckout\(|live routes need the Mac' -- '*.swift' 'tools/loom/drive_live.py' || true
+          app="$RUNNER_TEMP/build"
+          proof="$RUNNER_TEMP/proof"
+          archive="$app/OfficialSkins/tdesktop.tgskin"
+          test -s "$archive"
+          cp "$archive" "$RUNNER_TEMP/unchanged.tgskin"
+          python3 -Bu app/skins/pack.py app/skins/tdesktop --watch --output "$archive" >"$proof/pack.log" 2>&1 &
+          watchpid=$!
+          trap 'kill "$watchpid" || true; cat "$proof/pack.log"; git -C app diff --stat' EXIT
+          for i in {1..30}; do if grep -q '^Updated ' "$proof/pack.log"; then break; fi; sleep .5; done
+          grep -q '^Updated ' "$proof/pack.log"
+          cmp "$archive" "$RUNNER_TEMP/unchanged.tgskin"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop"
+          mkdir -m700 -p "$XDG_RUNTIME_DIR"
+          unset WAYLAND_DISPLAY
+          for step in before after; do
+            export QA_STEP="$step"
+            sha256sum "$archive" >> "$proof/skins.txt"
+            test -s "$archive"
+            xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 -Bu warm.py "$app/Telegram" "$proof/$step" "$CASE"
+            /usr/bin/python3 -Bu count_menu.py "$proof/$step"
+          done
+          git -C app diff --check
+          git -C app diff > "$proof/icon.patch"
+          test "$(git -C app diff --numstat | cut -f1-2 | tr '\t' ' ')" = "1 1"
+          /usr/bin/python3 -Bu verified.py "$proof"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: select-${{ matrix.theme }}
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
+          if-no-files-found: warn
