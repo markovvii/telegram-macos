@@ -1,0 +1,51 @@
+diff --git a/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/share.modal.loom b/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/share.modal.loom
+index de3e4cb4..b881194a 100644
+--- a/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/share.modal.loom
++++ b/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/share.modal.loom
+@@ -119,13 +119,14 @@ func headerHeight() = 50 + (showFolders() ? 30 : 0)
+ func destinationScope() = inDestination() ? last(destinations).kind + ":" + last(destinations).peerId : ""
+ func findRow(id) = paneScope() == destinationScope() ? first(listRows(), r => r.id == id) : nil
+ func opening(row) = inDestination() && paneScope() != destinationScope() && row.peerId == last(destinations).peerId
+-func firstActionableRow() = first(listRows(), r => r.kind != "separator")
++func keyboardRows() = paneScope() == destinationScope() && (inDestination() || (items.query ?? "") == usernames.searched(query)) ? listRows() : []
++func firstActionableRow() = first(keyboardRows(), r => r.kind != "separator")
+ func pastSeparator(rows, index, delta, current) {
+     let rest = delta > 0 ? slice(rows, index + 1, count(rows)) : reverse(slice(rows, 0, index))
+     let distance = findIndex(rest, r => r.kind != "separator")
+     return distance < 0 ? current : index + delta * (distance + 1)
+ }
+-func highlightedRow() = highlighted == "" ? nil : first(listRows(), r => r.id == highlighted)
++func highlightedRow() = highlighted == "" ? nil : first(keyboardRows(), r => r.id == highlighted)
+ func countsForLimit(list) = count(filter(list, t => t.countsTowardLimit))
+ func paneScope() = items.scope ?? ""
+ func paneKey() = paneScope() + ":" + str(shownFolder)
+@@ -406,7 +407,7 @@ on key(name, modifiers, repeated) {
+ }
+ 
+ on moveHighlight(delta) {
+-    let rows = listRows()
++    let rows = keyboardRows()
+     let n = count(rows)
+     if n > 0 {
+         let i = highlighted == "" ? -1
+diff --git a/packages/FeatureScreensUI/Sources/FeatureScreensUI/ShareUI/ShareRecipients.swift b/packages/FeatureScreensUI/Sources/FeatureScreensUI/ShareUI/ShareRecipients.swift
+index 9dcca2b6..5a603cc1 100644
+--- a/packages/FeatureScreensUI/Sources/FeatureScreensUI/ShareUI/ShareRecipients.swift
++++ b/packages/FeatureScreensUI/Sources/FeatureScreensUI/ShareUI/ShareRecipients.swift
+@@ -159,13 +159,13 @@ extension ShareHost {
+                 }
+                 emit(.record(["ready": .bool(true), "selected": .list(list)]))
+             }).dispose
+-        case .shareItems(let inputQuery, let inputFocused, let inputFolderId, let inputDestinationKind, let inputDestinationPeerId, let inputDestinationMonoforum, let inputMultiple):
+-            let query = inputQuery, focused = inputFocused, folderId = Int32(inputFolderId)
+-            let kind = inputDestinationKind, peerId = Int64(inputDestinationPeerId).map(PeerId.init), mono = inputDestinationMonoforum, multiple = inputMultiple
++        case .shareItems(let query, let focused, let inputFolderId, let kind, let inputDestinationPeerId, let mono, let multiple):
++            let folderId = Int32(inputFolderId), peerId = Int64(inputDestinationPeerId).map(PeerId.init)
+             if !query.isEmpty { analyticsForwardJourney?.searchUsed(if: true) }
+             let scope = peerId.map { "\(kind):\($0.toInt64())" } ?? ""
+             let update: (Value) -> Void = { payload in
+                 guard case var .record(fields) = payload else { emit(payload); return }
++                fields["query"] = .string(query)
+                 fields["scope"] = .string(scope); emit(.record(fields))
+             }
+             if kind == "forum", let peerId { return subscribeForumTopics(peerId: peerId, isMonoforum: mono, update: update) }
