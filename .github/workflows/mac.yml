@@ -1,0 +1,75 @@
+name: Check the Desktop menu skin on macOS
+on:
+  push:
+    branches: [codex/qa28-selection-mac]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: cd026a077e6648d27f5e00b44a01ba109b0f9647
+  CLI_SOURCE: c8edb40e29757a71c339bf0c886c33c1f6304e35
+  ENGINE: af3bd481c37cbe598feece9143d63f98a56c7a41
+  LOOM_CLI_NO_BUILD: '1'
+  LOOM_DEVELOPER_CLI: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Verify the restored Mac CLI archive
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          path="repos/$GITHUB_REPOSITORY/actions/artifacts/18030857132"
+          test "$(gh api "$path" --jq '.workflow_run.id')" = 52248497045
+          test "$(gh api "$path" --jq '.workflow_run.head_sha')" = 7873c532c0d07d29758544d93795b3ef33aa86e6
+          cd "$RUNNER_TEMP"
+          gh api --allow-escape-sequences "$path/zip" > original.zip
+          echo '071d091aa069b501ad4749ea3879042bf969303b3cbfb26e1f5cd937757c9c07  original.zip' | shasum -a 256 -c -
+          mkdir -p qa-cli results
+          unzip -p original.zip restored.tgz | tar xzf - -C qa-cli
+          test -x qa-cli/loomc-telegram
+          test -s qa-cli/libloom_bridge.dylib
+          test -s qa-cli/libPlatformServices.dylib
+          echo "LOOM_BIN=$RUNNER_TEMP/qa-cli/loomc-telegram" >> "$GITHUB_ENV"
+      - name: Compile the original and updated skin, including the hot and selected icons
+        working-directory: app
+        run: bash ../checks/mac.sh
+      - name: Skin coverage and branches
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/results/coverage-after.txt" || cat "$RUNNER_TEMP/results/coverage-after.txt"
+          diff -u "$RUNNER_TEMP/results"/coverage-{before,after}.txt
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-libraries --ci
+          python3 -B tools/lint-screen-registrations --ci
+      - name: Check Loom documents
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          tools/loom/loom check ui.menu
+          tools/loom/loom check chatlist.list
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-selection-check
+          path: ${{ runner.temp }}/results
+          retention-days: 3
