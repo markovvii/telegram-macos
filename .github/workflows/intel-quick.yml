@@ -1,0 +1,77 @@
+name: Quick Search tests and skin checks at the app pin
+on:
+  push:
+    branches: [codex/qa28-quick-intel]
+permissions:
+  contents: read
+env:
+  SOURCE: bfba6325d804dd92ed0f9d292de87473b1fe7f06
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  screen:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Pinned engine
+        working-directory: app
+        run: |
+          set -eu
+          if test -d /Applications/Xcode_26.4.app; then sudo xcode-select --switch /Applications/Xcode_26.4.app; fi
+          xcodebuild -version; sw_vers; uname -m; swift --version
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git submodule status packages/Loom
+          rustup default stable; rustc --version
+          mkdir -p "$RUNNER_TEMP/results"
+          git apply ../checks/test.patch
+      - name: Check that the added test fails on the original screen
+        working-directory: app
+        run: |
+          set -euo pipefail
+          if ! tools/loom/loom test quick.switcher --json > "$RUNNER_TEMP/results/before.json" 2> "$RUNNER_TEMP/build.log"; then
+            grep -aE 'error:|failed' "$RUNNER_TEMP/build.log" | cut -c1-245 | head -15 || true
+            tail -15 "$RUNNER_TEMP/build.log" |cut -c1-225
+          fi
+          python3 ../checks/results.py "$RUNNER_TEMP/results/before.json" before
+      - name: All Quick Search tests with the fix
+        working-directory: app
+        if: always() && !cancelled()
+        run: |
+          set -eu
+          git apply ../checks/fix.patch
+          git diff --check
+          git diff --stat
+          tools/loom/loom test quick.switcher --json > "$RUNNER_TEMP/results/after.json" || true
+          python3 ../checks/results.py "$RUNNER_TEMP/results/after.json" after
+      - name: Skin coverage and branches
+        if: always() && !cancelled()
+        working-directory: app
+        run: |
+          python3 -B tools/lint-skin-coverage --ci
+          python3 -B tools/lint-skin-branches --ci
+      - name: Check Loom documents
+        if: always() && !cancelled()
+        working-directory: app
+        run: |
+          tools/loom/loom check quick.switcher
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-screen-tests
+          path: |
+            ${{ runner.temp }}/results
+            ${{ runner.temp }}/build.log
+          retention-days: 3
