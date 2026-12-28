@@ -1,0 +1,45 @@
+diff --git a/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift b/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
+index 1726c3d8..a29dc034 100644
+--- a/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
++++ b/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
+@@ -1691,12 +1691,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
+     }
+ 
+     override var accessibilityCustomActions: [PlatformAccessibilityAction]? {
+-        guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
+-        guard ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId) else { return [] }
+-        guard chatInteraction.presentation.canReplyInRestrictedMode, !chatInteraction.isLogInteraction else { return [] }
+-        return [PlatformAccessibilityAction(L.voiceOver.messageContextReply, perform: { [weak self] in
+-            self?.replyAction() ?? false
+-        })]
++        menuAndReplyActions(allowReply: !chatInteraction.isLogInteraction)
+     }
+ }
+ 
+diff --git a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+index ce7f3f1b..58a7ca7a 100644
+--- a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
++++ b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+@@ -70,9 +70,9 @@ extension ChatCompactChrome {
+     }
+ }
+ 
+-extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+-    func menuAndReplyActions(checkPrivateReply: Bool = true) -> [PlatformAccessibilityAction]? {
+-        guard chatInteraction.presentation.selectionState == nil else { return nil }
++extension ChatHistoryMessageRow {
++    func menuAndReplyActions(checkPrivateReply: Bool = true, allowReply: Bool = true) -> [PlatformAccessibilityAction]? {
++        guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
+         var actions = [PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
+             guard let self else { return false }
+             if let view { return view.accessibilityPerformShowMenu() }
+@@ -80,7 +80,8 @@ extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+                   let key = list.drawnKey(for: self), list.item(for: key) === self else { return false }
+             return list.interaction.native?.showMenu(key: key) ?? false
+         }]
+-        if chatInteraction.presentation.canReplyInRestrictedMode, !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(parent, accountPeerId: context.peerId) {
++        if allowReply, chatInteraction.presentation.canReplyInRestrictedMode,
++           !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId) {
+             actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextReply) { [weak self] in
+                 self?.historyRowActions.reply() ?? false
+             })
