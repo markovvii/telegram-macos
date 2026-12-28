@@ -1,0 +1,82 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.loom
+index 418ef908..cf54ccfd 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.loom
+@@ -96,6 +96,16 @@ on configureTabs(input) {
+     selected = any(items, item => item.id == input.selected) ? input.selected : ""
+ }
+ 
++on moveTab(backwards, pages) {
++    let order = filter(map(tabs, tab => tab.id), id => contains(pages, id))
++    let n = count(order)
++    let current = findIndex(order, id => id == selected)
++    if n > 0 {
++        let next = current < 0 ? (backwards ? n - 1 : 0) : (current + (backwards ? n - 1 : 1)) % n
++        emit("selectPage", findIndex(pages, id => id == order[next]))
++    }
++}
++
+ component TopicIconTags() {
+     HStack(spacing: 9) {
+         for icon in slice(icons, 0, 5) key icon.id {
+diff --git a/packages/ChatListUI/Sources/ChatListUI/PeersListController.swift b/packages/ChatListUI/Sources/ChatListUI/PeersListController.swift
+index e058ea5d..a9ff6dc2 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/PeersListController.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/PeersListController.swift
+@@ -711,20 +711,20 @@ public class PeerListSession<Context: AccountContextProtocol> {
+         let signal = searchSection.selected.ready.get() |> take(1) |> deliverOnMainQueue
+         searchReady.set(signal.start(next: { [weak searchSection, weak self] _ in
+             if let searchSection, let self, self.searchSection === searchSection {
+-                let frame = self.pane.searchViewRect
+-                let tabs = makePeerSearchTabs(context: self.context, section: searchSection.pager, frame: frame)
++                let tabs = makePeerSearchTabs(context: self.context, section: searchSection.pager, frame: self.pane.searchViewRect)
+                 let slot = LoomHostedControl(tabs?.view ?? searchSection.pager.view, opacity: true, motion: self.searchOverlay)
++                if let tabs { searchSection.onTab = { [weak tabs] in tabs?.handle("moveTab", [.bool($0), .list(tags.map { .string(String($0.rawValue)) })]) } }
+                 var mounted = false
+                 tabs?.onEvent = { [weak self, weak searchSection, weak slot] action, args in
+                     guard let self, let searchSection, self.searchSection === searchSection else { return }
+                     if action == "mountOverlay", let slot { mounted = true; self.pane.presentSearch(slot, animated: true); return }
+                     if action == "entered" { searchSection.appear(true, on: self.page); return }
++                    if action == "selectPage", let index = args.first?.asInt { searchSection.send("select", index, true); return }
+                     guard let id = args.first?.asString else { return }
+                     if action == "selectTab", let raw = Int32(id), let tag = Tag(rawValue: raw) {
+                         self.callbacks?.selectSearchTag(tag)
+                     } else if action == "selectIcon", case .forum = target, id.isEmpty || Int64(id) != nil {
+-                        let topics = ChatListSearchSession<Context>.binding(searchSection.pages.first)
+-                        topics?.updateForumTopicIcon(Int64(id))
++                        ChatListSearchSession<Context>.binding(searchSection.pages.first)?.updateForumTopicIcon(Int64(id))
+                     }
+                 }
+                 configurePeerSearchTabs(tabs, state: self.state ?? state)
+diff --git a/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift b/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift
+index ba121883..089c9ab0 100644
+--- a/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift
++++ b/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift
+@@ -97,6 +97,7 @@ public final class ScreenSections {
+     public private(set) var pages: [LoomScreenHost]
+     public var selected: LoomScreenHost { pages[pager.selectedIndex] }
+     public var onSelect: ((Int) -> Void)?
++    public lazy var onTab: (Bool) -> Void = { [weak self] _ in self?.send("tab", nil, true) }
+     var requested: Int
+     var applied: LoomSectionsSpec?
+     var ids: [String]?
+@@ -113,9 +114,8 @@ public final class ScreenSections {
+ 
+     public init(_ items: [LoomScreenHost], selected: Int, frame: NSRect, reuse: Bool = false, enabled: @escaping () -> Bool = { true }) {
+         precondition(!items.isEmpty)
+-        (pages, self.reuse) = (items, reuse)
+         pager = LoomSections(frame: frame, count: items.count, selected: selected)
+-        requested = pager.selectedIndex
++        (pages, self.reuse, requested) = (items, reuse, pager.selectedIndex)
+         pager.routesWheelExternally = true
+         pager.preparePage = { [weak self] in self?.send("mount", $0) }
+         pager.requestSelection = { [weak self] in self?.send("select", $0, true) }
+@@ -195,7 +195,7 @@ public final class ScreenSections {
+         window = pager.view.window as? HandlerWindow
+         window?.set(.Tab, nil, with: pager.view, priority: .high) { [weak self, weak page] event in
+             guard let self, let window, LoomModals.recordsKey(event, for: pager.view), page.map({ window.hasFocus(in: $0.view) }) == true || !window.hasTextResponder && window.contentHost.map(window.hasFocus(in:)) != true else { return .rejected }
+-            send("tab", nil, true); return .invoked
++            onTab(event.modifiers.intersection([.shift, .control, .option, .command]) == .shift); return .invoked
+         }
+         window?.set(.scroll, with: pager.view, priority: .modal) { [weak pager] in pager?.handleScrollEvent($0) == true ? .invoked : .rejected }
+     }

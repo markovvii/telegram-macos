@@ -1,0 +1,100 @@
+name: Compile and test search and section navigation in the Linux CLI
+on:
+  push:
+    branches: [codex/qa28-search-linux-logic]
+permissions:
+  contents: read
+env:
+  SOURCE: 0673748a08c22d3cc050319238ef61b9b10cb19d
+  ENGINE: af3bd481c37cbe598feece9143d63f98a56c7a41
+  LOOM_CLI_NO_BUILD: '1'
+  LOOM_DEVELOPER_CLI: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Build the same command line tools for the portable target
+        working-directory: app
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/results"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          export CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 LOOM_SWIFTPM_NATIVE=1
+          bash rust/app/build.sh
+          export LOOM_RUST_LIBRARY="$PWD/rust/app/build"
+          export LOOM_PHYSICS_LIBRARY="$LOOM_RUST_LIBRARY"
+          args=(--package-path packages/LoomTelegramCLI --scratch-path "$RUNNER_TEMP/build" -c debug --disable-automatic-resolution --disable-sandbox --build-system native)
+          log="$RUNNER_TEMP/results/cli.log"
+          if ! swift build -j 4 "${args[@]}" -Xswiftc -gnone -Xswiftc -DLOOM_DIAGNOSTICS -Xswiftc -use-ld=lld -Xlinker -z -Xlinker nostart-stop-gc --product loomc-telegram > "$log" 2>&1; then
+            grep -iaE 'error:|failed to|undefined (symbol|reference)|cannot find' "$log" |head -23 |cut -c1-255 || true
+            tail -8 "$log" |cut -c1-263
+            exit 1
+          fi
+          bin=$(swift build "${args[@]}" --show-bin-path)
+          test -x "$bin/loomc-telegram"
+          echo "LOOM_BIN=$bin/loomc-telegram" >> "$GITHUB_ENV"
+          echo "LOOM_RUST_LIBRARY=$LOOM_RUST_LIBRARY" >> "$GITHUB_ENV"
+          echo "LOOM_PHYSICS_LIBRARY=$LOOM_PHYSICS_LIBRARY" >> "$GITHUB_ENV"
+      - name: Original search with both directions and dynamic page lists
+        working-directory: app
+        run: bash ../checks/lint.sh before
+      - name: Visible, available tabs on the same search pages
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: bash ../checks/lint.sh after
+      - name: Skin coverage and branches
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/results/coverage-after.txt" || cat "$RUNNER_TEMP/results/coverage-after.txt"
+          diff -u "$RUNNER_TEMP/results"/coverage-{before,after}.txt
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-libraries --ci
+          python3 -B tools/lint-screen-registrations --ci
+          python3 -B tools/lint-swift-size --ci
+      - name: Check Loom documents
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          tools/loom/loom check packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.loom
+          tools/loom/loom check packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.loom
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: linux-filter-pages
+          path: ${{ runner.temp }}/results
+          retention-days: 3
