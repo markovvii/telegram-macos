@@ -1,0 +1,101 @@
+name: Check search filters in the Linux desktop on the public beta
+on:
+  push:
+    branches: [codex/qa28-search-linux-bridge]
+permissions:
+  contents: read
+env:
+  SOURCE: 19cf7cd2a8ac0be737720302b612a20aceb36942
+  ENGINE: eb419aab9d9907d425eee6917af8a0c55b2717fb
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned Linux desktop command line
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/driver"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          git apply --check ../checks/pager-focus.patch
+          CARGO_BUILD_JOBS=4 bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.a
+          cd packages/Loom
+          if ! bash Devkit/desktop/package.sh > "$RUNNER_TEMP/driver/build.log" 2>&1;then
+            grep -iE 'error:|failed to|cannot find' "$RUNNER_TEMP/driver/build.log" |tail -20|cut -c1-234||true
+            tail -15 "$RUNNER_TEMP/driver/build.log"
+            exit 1
+          fi
+          echo "LD_LIBRARY_PATH=$PWD/Devkit/desktop/dist/LoomDesktop:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LOOM_DESKTOP=$PWD/Devkit/desktop/dist/LoomDesktop/LoomDesktop" >> "$GITHUB_ENV"
+      - name: Drive search in light and dark themes and both directions
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/driver/coverage-before.txt" || cat "$RUNNER_TEMP/driver/coverage-before.txt"
+          xvfb-run -a dbus-run-session -- python3 -B ../checks/taps.py
+      - name: Run document tests before and after the change
+        if: always() && !cancelled() && env.LOOM_DESKTOP != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          if git apply --reverse --check ../checks/pager-focus.patch; then git apply --reverse ../checks/pager-focus.patch; fi
+          git apply --check ../checks/pager-prod.patch ../checks/pager-tests.patch
+          git apply ../checks/pager-tests.patch
+          xvfb-run -a dbus-run-session -- bash ../checks/document.sh
+      - name: Scope, Swift and skin checks
+        if: always() && !cancelled() && env.LOOM_DESKTOP != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git diff --check
+          git diff --stat
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/driver/coverage-after.txt" || cat "$RUNNER_TEMP/driver/coverage-after.txt"
+          diff -u "$RUNNER_TEMP/driver"/coverage-{before,after}.txt
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-libraries --ci
+          python3 -B tools/lint-screen-registrations --ci
+          python3 -B tools/lint-swift-size --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: search-tab-drive
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
