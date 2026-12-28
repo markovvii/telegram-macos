@@ -1,0 +1,80 @@
+name: Cycle tabs backwards in the current sections document
+on:
+  push:
+    branches: [codex/qa28-filter-pages]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 0673748a08c22d3cc050319238ef61b9b10cb19d
+  CLI_SOURCE: c8edb40e29757a71c339bf0c886c33c1f6304e35
+  ENGINE: af3bd481c37cbe598feece9143d63f98a56c7a41
+  LOOM_CLI_NO_BUILD: '1'
+  LOOM_DEVELOPER_CLI: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Verify the restored Mac CLI archive
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          path="repos/$GITHUB_REPOSITORY/actions/artifacts/18030857132"
+          test "$(gh api "$path" --jq '.workflow_run.id')" = 52248497045
+          test "$(gh api "$path" --jq '.workflow_run.head_sha')" = 7873c532c0d07d29758544d93795b3ef33aa86e6
+          cd "$RUNNER_TEMP"
+          gh api --allow-escape-sequences "$path/zip" > original.zip
+          echo '071d091aa069b501ad4749ea3879042bf969303b3cbfb26e1f5cd937757c9c07  original.zip' | shasum -a 256 -c -
+          mkdir -p qa-cli results
+          unzip -p original.zip restored.tgz | tar xzf - -C qa-cli
+          test -x qa-cli/loomc-telegram
+          test -s qa-cli/libloom_bridge.dylib
+          test -s qa-cli/libPlatformServices.dylib
+          echo "LOOM_BIN=$RUNNER_TEMP/qa-cli/loomc-telegram" >> "$GITHUB_ENV"
+      - name: Original search with both directions and dynamic page lists
+        working-directory: app
+        run: bash ../checks/page.sh before
+      - name: Visible, available tabs on the same search pages
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: bash ../checks/page.sh after
+      - name: Skin coverage and branches
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/results/coverage-after.txt" || cat "$RUNNER_TEMP/results/coverage-after.txt"
+          diff -u "$RUNNER_TEMP/results"/coverage-{before,after}.txt
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-libraries --ci
+          python3 -B tools/lint-screen-registrations --ci
+          python3 -B tools/lint-swift-size --ci
+      - name: Check Loom documents
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          tools/loom/loom check packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.loom
+          tools/loom/loom check packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.loom
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-filter-pages
+          path: ${{ runner.temp }}/results
+          retention-days: 3
