@@ -1,0 +1,81 @@
+name: Exercise both tab cycles and leaving the chat on the default desktop
+on:
+  push:
+    branches: [codex/qa28-beta-filters-default]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52303015240'
+  EXPECTED_CI: e47b1e2e69f9b4bd3720c2c93db88d304e74748b
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch both full clients from the original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          for label in before after; do
+            dir="$RUNNER_TEMP/archive-$label"
+            name=text-host-before
+            if test "$label" = after;then name=sections-after;fi
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$dir"
+            if test "$label" = after;then mv "$dir/pager.tar.zst" "$dir/after.tar.zst";fi
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Traverse filters in both directions and check exiting search and chats
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY NO_AT_BRIDGE AT_SPI_BUS_ADDRESS PYTHONPATH
+          export XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8
+          proof="$RUNNER_TEMP/proof"
+          failed=0
+          for label in before after; do
+            export PHASE="$label"
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label"
+            app="$RUNNER_TEMP/app-$label"
+            mkdir -m700 -p "$app" "$proof/$label" "$XDG_RUNTIME_DIR"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            case "$label" in
+              before) expected=e9205af7163114edd10878409889671e67cdf95c0c9605a1781857fcddfd956a ;;
+              after)  expected=11df94d0efc2289caaddd3397bf4f2f01d842eb1d1b01694085455077eaa74cb ;;
+            esac
+            (cd "$app"; printf '%s  Telegram\n%s  libloom_gpui.so\n' "$expected" '24d8570038e1d902ffab45c391e0077e3c2b3ac7a2f945ff79aebe6d0a18995e' | sha256sum -c -)
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            for run in defaultcycle leavechat;do
+              export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label-$run"
+              dest="$proof/$label"
+              if test "$run" = leavechat;then dest="$proof/$label-escape";fi
+              mkdir -m700 -p "$XDG_RUNTIME_DIR"
+              timeout 230 xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 -Bu "$run.py" "$app/Telegram" "$dest" || failed=1
+            done
+          done
+          /usr/bin/python3 -B leavechat.py --compare "$proof/before-escape" "$proof/after-escape" || failed=1
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: filters-on-beta
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
+          if-no-files-found: warn
