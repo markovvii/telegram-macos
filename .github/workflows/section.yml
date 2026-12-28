@@ -1,0 +1,40 @@
+name: Supplementary InputDataUI tests with a macOS 11 ARM64 Swift test build
+on:
+  push:
+    branches: [codex/qa28-section-arm64]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      SOURCE: bc667a3da9d73a5beba0d74acf9aa0a9adffddea
+      IOS: 3c1574a8b61b3bdbf023c4633292e8b2f4daa09a
+      TG_ISOLATED_PROFILE: qa-filter-${{ github.run_id }}
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Check the default target failure, then exercise the complete InputDataUITests suite on ARM64
+        working-directory: app
+        run: bash ../checks/section.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-arm64-inputdata-tests
+          path: ${{ runner.temp }}/reports/*.txt
+          retention-days: 2
+          if-no-files-found: warn
