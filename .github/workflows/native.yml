@@ -1,0 +1,40 @@
+name: InputDataUI and the section keyboard tests on Apple Silicon
+on:
+  push:
+    branches: [codex/qa28-filter-appkit]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      SOURCE: 09ad08b9871327795f6f571e017757f7297f693c
+      IOS: 3c1574a8b61b3bdbf023c4633292e8b2f4daa09a
+      TG_ISOLATED_PROFILE: qa-filter-${{ github.run_id }}
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Run the complete InputDataUITests suite once
+        working-directory: app
+        run: bash ../checks/native.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-arm64-inputdata-tests
+          path: ${{ runner.temp }}/reports/*.txt
+          retention-days: 2
+          if-no-files-found: warn
