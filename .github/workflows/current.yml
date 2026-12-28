@@ -1,0 +1,96 @@
+name: Replay Forward and Share with the restored Mac CLI
+on:
+  push:
+    branches: [codex/qa28-share-current]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: cd026a077e6648d27f5e00b44a01ba109b0f9647
+  CLI_SOURCE: c8edb40e29757a71c339bf0c886c33c1f6304e35
+  ENGINE: af3bd481c37cbe598feece9143d63f98a56c7a41
+  LOOM_CLI_NO_BUILD: '1'
+  LOOM_DEVELOPER_CLI: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.CLI_SOURCE }}
+          path: sdk
+          sparse-checkout: |
+            packages/PlatformServices
+            packages/TelegramRust
+            packages/BoundedInflate
+          persist-credentials: false
+      - name: Verify the original Mac CLI archive
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          path="repos/$GITHUB_REPOSITORY/actions/artifacts/18022978353"
+          test "$(gh api "$path" --jq '.workflow_run.id')" = 52225722110
+          test "$(gh api "$path" --jq '.workflow_run.head_sha')" = 19fc29fa293be9d950f9f11d9eaa16da21adc74a
+          cd "$RUNNER_TEMP"
+          gh api --allow-escape-sequences "$path/zip" > original.zip
+          echo 'fb23bc5eb37c097d4c80f723499a2d72f9fc885bebaa3a3bfd44c8fa04b3f479  original.zip' | shasum -a 256 -c -
+          mkdir -p qa-cli results
+          unzip -p original.zip cli.tgz | tar xzf - -C qa-cli
+          test -x qa-cli/loomc-telegram
+          test -s qa-cli/libloom_bridge.dylib
+      - name: Restore PlatformServices from the exact CLI revision
+        working-directory: app
+        run: bash ../checks/current.sh restore
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-share-cli
+          path: ${{ runner.temp }}/restored.tgz
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Original document with the two new test cases
+        working-directory: app
+        run: bash ../checks/current.sh before
+      - name: All Forward and Share cases after the fix
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: bash ../checks/current.sh after
+      - name: Skin coverage and branches
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          python3 -B tools/lint-skin-coverage --ci > "$RUNNER_TEMP/results/coverage-after.txt" || cat "$RUNNER_TEMP/results/coverage-after.txt"
+          diff -u "$RUNNER_TEMP/results"/coverage-{before,after}.txt
+          python3 -B tools/lint-skin-branches --ci
+          python3 -B tools/lint-libraries --ci
+          python3 -B tools/lint-screen-registrations --ci
+      - name: Check Loom documents
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        run: |
+          set -euo pipefail
+          tools/loom/loom check share.modal
+          python3 -B tools/lint-loom-check --ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: macos-share-current
+          path: ${{ runner.temp }}/results
+          retention-days: 3
