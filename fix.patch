@@ -1,0 +1,65 @@
+diff --git a/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.loom b/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.loom
+index 20fd5144..a7853b2b 100644
+--- a/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.loom
++++ b/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.loom
+@@ -94,8 +94,8 @@ on section(event, page, selected, total, reuse, attached, pendingAttached, anima
+         cancelSelection(pendingAttached)
+         if page != selected { step("select", page, animated) }
+     }
+-    if event == "select" || event == "tab" {
+-        let target = event == "tab" ? (selected + 1) % total : page
++    if event == "select" || event == "tab" || event == "backTab" {
++        let target = event == "select" ? page : (selected + (event == "backTab" ? total - 1 : 1)) % total
+         if target >= 0 && target < total && target != waiting {
+             cancelSelection(pendingAttached)
+             if target == selected {
+diff --git a/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom b/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom
+index 3219efc7..37e95bc8 100644
+--- a/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom
++++ b/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom
+@@ -50,3 +50,12 @@ test "Reselecting the current page cancels stale readiness and Tab wraps" {
+     handle("section", args: ["tab", 2, 2, 3, false, true, false, true])
+     expect(waiting == 0)
+ }
++
++test "Shift+Tab wraps to the last section and then goes to the previous one" {
++    handle("section", args: ["backTab", 0, 0, 3, false, true, false, true])
++    expect(waiting == 2)
++    handle("sectionReady", args: [2, true, false, false, true])
++    expect(plan.steps == [["action": "select", "page": 2, "animated": true]])
++    handle("section", args: ["backTab", 2, 2, 3, false, true, false, true])
++    expect(waiting == 1)
++}
+diff --git a/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift b/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift
+index b054b690..17b389a4 100644
+--- a/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift
++++ b/packages/InputDataUI/Sources/InputDataUI/LoomScreenController+Sections.swift
+@@ -195,7 +195,7 @@ public final class ScreenSections {
+         window = pager.view.window as? HandlerWindow
+         window?.set(.Tab, nil, with: pager.view, priority: .high) { [weak self, weak page] event in
+             guard let self, let window, LoomModals.recordsKey(event, for: pager.view), page.map({ window.hasFocus(in: $0.view) }) == true || !window.hasTextResponder && window.contentHost.map(window.hasFocus(in:)) != true else { return .rejected }
+-            send("tab", nil, true); return .invoked
++            send(event.modifiers.intersection([.shift, .control, .option, .command]) == .shift ? "backTab" : "tab", nil, true); return .invoked
+         }
+         window?.set(.scroll, with: pager.view, priority: .modal) { [weak pager] in pager?.handleScrollEvent($0) == true ? .invoked : .rejected }
+     }
+diff --git a/packages/InputDataUI/Tests/InputDataUITests/LoomKeyRecordingTests.swift b/packages/InputDataUI/Tests/InputDataUITests/LoomKeyRecordingTests.swift
+index ef2440de..c63d332c 100644
+--- a/packages/InputDataUI/Tests/InputDataUITests/LoomKeyRecordingTests.swift
++++ b/packages/InputDataUI/Tests/InputDataUITests/LoomKeyRecordingTests.swift
+@@ -18,13 +18,13 @@ final class LoomKeyRecordingTests: XCTestCase {
+         let screens = try (0..<7).map { _ in try LoomScreenController(source, environment: environment) }
+         let page = screens[0], screen = screens[1], band = try XCTUnwrap(LoomSearchBand(environment: environment))
+         let sections = ScreenSections(Array(screens[3...]), selected: 0, frame: page.view.bounds), view = sections.pager.view
+-        func tab() -> Int { UITestBootstrap.press(.Tab, "\t", in: window); return sections.pager.selectedIndex }
++        func tab(_ modifiers: PlatformModifierFlags = []) -> Int { UITestBootstrap.press(.Tab, "\t", modifiers, in: window); return sections.pager.selectedIndex }
+         page.view.addSubview(view)
+         for host in [page.view, band.view] { window.contentView?.addSubview(host) }
+         sections.appear(false, on: page); XCTAssertEqual(tab(), 1); XCTAssertTrue(window.makeFirstResponder(band.view)); XCTAssertEqual(tab(), 1, "a control outside the page keeps Tab")
+         XCTAssertFalse(LoomModals.recordsKey(key(other), for: view))
+         band.focus(); XCTAssertEqual(tab(), 1)
+-        page.view.addSubview(band.view); band.focus(); XCTAssertEqual(tab(), 2)
++        page.view.addSubview(band.view); band.focus(); XCTAssertEqual([tab(), tab(.shift), tab()], [2, 1, 2])
+         XCTAssertTrue(LoomScreens.present(Notice(screens[2]), for: window, style: .overlay.animated(false))); XCTAssertEqual(tab(), 3)
+         XCTAssertTrue(LoomScreens.present(LoomScreenModal(screen), for: window, style: .overlay.animated(false)))
+         XCTAssertEqual(tab(), 3)
