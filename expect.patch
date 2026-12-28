@@ -1,0 +1,45 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.test.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.test.loom
+index 321210cc..a08c8d6b 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.test.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.search-tabs.test.loom
+@@ -271,3 +271,23 @@ test "overlay attaches before its first frame and suppresses interrupted complet
+     advance(130)
+     expectEvent("entered", count: 0)
+ }
++
++test "Tab wraps in both directions without going through the hidden hashtag pages" {
++    handle("configureTabs", args: [["selected": "-4"]])
++    handle("moveTab", args: [true])
++    expectEvent("selectTab", args: ["2"], count: 1)
++    handle("configureTabs", args: [["selected": "2"]])
++    handle("moveTab", args: [false])
++    expectEvent("selectTab", args: ["-4"], count: 1)
++}
++
++test "Tab follows the displayed order when the hashtag changes in the same search" {
++    handle("configureTabs", args: [["hasHashtag": true, "selected": "-4"]])
++    handle("moveTab", args: [false])
++    expectEvent("selectTab", args: ["-5"], count: 1)
++    handle("configureTabs", args: [["hashtagPeer": "Team", "selected": "-5"]])
++    handle("moveTab", args: [true])
++    expectEvent("selectTab", args: ["-6"], count: 1)
++    handle("moveTab", args: [false])
++    expectEvent("selectTab", args: ["-7"], count: 1)
++}
+diff --git a/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom b/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom
+index 3219efc7..37e95bc8 100644
+--- a/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom
++++ b/packages/InputDataUI/Sources/InputDataUI/Loom/ui.section-lifecycle.test.loom
+@@ -50,3 +50,12 @@ test "Reselecting the current page cancels stale readiness and Tab wraps" {
+     handle("section", args: ["tab", 2, 2, 3, false, true, false, true])
+     expect(waiting == 0)
+ }
++
++test "Shift+Tab wraps to the last section and then goes to the previous one" {
++    handle("section", args: ["backTab", 0, 0, 3, false, true, false, true])
++    expect(waiting == 2)
++    handle("sectionReady", args: [2, true, false, false, true])
++    expect(plan.steps == [["action": "select", "page": 2, "animated": true]])
++    handle("section", args: ["backTab", 2, 2, 3, false, true, false, true])
++    expect(waiting == 1)
++}
