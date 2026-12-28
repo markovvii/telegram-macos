@@ -1,0 +1,99 @@
+diff --git a/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift b/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
+index a62c6350..d35b4aec 100644
+--- a/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
++++ b/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
+@@ -1662,15 +1662,13 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
+     private func accessibility(details: Bool) -> ChatMessageAccessibility? {
+         guard let message else { return nil }
+         let incoming = message.effectivelyIncoming(context.peerId)
+-        let kind = ChatMessageAccessibility.kind(for: message, revealed: hiddenSpoiler == nil)
+-        let forward = ChatCompactForward.accessibility(message, accountPeerId: context.peerId)
+-        guard details else {
+-            return ChatMessageAccessibility(kind: kind, isIncoming: incoming, authorName: message.author?.displayTitle, announceAuthor: false, caption: nil, timestamp: nil, status: .none, forward: forward)
+-        }
+-        let status: ChatMessageAccessibility.Status = incoming ? .none : isFailed ? .failed : sending ? .sending : .sent(read: isRead, played: nil)
+-        let selected = chatInteraction.presentation.selectionState.map { $0.selectedIds.contains(message.id) }
++        let revealed = hiddenSpoiler == nil
++        let kind = ChatMessageAccessibility.kind(for: message, revealed: revealed)
++        let status: ChatMessageAccessibility.Status = !details || incoming ? .none : isFailed ? .failed : sending ? .sending : .sent(read: isRead, played: nil)
++        let selected = details ? chatInteraction.presentation.selectionState.map { $0.selectedIds.contains(message.id) } : nil
+         return ChatMessageAccessibility(kind: kind, isIncoming: incoming, authorName: message.author?.displayTitle, announceAuthor: false,
+-                                        caption: ChatMessageAccessibility.caption(for: message, kind: kind, revealed: hiddenSpoiler == nil), timestamp: message.timestamp, status: status, forward: forward, isSelected: selected)
++                                        caption: details ? ChatMessageAccessibility.caption(for: message, kind: kind, revealed: revealed) : nil, timestamp: details ? message.timestamp : nil,
++                                        status: status, forward: ChatCompactForward.accessibility(message, accountPeerId: context.peerId), isSelected: selected)
+     }
+ 
+     override var accessibilityLabel: String? { isLoadingStory ? L.messages.replyLoadingLoading : accessibility(details: false)?.spoken.label }
+@@ -1685,14 +1683,7 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
+                                         caption: nil, timestamp: nil, status: .none, isSelected: chatInteraction.presentation.selectionState.map { $0.selectedIds.contains(message.id) }).spoken.help
+     }
+ 
+-    override var accessibilityCustomActions: [PlatformAccessibilityAction]? {
+-        guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
+-        guard ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId),
+-              chatInteraction.presentation.canReplyInRestrictedMode, !chatInteraction.isLogInteraction else { return spoilerActions }
+-        return spoilerActions + [PlatformAccessibilityAction(L.voiceOver.messageContextReply, perform: { [weak self] in
+-            self?.replyAction() ?? false
+-        })]
+-    }
++    override var accessibilityCustomActions: [PlatformAccessibilityAction]? { menuAndReplyActions(allowReply: !chatInteraction.isLogInteraction) }
+ }
+ 
+ extension TelegramTextLayout {
+diff --git a/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift b/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift
+index b7347690..ba357d30 100644
+--- a/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift
++++ b/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift
+@@ -295,11 +295,12 @@ func messageTextRange(of range: NSRange, in shown: ChatTextValue, message: Messa
+     return NSMakeRange(lower, location - lower)
+ }
+ 
++func canOpenChatMenu(for message: Message, interaction: ChatInteraction) -> Bool {
++    !interaction.interactionContext.isFrozen && (message.id.namespace != Namespaces.Message.Local || !ChatCompactTextEntry.typingDraft(message))
++}
++
+ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLayout: (ChatDrawnSelectableText?, LinkType?)?, chatInteraction: ChatInteraction, useGroupIfNeeded: Bool = true, fromAdPromo: Bool = false, source: ChatMenuItemSource = .general) -> Signal<[ContextMenuItem], NoError> {
+-    if chatInteraction.interactionContext.isFrozen { return .complete() }
+-    if message.id.namespace == Namespaces.Message.Local, message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) {
+-        return .complete()
+-    }
++    guard canOpenChatMenu(for: message, interaction: chatInteraction) else { return .complete() }
+ 
+     let translationOrigin = messageTranslationAnalyticsContext(message, chatInteraction: chatInteraction)
+     let selectedIds = chatInteraction.presentation.selectionState?.selectedIds
+diff --git a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+index a7e8c5f1..d3f015e7 100644
+--- a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
++++ b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+@@ -83,22 +83,21 @@ extension ChatHistoryMessageRow {
+             return chatInteraction != nil
+         }] } ?? []
+     }
+-}
+ 
+-extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+-    func menuAndReplyActions(checkPrivateReply: Bool = true) -> [PlatformAccessibilityAction]? {
+-        guard chatInteraction.presentation.selectionState == nil else { return nil }
+-        var actions = spoilerActions + [PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
++    func menuAndReplyActions(checkPrivateReply: Bool = true, allowReply: Bool = true) -> [PlatformAccessibilityAction]? {
++        guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
++        var actions = spoilerActions
++        let menu = PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
+             guard let self else { return false }
+             if let view { return view.accessibilityPerformShowMenu() }
+             guard let list = (chatHistory?.surface as? ChatLoomHistoryListHost)?.list,
+                   let key = list.drawnKey(for: self), list.item(for: key) === self else { return false }
+             return list.interaction.native?.showMenu(key: key) ?? false
+-        }]
+-        if chatInteraction.presentation.canReplyInRestrictedMode, !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(parent, accountPeerId: context.peerId) {
+-            actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextReply) { [weak self] in
+-                self?.historyRowActions.reply() ?? false
+-            })
++        }
++        if canOpenChatMenu(for: message, interaction: chatInteraction) { actions.append(menu) }
++        if allowReply, chatInteraction.presentation.canReplyInRestrictedMode,
++           !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId) {
++            actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextReply) { [weak self] in self?.historyRowActions.reply() ?? false })
+         }
+         return actions
+     }
