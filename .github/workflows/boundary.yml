@@ -1,0 +1,70 @@
+name: Reproduce unchecked search filters at both keyboard boundaries
+on:
+  push:
+    branches: [codex/qa28-first-sections]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52260809066'
+  EXPECTED_CI: fbb252d5c95bb775800be37a50124c768ae2e696
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch both full clients from the original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          for label in before after; do
+            dir="$RUNNER_TEMP/archive-$label"
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "sections-$label" -D "$dir"
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Check Tab and Shift-Tab over all 14 pages on each build
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY NO_AT_BRIDGE AT_SPI_BUS_ADDRESS
+          proof="$RUNNER_TEMP/proof"
+          failed=0
+          for label in before after; do
+            export PHASE="$label"
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label"
+            app="$RUNNER_TEMP/app-$label"
+            mkdir -m700 -p "$app" "$proof/$label" "$XDG_RUNTIME_DIR"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            case "$label" in
+              before) expected=4b2fdef80730ee089b3514e9f54f64eb3b87f527cfe454fcc5eeb6e6c1cd2bad ;;
+              after)  expected=23b2eaada205a09d1618d67941ac85b06aa977e0d97c33abcbd1861963538b37 ;;
+            esac
+            (cd "$app"; printf '%s  Telegram\n%s  libloom_gpui.so\n' "$expected" '9791f154f66816f571e493bd908c0f0b23d30ac1601b2b28909dd664d3cb5601' | sha256sum -c -)
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 -Bu boundary.py "$app/Telegram" "$proof/$label" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: first-sections
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
+          if-no-files-found: warn
