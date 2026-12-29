@@ -1,0 +1,118 @@
+name: Build the release window for both the normal and matched software cadence
+on:
+  push:
+    branches: [codex/qa28-clock-opaque]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 54832e309bee16c4ae5f01c141b98c4b36d2dbd7
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 198
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q install -y --no-install-recommends python3-psutil libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          rustup default stable
+          rustc --version && cargo --version
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+          test "$(git -C packages/Loom rev-parse HEAD)" = 201099181a845c2ea828f7e6393e845cb884360c
+          # Restore only the four Swift APIs used by the article editor (Loom #6467).
+          editor=Sources/LoomUI/Portable/PortableEditorHostMembers.swift
+          test "$(git -C packages/Loom rev-parse "HEAD:$editor")" = 4b931410a847daff0978b66ea87ee135eb01cafb
+          git -C packages/Loom fetch --no-tags --depth=1 origin 0167cfd7ec928e4453cf30fc3215a34efe451d16
+          test "$(git -C packages/Loom rev-parse "FETCH_HEAD:$editor")" = 575921cbb72127c0e5adfb46b173e743d8e8be8d
+          git -C packages/Loom show "FETCH_HEAD:$editor" >"packages/Loom/$editor"
+          git -C packages/Loom diff --check
+          git -C packages/Loom diff --stat
+          test "$(git -C packages/Loom diff --name-only)" = "$editor"
+          test "$(git -C packages/Loom diff --numstat | cut -f1)" = 22
+      - name: Build stock, the change and a timing control from the same clean sources
+        working-directory: app
+        run: |
+          set -euo pipefail
+          echo '2ca7c6bae94a09c291903a7fe8d8a7dc953065cab6e913c82ff7815f35a9453b  ../checks/full-square-runtime.patch' | sha256sum --check
+          output="$RUNNER_TEMP/window"
+          mkdir -p "$output"
+          editor=Sources/LoomUI/Portable/PortableEditorHostMembers.swift
+          printf '%s %s\n' "$SOURCE" "$(git -C packages/Loom rev-parse HEAD)" >"$output/revisions"
+          rustc --version >"$output/compiler"
+          for label in stock clock cadence; do
+            test "$(git -C packages/Loom diff --name-only)" = "$editor"
+            test "$(git -C packages/Loom hash-object "$editor")" = 575921cbb72127c0e5adfb46b173e743d8e8be8d
+            case "$label" in
+              stock) patch='' ;;
+              clock|cadence) patch=full-square-runtime.patch ;;
+            esac
+            if test -n "$patch"; then
+              git -C packages/Loom apply -C1 --whitespace=error "$GITHUB_WORKSPACE/checks/$patch"
+            fi
+            timer=Devkit/gpui/src/desktop/window.rs
+            if test "$label" = cadence; then
+              sed -i 's|^const SOFTWARE_PACE: f64 = 1. / 30\.;$|const SOFTWARE_PACE: f64 = 1. / 60.;|' "packages/Loom/$timer"
+              test "$(git -C packages/Loom diff --numstat -- "$timer" | cut -f1,2 | xargs)" = "1 1"
+            fi
+            git -C packages/Loom diff --check
+            git -C packages/Loom diff --stat
+            log="$RUNNER_TEMP/$label.log"
+            if ! (cd packages/TelegramHost && python3 -B -c 'import build; print(build.window_library(4))') > "$log" 2>&1; then
+              tail -50 "$log"; exit 1
+            fi
+            tail -6 "$log"
+            lib=packages/Loom/Devkit/gpui/target/release/libloom_gpui.so
+            test -s "$lib"
+            mkdir -p "$output/$label"
+            cp -L "$lib" "$output/$label/libloom_gpui.so"
+            if test "$label" = cadence; then git -C packages/Loom restore -- "$timer"; fi
+            if test -n "$patch"; then
+              git -C packages/Loom apply -C1 -R "$GITHUB_WORKSPACE/checks/$patch"
+              test "$(git -C packages/Loom diff --name-only)" = "$editor"
+              test "$(git -C packages/Loom hash-object "$editor")" = 575921cbb72127c0e5adfb46b173e743d8e8be8d
+            fi
+            du -h "$lib"
+            df -h .
+          done
+          cd "$output"
+          sha256sum */libloom_gpui.so | tee sha256
+          test "$(cut -d' ' -f1 sha256|sort -u|wc -l)" = 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clock-opaque
+          path: ${{ runner.temp }}/window
+          retention-days: 1
+          if-no-files-found: error
