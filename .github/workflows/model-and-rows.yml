@@ -1,0 +1,85 @@
+name: Verify wheel delivery with the two instrumented Telegram clients on Linux
+on:
+  push:
+    branches: [codex/qa28-history-model-and-rows]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52442057235'
+  EXPECTED_CI: 7cbf40e95a3a5d3452fd72e1b1bc75122544acb4
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: c74c7799a291f9b0c34cee3b1b93e3273d5a6c5b
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Verify the source run and fetch its bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo '6285faf96d7648afc54d99afbc643f463dd54819695b4648fa9ce4a6d6bb2b41  HistoryProbe.py' | sha256sum --check
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "history-gesture-pair" -D "$RUNNER_TEMP/receipt"
+          for label in before after; do
+            dir="$RUNNER_TEMP/archive-$label"
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "gestures-$label" -D "$dir"
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Calibrate with the actual history and trace the two gestures offline
+        timeout-minutes: 18
+        run: |
+          set -eu
+          proof="$RUNNER_TEMP/proof"
+          mkdir -m700 "$proof"
+          failed=0
+          for label in before after; do
+            empty="$RUNNER_TEMP/empty-$label"
+            mkdir -m700 "$empty"
+            app="$RUNNER_TEMP/$label"
+            mkdir -m700 "$app"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            cmp "$RUNNER_TEMP/receipt/$label.sha256" "$proof/$label.sha256"
+            sha256sum "$RUNNER_TEMP/archive-$label/$label.tar.zst" > "$proof/$label.bundle.sha256"
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            timeout 440 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin LABEL="$label" /usr/bin/python3 -Bu "$GITHUB_WORKSPACE/HistoryProbe.py" "$app/Telegram" "$proof/$label" --client "$GITHUB_WORKSPACE/source" || failed=1
+          done
+          test "$failed" = 0
+          python3 -B - "$proof" <<'PY'
+          from pathlib import Path
+          import sys,json
+          pair=[json.loads((Path(sys.argv[1])/label/'gesture.json').read_text()) for label in ('before','after')]
+          assert all(report['passed'] for report in pair) and pair[0]['rows_sha256']==pair[1]['rows_sha256']
+          assert pair[0]['bounds']==pair[1]['bounds'] and pair[0]['point']==pair[1]['point']
+          assert all([g['requested_dy'] for g in r['gestures']]==[48,-24] for r in pair)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: history-model-and-rows
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
