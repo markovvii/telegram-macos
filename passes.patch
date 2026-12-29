@@ -1,0 +1,58 @@
+diff --git a/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift b/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift
+--- a/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/HostProgram.swift
+@@ -15,7 +15,16 @@
+ extension Desktop {
+     #if os(Linux) || os(Android)
+     static func runMainQueue() {
+-        for _ in 0..<16 where loom_host_main_queue_waits() || RunLoopAlarm.isDue { _ = RunLoop.main.run(mode: .default, before: .distantPast) }
++        let start = DispatchTime.now().uptimeNanoseconds
++        var passes = 0
++        for index in 0..<RunLoopAlarm.turns where loom_host_main_queue_waits() || RunLoopAlarm.isDue {
++            let at = DispatchTime.now().uptimeNanoseconds
++            _ = RunLoop.main.run(mode: .default, before: .distantPast)
++            passes += 1
++            RunLoopAlarm.report("pass", index, at)
++        }
++        RunLoopAlarm.report("pump", passes, start)
++        if RunLoopAlarm.turns < 16 && loom_host_main_queue_waits() { loom_host_signal() }
+     }
+     #endif
+ 
+diff --git a/Devkit/desktop/Sources/LoomDesktop/RunLoopAlarm.swift b/Devkit/desktop/Sources/LoomDesktop/RunLoopAlarm.swift
+--- a/Devkit/desktop/Sources/LoomDesktop/RunLoopAlarm.swift
++++ b/Devkit/desktop/Sources/LoomDesktop/RunLoopAlarm.swift
+@@ -14,6 +14,13 @@
+ import LoomRenderer
+ 
+ enum RunLoopAlarm {
++    static let turns = min(16, max(1, Int(ProcessInfo.processInfo.environment["QA_LOOP_TURNS"] ?? "") ?? 16))
++    static func report(_ kind: String, _ index: Int, _ start: UInt64) {
++        let span = DispatchTime.now().uptimeNanoseconds - start
++        guard span >= 2_000_000 else { return }
++        let wall = Int64(Date().timeIntervalSince1970 * 1000)
++        FileHandle.standardError.write(Data("[delivery] \(wall) \(kind) \(index) \(span)\n".utf8))
++    }
+     static var ring: () -> Void = { loom_host_signal() }
+     private static let queue = DispatchQueue(label: "loom.host.timers")
+     private static var source: DispatchSourceTimer?
+@@ -37,7 +44,9 @@
+     private static func finish(_ work: () -> Void) {
+         work()
+         #if LOOM_PORTABLE
++        let at = DispatchTime.now().uptimeNanoseconds
+         PresentedWindows.shared.settle()
++        report("present", 0, at)
+         #endif
+     }
+ 
+@@ -57,7 +66,9 @@
+         finish(work)
+         quit = takeQuit() ?? quit
+         #else
++        let at = DispatchTime.now().uptimeNanoseconds
+         finish(work)
++        report("finish", 0, at)
+         #endif
+         source?.cancel()
+         (source, due) = (nil, nil)
