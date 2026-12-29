@@ -1,0 +1,218 @@
+name: Compare the forum header and saved tags with shared frame sources on Linux
+on:
+  push:
+    branches: [codex/qa28-source-stack]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: fe170385eb9dabc2e929ed349315aeedba84f016
+  IOS: 2efda7549bf859b3dbb66d81012616d4b70ec80d
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          swift --version
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+      - name: Download the public iOS dependency pin
+        working-directory: app
+        timeout-minutes: 20
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '90'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+      - name: Verify the engine submodules and the patch
+        working-directory: app
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          git submodule status
+          test "$(git -C packages/Loom rev-parse HEAD)" = 634dcf17663bde9374bef203a6ad44b768241d48
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+          git -C packages/Loom fetch --no-tags --depth=1 origin f544215a0adb39e40387a3f67448b81760f8d4ab
+          git -C packages/Loom checkout -q --detach FETCH_HEAD
+          test "$(git -C packages/Loom rev-parse HEAD)" = f544215a0adb39e40387a3f67448b81760f8d4ab
+          echo 'c0ee4d4c7e6eeb520152f64be5007f76d785d2b2667d53a937aff0516d4b9edb  ../checks/Fixture.py' | sha256sum --check
+          python3 -B ../checks/Fixture.py apply .
+          python3 -B - <<'PY'
+          from pathlib import Path
+          def replace(file, a, b):
+              p=Path(file)
+              source=p.read_text()
+              assert source.count(a)==1
+              p.write_text(source.replace(a,b))
+          # Maintainer's instruction on #2214 until SignInRequests reaches the public branch.
+          replace("packages/AuthUI/Sources/AuthUI/SignInRequests.swift","case .simRefused:","default:")
+          # Allow a second instance of the same offline session with a single-colour test emoji.
+          replace("packages/TelegramHelpers/Sources/TelegramHelpers/OfflineAccountSeed.swift",
+                  ".CustomEmoji(isPremium: false, isSingleColor: false, alt: alt,",
+                  '.CustomEmoji(isPremium: false, isSingleColor: ProcessInfo.processInfo.environment["TG_SAMPLE_TINT"] == "1", alt: alt,')
+          PY
+          git diff --check
+          git diff --stat
+          test -z "$(git diff --name-only -- packages/ChatHeaderPanels/)"
+          for f in $(git diff --name-only -- '*.swift'); do
+            swiftc -frontend -parse -DSAMPLE_ACCOUNT "$f"
+          done
+          df -h .
+      - name: Check the published source, shared registration and bridge for issue 6759
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          mkdir -p "$RUNNER_TEMP/partners"
+          echo '402510d2840721e56efe9715c0896682e6d34cb48c89c4ffd2225b5a108d57ed  ../checks/with-source.patch' | sha256sum --check
+          gh api -H 'Accept: application/vnd.github.diff' repos/shttrkk/telegram-macos/commits/a3429d3a1031662b3ca27a72687ab061328bcd6a > "$RUNNER_TEMP/partners/Frames.patch"
+          echo "5ef411714206d63661bcef3f72165c15615b2859d39049500435563ac8f62665  $RUNNER_TEMP/partners/Frames.patch" | sha256sum --check
+          gh api -H 'Accept: application/vnd.github.diff' repos/shttrkk/telegram-macos/commits/2715b23b4ba39f18284fafe51ed416f60d7974f7 > "$RUNNER_TEMP/partners/Registrations.patch"
+          echo "ff36410f0ab8a47cdf669c7ea62e8395d8dd6b79c73d621b6a2dcfecbeaa0907  $RUNNER_TEMP/partners/Registrations.patch" | sha256sum --check
+          gh api -H 'Accept: application/vnd.github.diff' repos/kremnyi/telegram-macos/commits/506800494005e6a25c855042fab02b5633fce1f8 > "$RUNNER_TEMP/partners/Link.patch"
+          echo "85b446a349ad88bc0be73e6b0987eb790019ef88324d56518519562199711a63  $RUNNER_TEMP/partners/Link.patch" | sha256sum --check
+      - name: Use the same three dependent commits on both builds
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for patch in "$RUNNER_TEMP"/partners/{Frames,Registrations,Link}.patch; do
+            git apply --index --whitespace=nowarn "$patch"
+          done
+          git apply --check ../checks/with-source.patch
+          git diff --cached --stat |tail -6
+          git diff --stat |tail -8
+          test -z "$(git diff --name-only HEAD -- packages/ChatHeaderPanels/)"
+      - name: Prepare the Telegram engine
+        working-directory: app
+        run: |
+          set -eu
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+          grep -F 'read() |> deliverOn(queue)' "$RUNNER_TEMP/engine/Sources/TelegramCore/TelegramEngine/Messages/StoryListContext.swift"
+      - name: Calls, engine and desktop renderer
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 -Bu core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs 2 > "$RUNNER_TEMP/logs/calls.txt" 2>&1 &
+          calls=$!
+          if ! (cd "$RUNNER_TEMP/engine/native" && cargo build --jobs 2 --release) > "$RUNNER_TEMP/logs/core.txt" 2>&1; then tail -30 "$RUNNER_TEMP/logs/core.txt"; exit 1; fi
+          if ! (cd packages/TelegramHost && python3 -B -c 'import build; build.window_library(2)') > "$RUNNER_TEMP/logs/window.txt" 2>&1; then tail -40 "$RUNNER_TEMP/logs/window.txt"; exit 1; fi
+          wait "$calls" || { tail -50 "$RUNNER_TEMP/logs/calls.txt"; exit 1; }
+          df -h .
+      - name: Compile full Release Telegram with the sample fixtures
+        working-directory: app
+        run: bash ../checks/Release.sh before
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: header-before-telegram
+          path: ${{ runner.temp }}/before.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Compile the same Telegram with the three consumers changed
+        working-directory: app
+        run: |
+          set -eu
+          git apply --whitespace=error ../checks/with-source.patch
+          git diff --check -- packages/ChatHeaderPanels packages/ChatUI/Sources/ChatUI/Loom
+          for f in $(git diff --name-only -- packages/ChatHeaderPanels |grep '\.swift$'); do swiftc -frontend -parse -DSAMPLE_ACCOUNT "$f"; done
+          bash ../checks/Release.sh after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: header-after-telegram
+          path: ${{ runner.temp }}/after.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Isolate playback and compare the title, topic strip and search tags
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          mkdir -p "$proof"
+          printf '%s %s %s\n' "$SOURCE" "$IOS" "f544215a0adb39e40387a3f67448b81760f8d4ab" > "$proof/revisions"
+          sha256sum "$RUNNER_TEMP"/partners/*.patch checks/with-source.patch > "$proof/sources"
+          rc=0
+          for side in before after; do
+            base="$RUNNER_TEMP/$side"
+            envdir="$RUNNER_TEMP/empty-$side"
+            mkdir -m700 -p "$envdir"
+            test -x "$base/Telegram"
+            (cd "$base"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$side.sha256"
+            timeout 1190 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+              PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/Capture.py" \
+              "$PWD/app" "$base/Telegram" "$proof/$side" topic tabs saved search tabs-night-tint topic-night-tint saved-night-tint || rc=1
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: header-comparison
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Summaries
+        if: always()
+        run: |
+          df -h .
+          for f in "$RUNNER_TEMP"/logs/*.txt; do
+            [ -f "$f" ] || continue
+            echo "$(basename "$f")"
+            grep -aE 'error:|FAILED|fatal error|Traceback|No space left|error LNK|^Build complete|finished|ready after' "$f" | cut -c1-225 | head -20 || true
+            tail -4 "$f" | cut -c1-180
+          done
