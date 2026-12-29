@@ -1,0 +1,12 @@
+diff --git a/Sources/LoomUI/Portable/PortableHostedLayers.swift b/Sources/LoomUI/Portable/PortableHostedLayers.swift
+index 9fa0e6ab4..e584d99b4 100644
+--- a/Sources/LoomUI/Portable/PortableHostedLayers.swift
++++ b/Sources/LoomUI/Portable/PortableHostedLayers.swift
+@@ -322,6 +322,7 @@ extension LoomView {
+ }
+ 
+ public extension LoomView {
++    var prioritizesScrollFrames: Bool { get { false } set {} }
+     var pacesHostedStartsWhileScrolling: Bool {
+         get { hostedPace.isOn }
+         set {

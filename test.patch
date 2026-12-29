@@ -1,0 +1,51 @@
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+index 730b0ad1..1c72fb0f 100644
+--- a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+@@ -13,16 +13,20 @@ final class TodoServiceTextTests: XCTestCase {
+         super.tearDown()
+     }
+ 
+-    func testAddedTaskEntitiesStayOnTheirTaskInUTF16() {
+-        apply(["Chat.Service.Todo.Added.Multi": "{author} added new tasks {values} to {task}."])
++    private func preview(items: [TelegramMediaTodo.Item] = [], byAccount: Bool = false) -> ServiceTextContext {
+         let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(1))
+         let peer = MessageTextTestFixtures.user(peerId: peerId, firstName: "Ada")
+         func message(_ id: Int32, attributes: [EngineMessage.Attribute] = [], media: [EngineRawMedia] = [], associated: [EngineRawMessage] = []) -> EngineRawMessage {
+             MessageTextTestFixtures.message(peerId: peerId, id: id, flags: [.Incoming], author: peer, attributes: attributes, media: media, associated: associated)
+         }
+-        let todo = message(1, media: [TelegramMediaTodo(flags: [], text: "Shopping list", textEntities: [], items: [], completions: [])])
++        let todo = message(1, media: [TelegramMediaTodo(flags: [], text: "Shopping list", textEntities: [], items: items, completions: [])])
+         let reply = ReplyMessageAttribute(messageId: todo.id, threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil)
+-        let context = ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: "Ada", isReplied: false)
++        return ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: byAccount ? peerId : EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: "Ada", isReplied: false)
++    }
++
++    func testAddedTaskEntitiesStayOnTheirTaskInUTF16() {
++        apply(["Chat.Service.Todo.Added.Multi": "{author} added new tasks {values} to {task}."])
++        let context = preview()
+ 
+         let (text, entities) = context.todoText(.todoAppendTasks([
+             .init(text: "\u{1F34E}", entities: [], id: 1),
+@@ -32,4 +36,21 @@ final class TodoServiceTextTests: XCTestCase {
+         XCTAssertEqual(text, "Ada added new tasks '\u{1F34E}', '\u{1F3B2}' to 'Shopping list'.")
+         XCTAssertEqual(entities.map { (text as NSString).substring(with: NSRange(location: $0.range.lowerBound, length: $0.range.count)) }, ["\u{1F3B2}"])
+     }
++
++    func testCompletedAndReopenedTasksKeepTheirOrderAndFormatting() {
++        apply(["Chat.Service.Todo.Marked.Done": "{author} checked {values}.",
++               "Chat.Service.Todo.Marked.Undone.You": "You reopened {values}."])
++        let items: [TelegramMediaTodo.Item] = [
++            .init(text: "🌙", entities: [], id: 8),
++            .init(text: "Skip", entities: [.init(range: 0..<4, type: .Italic)], id: 4),
++            .init(text: "Read", entities: [.init(range: 0..<4, type: .Bold)], id: 2)
++        ]
++        let done = preview(items: items).todoText(.todoCompletions(completed: [2, 8, 2], incompleted: [4]))
++        XCTAssertEqual(done.0, "Ada checked '🌙', 'Read'.")
++        let start = "Ada checked '🌙', '".utf16.count
++        XCTAssertEqual(done.1, [.init(range: start..<(start + 4), type: .Bold)])
++        let reopened = preview(items: items, byAccount: true).todoText(.todoCompletions(completed: [], incompleted: [4]))
++        XCTAssertEqual(reopened.0, "You reopened 'Skip'.")
++        XCTAssertEqual(reopened.1, [.init(range: 14..<18, type: .Italic)])
++    }
+ }
