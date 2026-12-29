@@ -1,0 +1,11 @@
+diff --git a/rust/bridge/src/page/media_slots.rs b/rust/bridge/src/page/media_slots.rs
+index aabde4f52..d6790cf2b 100644
+--- a/rust/bridge/src/page/media_slots.rs
++++ b/rust/bridge/src/page/media_slots.rs
+@@ -474,4 +474,5 @@ fn record(page: &mut Page<'_>, at: u32, controls: bool, presented: &[Input<'_>],
+     let locals = session.instance_locals(at as u32)?;
++    let used = item.kind != Kind::Media as u8 || item.properties.slice(session.properties())?.iter().any(|p| p.action.is_some());
+     w.count(locals.len())?;
+-    for &v in locals { w.value(session.values(), v, 0)?; }
++    for &v in locals { w.value(session.values(), if used { v } else { Value::Null }, 0)?; }
+     let mut style = Vec::new();
