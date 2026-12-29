@@ -1,0 +1,97 @@
+name: Check loading and a sample chat with each rendering library
+on:
+  push:
+    branches: [codex/qa28-header-start]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52560469139'
+  EXPECTED_CI: 3e60a2f916daa0685d4ff4a5764fb2108ae97de2
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: fe170385eb9dabc2e929ed349315aeedba84f016
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Verify the source run and fetch its bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo 'b909498ea8d31987a501dd00a8d400726723a32a1693cc5f08b0d4756f9899fb  TitleStart.py' | sha256sum --check
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52539528228" --jq .head_sha)" = f834d83dd2ae0733993aed28963820edfc3a7eb7
+          gh run download 52539528228 --repo "$GITHUB_REPOSITORY" -n header-span-libraries -D "$RUNNER_TEMP/span"
+          (cd "$RUNNER_TEMP/span"; sha256sum --check sha256)
+          test "$(cat "$RUNNER_TEMP/span/revisions")" = "fe170385eb9dabc2e929ed349315aeedba84f016 f544215a0adb39e40387a3f67448b81760f8d4ab"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "header-comparison" -D "$RUNNER_TEMP/receipt"
+          for label in after; do
+            dir="$RUNNER_TEMP/archive-$label"
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "header-$label-telegram" -D "$dir"
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil
+          command -v xprop
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -c 'import psutil, PIL, Xlib, gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Check the stock bundle, rebuilt library and span support
+        timeout-minutes: 32
+        run: |
+          set -eu
+          proof="$RUNNER_TEMP/proof"
+          mkdir -m700 "$proof"
+          failed=0
+          for label in after; do
+            empty="$RUNNER_TEMP/empty-$label"
+            mkdir -m700 "$empty"
+            app="$RUNNER_TEMP/$label"
+            mkdir -m700 "$app"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            cmp "$RUNNER_TEMP/receipt/$label.sha256" "$proof/$label.sha256"
+            cp -L "$app/libloom_gpui.so" "$RUNNER_TEMP/unchanged.so"
+          done
+          app="$RUNNER_TEMP/after"
+          for variant in unchanged stock spans;do
+            echo "LOADER-$variant"
+            if test "$variant" = unchanged;then
+              cp "$RUNNER_TEMP/unchanged.so" "$app/libloom_gpui.so"
+            else
+              cp "$RUNNER_TEMP/span/$variant/libloom_gpui.so" "$app/libloom_gpui.so"
+            fi
+            sha256sum "$app/libloom_gpui.so"
+            LD_LIBRARY_PATH="$app" ldd -r "$app/Telegram" > "$RUNNER_TEMP/ldd" 2>&1 || true
+            grep -E 'not found|undefined symbol' "$RUNNER_TEMP/ldd" |head -12||true
+            empty=$(mktemp -d)
+            timeout 112 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+              /usr/bin/python3 -Bu "$PWD/TitleStart.py" "$PWD/source" "$app/Telegram" "$proof/$variant" topic || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: header-start
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
