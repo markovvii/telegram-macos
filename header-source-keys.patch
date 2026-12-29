@@ -1,0 +1,84 @@
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom
+index 569d924d..fd9931ea 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom
+@@ -229,7 +229,7 @@ func searchTagChip(p, tag) {
+     let value = join(filter([t.selected ? (p.selectedLabel ?? l10n("VoiceOver.Common.Selected")) : nil, countText], label => label != nil), ", ")
+     return [...t, "kind": "tag", "lock": "", "enabled": p.isPremium, "label": label, "value": value,
+         "count": countText ?? "", "titleX": 26, "countX": t.titleWidth == nil ? 26 : 31 + t.titleWidth,
+-        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": "searchtag:" + t.key, "emojiY": 5]
++        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": (t.frameKey ?? "") == "" ? "searchtag:" + t.key : "frames:\(t.frameKey):still", "emojiY": 5]
+ }
+ 
+ func searchTagMenuItems(t) = [["title": t.titled ? l10n("Chat.Reaction.Context.EditTag") : l10n("Chat.Reaction.Context.AddLabel"), "id": "label", "icon": "menu_tag_rename"]]
+@@ -242,7 +242,7 @@ component HeaderSearchTagChip(t, ns) {
+             Picture(name: partImage(ns, t.lock)).frame(width: t.lockW, height: t.lockH).margin(leading: 4, top: t.lockY)
+         }
+         if t.emoji != "" {
+-            Media(t.emoji).frame(width: 16, height: 16).margin(leading: 5, top: t.emojiY)
++            Media(t.emoji).tint(.accent).frame(width: 16, height: 16).margin(leading: 5, top: t.emojiY)
+         }
+         if t.title != "" {
+             TintedLabel(text: t.title, font: 13, ink: unlock ? .accent : (t.selected ? "accentText" : .secondary)).lineLimit(1).margin(leading: t.titleX, top: t.textY)
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom
+index db33bcc9..146b38a4 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom
+@@ -6,6 +6,8 @@ func titleMaxWidth(width, titleX, rightInset) = max(0, width - titleX - 14 - rig
+ func titleStatusMaxWidth(width, baseX) = max(0, width - baseX - 14)
+ func titleFloor(scale, v) = floor(v * scale) / scale
+ 
++func titleTopicMedia(icon) = (icon.frameKey ?? "") == "" ? "title:topic:" + icon.emoji : "frames:\(icon.frameKey):once:count=2:end=first:rate=30"
++
+ func titleStatusSpans(status, color, dots) {
+     let text = [["text": status, "color": color]]
+     let visibleDots = dots > 0 ? [["text": padEnd("", dots, "."), "color": color]] : []
+@@ -51,8 +53,8 @@ component HeaderTitle(p, width, ns, rtl, dots = 0, desktop = false, textX = nil,
+         if p.topicIcon.on == true {
+             ChatTitleTopicIcon(t: p.topicIcon).margin(leading: 5, top: 5).id(ns + "topic")
+         }
+-        for step in p.topic == true && (p.topicIcon.emoji ?? "") != "" ? [p.topicIcon.fades ?? 0] : [] key step {
+-            Media("title:topic:" + p.topicIcon.emoji).frame(width: 30, height: 30).margin(leading: 5, top: 5).hitThrough()
++        for step in p.topic == true && (p.topicIcon.frameKey ?? p.topicIcon.emoji ?? "") != "" ? [p.topicIcon.fades ?? 0] : [] key step {
++            Media(titleTopicMedia(p.topicIcon)).tint(.accent).frame(width: 30, height: 30).margin(leading: 5, top: 5).hitThrough()
+                 .zIndex(step).transition("|fade/0.2/easeOut").id(ns + "topic-" + step)
+         }
+         if p.lock != "" {
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom
+index 1b0fa6fc..bba4979b 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom
+@@ -83,12 +83,14 @@ test "numeric counts render without host strings" {
+ test "raw tags are measured in the document: emoji, title and count widths" {
+     set(width: 900, panel: ["isPremium": true, "unlock": ["lock": "", "lockW": 24, "lockH": 24], "addTags": ["chevron": "", "chevronW": 7, "chevronH": 12],
+         "tags": [
+-            ["key": "1", "title": "Work", "titled": true, "count": 3, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""],
++            ["key": "1", "frameKey": "icon.9", "title": "Work", "titled": true, "count": 3, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""],
+             ["key": "2", "title": "", "titled": false, "count": 0, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""]
+         ]])
+     expect(element("tag.1").frame.width == 30 + searchTagTextSize("Work")[0] + 5 + searchTagTextSize("3")[0] + 10)
+     expect(element("tag.2").frame.width == 30)
+     expect(searchTagChip(panel, panel.tags[0]).countX == 31 + searchTagTextSize("Work")[0])
++    expect(searchTagChip(panel, panel.tags[0]).emoji == "frames:icon.9:still")
++    expect(searchTagChip(panel, panel.tags[1]).emoji == "searchtag:2")
+     expect(searchTagChip(panel, panel.tags[1]).count == "")
+     expect(!element("premium").exists && !element("unlock").exists)
+ }
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom
+index ef906392..5a6397b8 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom
+@@ -21,8 +21,12 @@ test "the place of the animated topic icon is there only while a topic shows one
+     expect(!element("topic-0").exists)
+     set(panel: mergeRecord(state("panel"), ["topicIcon": ["on": false, "image": "", "emoji": "5", "fades": 0]]))
+     expect(element("topic-0").frame.width == 30)
++    expect(titleTopicMedia(panel.topicIcon) == "title:topic:5")
++    set(panel: mergeRecord(state("panel"), ["topicIcon": ["on": false, "image": "", "frameKey": "key.9", "fades": 1]]))
++    expect(element("topic-1").frame.height == 30)
++    expect(titleTopicMedia(panel.topicIcon) == "frames:key.9:once:count=2:end=first:rate=30")
+     set(panel: mergeRecord(state("panel"), ["topic": false]))
+-    expect(!element("topic-0").exists)
++    expect(!element("topic-1").exists)
+ }
+ 
+ test "one dot reserves three dots and one companion keeps its position" {
