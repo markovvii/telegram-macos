@@ -1,0 +1,87 @@
+name: Establish idle CPU in a real sample chat with its pinned Linux renderer
+on:
+  push:
+    branches: [codex/qa28-offline-drawable]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52345389310'
+  EXPECTED_CI: 78d1afe12bb8c5111323d581c1b225fbc8a6e9b0
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: 7590bb54e8d20fdb1c1268d16f8985bc0016e9b8
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Fetch the unmodified full Linux Telegram client from the original build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "stress-revisions" -D "$RUNNER_TEMP/receipt"
+          grep -Fxq '7590bb54e8d20fdb1c1268d16f8985bc0016e9b8 ab2c2ee06f717e6dbec69c5429e68085cc60f389 4ab7a4655833310cb4c3c4426b307bd060568a35' "$RUNNER_TEMP/receipt/revisions"
+          for label in before; do
+            dir="$RUNNER_TEMP/archive-$label"
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "stress-host-$label" -D "$dir"
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends orca gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Measure the synthetic account in a separate network namespace
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY NO_AT_BRIDGE AT_SPI_BUS_ADDRESS PYTHONPATH
+          export XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8
+          proof="$RUNNER_TEMP/proof"
+          failed=0
+          for label in before; do
+            export LABEL="$label"
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label"
+            app="$RUNNER_TEMP/app-$label"
+            mkdir -m700 -p "$app" "$proof/$label" "$XDG_RUNTIME_DIR"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            cmp "$RUNNER_TEMP/receipt/$label.sha256" "$proof/$label.sha256"
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            uname -srm
+            lscpu |grep -E 'Architecture|^CPU\(s\)|Model name|Vendor ID'
+            ffmpeg -version|sed -n '1p'
+            envdir="$RUNNER_TEMP/offline-$label"
+            mkdir -m700 -p "$envdir"
+            timeout 860 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+              RUNNER_TEMP="$RUNNER_TEMP" PATH="/usr/bin:/bin" \
+              xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- bash -euc '
+                /usr/bin/python3 -Bu surface.py --enable
+                bash sessions.sh "$PWD/source" "$1/Telegram" "$2" /usr/bin/python3 -Bu "$PWD/surface.py"
+              ' run "$app" "$proof/$label" || failed=1
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: idle-on-stock
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
+          if-no-files-found: warn
