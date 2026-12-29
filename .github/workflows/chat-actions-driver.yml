@@ -1,0 +1,125 @@
+name: Check the shared message rows on the pinned Linux desktop
+on:
+  push:
+    branches: [codex/qa28-chat-actions-driver]
+permissions:
+  contents: read
+env:
+  SOURCE: af1c8dc21fc1480937d0be123d234bffb45777dc
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_SWIFT_FLAGS: -j 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Prepare the pinned app and build its Rust bridge
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir -p "$RUNNER_TEMP/driver"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git submodule status packages/Loom
+          rustc --version; swift --version
+          test "$(git -C packages/Loom rev-parse HEAD)" = 634dcf17663bde9374bef203a6ad44b768241d48
+          for name in lint-skin-coverage lint-skin-branches lint-swift-size; do
+            result=0
+            python3 -B "tools/$name" --ci > "$RUNNER_TEMP/driver/$name-before.txt" 2>&1 || result=$?
+            echo "$result" > "$RUNNER_TEMP/driver/$name-before.rc"
+          done
+          python3 -B tools/lint-swift-size --json > "$RUNNER_TEMP/driver/lines-before.json"
+          git apply --index ../checks/menu-actions.patch ../checks/actions-tests.patch
+          git diff --cached --check
+          git diff --cached --stat
+          for name in lint-skin-coverage lint-skin-branches lint-swift-size; do
+            result=0
+            python3 -B "tools/$name" --ci > "$RUNNER_TEMP/driver/$name-after.txt" 2>&1 || result=$?
+            echo "$result" > "$RUNNER_TEMP/driver/$name-after.rc"
+            echo "$name before $(cat "$RUNNER_TEMP/driver/$name-before.rc"), after $result"
+            diff -u "$RUNNER_TEMP/driver/$name-"{before,after}.txt |head -19 || true
+            test "$result" -le "$(cat "$RUNNER_TEMP/driver/$name-before.rc")"
+          done
+          python3 -B tools/lint-swift-size --json > "$RUNNER_TEMP/driver/lines-after.json"
+          python3 -B - "$RUNNER_TEMP/driver" <<'PY'
+          import json,sys,pathlib
+          a,b=[json.loads((pathlib.Path(sys.argv[1])/f"lines-{side}.json").read_text()) for side in ('before','after')]
+          print('Swift line delta',b['total']-a['total'])
+          assert b['total']<=a['total']
+          for name,size in b['units'].items():
+              if a['units'].get(name)!=size: print(name,a['units'].get(name),size)
+          PY
+          result=0
+          python3 -B tools/tgprecommit --quick > "$RUNNER_TEMP/driver/tgprecommit.txt" 2>&1 || result=$?
+          echo "tgprecommit --quick on Linux exited $result"
+          tail -14 "$RUNNER_TEMP/driver/tgprecommit.txt" |cut -c1-172
+          bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.a
+          df -h .
+      - name: Build the release driver
+        working-directory: app
+        run: |
+          set -eu
+          if ! bash packages/Loom/Devkit/desktop/package.sh > "$RUNNER_TEMP/desktop.txt" 2>&1; then
+            grep -iaE 'error:|^error\[|failed to' "$RUNNER_TEMP/desktop.txt" |head -15|cut -c1-232 || true
+            tail -20 "$RUNNER_TEMP/desktop.txt" |cut -c1-232
+            exit 1
+          fi
+          test -x packages/Loom/Devkit/desktop/dist/LoomDesktop/LoomDesktop
+      - name: Load the history and its containing screen by ID in day and night
+        working-directory: app
+        run: |
+          set -eu
+          export LD_LIBRARY_PATH="$PWD/packages/Loom/Devkit/desktop/dist/LoomDesktop:${LD_LIBRARY_PATH:-}"
+          export LOOM_DESKTOP="$PWD/packages/Loom/Devkit/desktop/dist/LoomDesktop/LoomDesktop"
+          failed=0
+          for screen in chat.history.list.drawn chat.screen; do
+            for style in day night; do
+              file="$RUNNER_TEMP/driver/$screen-$style.json"
+              xvfb-run -a dbus-run-session -- tools/loom/loom drive "$screen" --"$style" --json > "$file" || failed=1
+              head -c 360 "$file"
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: chat-actions-driver
+          path: |
+            ${{ runner.temp }}/driver/
+            ${{ runner.temp }}/desktop.txt
+          retention-days: 3
