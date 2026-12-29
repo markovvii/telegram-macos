@@ -246,11 +246,11 @@ on botInvitation(f) {
 
 on managedBot(f) { output = l10n("ChatService.ManagedBotCreated", f.author, f.bot) }
 
-func shortTopicTitle(title) = count(title) > 30 ? substring(title, 0, 27) + "..." : title
+func topicTitle(title, preview) = !preview && count(title) > 30 ? substring(title, 0, 27) + "..." : title
 
-func topicChangeText(author, byAccount, change, marker) {
+func topicChangeText(author, byAccount, change, marker, preview) {
     let value = change.value
-    let title = shortTopicTitle(value ?? "")
+    let title = topicTitle(value ?? "", preview)
     return change.kind == "icon" ? marker != nil
         ? byAccount ? l10n("Chat.Service.Group.TopicEdited.You.Icon", marker) : l10n("Chat.Service.Group.TopicEdited.Icon", author, marker)
         : byAccount ? l10n("Chat.Service.Group.TopicEdited.You.Icon.Removed") : l10n("Chat.Service.Group.TopicEdited.Icon.Removed", author)
@@ -267,9 +267,10 @@ on topic(f) {
     let change = first(f.changes)
     let icon = f.created ? f.icon : change.kind == "icon" ? change.value : nil
     let marker = icon != nil ? "~~\(icon)~~" : nil
-    let text = f.created ? marker != nil ? l10n("Chat.Service.Group.TopicCreated.Icon", marker, shortTopicTitle(f.title))
-        : l10n("Chat.Service.Group.TopicCreated", f.title, f.title)
-        : topicChangeText(f.author, f.byAccount, change, marker)
+    let preview = f.preview ?? false
+    let text = f.created ? marker != nil ? l10n("Chat.Service.Group.TopicCreated.Icon", marker, topicTitle(f.title, preview))
+        : preview ? l10n("Chat.Service.Group.TopicCreated", f.title) : l10n("Chat.Service.Group.TopicCreated", f.title, f.title)
+        : topicChangeText(f.author, f.byAccount, change, marker, preview)
     let position = marker != nil ? indexOf(text, marker) : -1
     let start = position >= 0 ? utf16(substring(text, 0, position)) : nil
     output = ["text": text, "created": f.created, "icon": icon,

@@ -1,52 +1,31 @@
-import Foundation
+import LoomCore
 import TelegramCore
 
 func forumTopicServiceText(
     _ action: TelegramMediaActionType, authorName: String, authoredByAccount: Bool
 ) -> (text: String, entities: [MessageTextEntity]) {
-    let text: String
-    var iconFileId: Int64?
+    var facts: [String: Value]
     switch action {
-    case let .topicCreated(title, _, fileId):
-        iconFileId = fileId
-        if let fileId {
-            text = L.chat.serviceGroupTopicCreatedIcon("~~\(fileId)~~", title)
-        } else {
-            text = L.chat.serviceGroupTopicCreated(title)
-        }
+    case let .topicCreated(title, _, icon):
+        facts = ["created": .bool(true), "title": .string(title), "icon": icon.map { .string(String($0)) } ?? .null]
     case let .topicEdited(components):
+        let change: Value
         switch components.first {
-        case let .title(title)?:
-            text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouTitle(title) : L.chat.serviceGroupTopicEditedTitle(authorName, title)
-        case let .iconFileId(fileId)?:
-            iconFileId = fileId
-            if let fileId {
-                let marker = "~~\(fileId)~~"
-                text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouIcon(marker) : L.chat.serviceGroupTopicEditedIcon(authorName, marker)
-            } else {
-                text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouIconRemoved : L.chat.serviceGroupTopicEditedIconRemoved(authorName)
-            }
-        case let .isClosed(closed)?:
-            if authoredByAccount {
-                text = closed ? L.chat.serviceGroupTopicEditedYouPaused : L.chat.serviceGroupTopicEditedYouResumed
-            } else {
-                text = closed ? L.chat.serviceGroupTopicEditedPaused(authorName) : L.chat.serviceGroupTopicEditedResumed(authorName)
-            }
-        case let .isHidden(hidden)?:
-            if authoredByAccount {
-                text = hidden ? L.chat.serviceGroupTopicEditedYouHided : L.chat.serviceGroupTopicEditedYouUnhided
-            } else {
-                text = hidden ? L.chat.serviceGroupTopicEditedHided(authorName) : L.chat.serviceGroupTopicEditedUnhided(authorName)
-            }
-        case nil:
-            text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouTitle("") : L.chat.serviceGroupTopicEditedTitle(authorName, "")
+        case let .title(title)?: change = .record(["kind": .string("title"), "value": .string(title)])
+        case let .iconFileId(icon)?: change = .record(["kind": .string("icon"), "value": icon.map { .string(String($0)) } ?? .null])
+        case let .isClosed(closed)?: change = .record(["kind": .string("closed"), "value": .bool(closed)])
+        case let .isHidden(hidden)?: change = .record(["kind": .string("hidden"), "value": .bool(hidden)])
+        case nil: change = .record(["kind": .string("title"), "value": .string("")])
         }
+        facts = ["created": .bool(false), "changes": .list([change]), "author": .string(authorName), "byAccount": .bool(authoredByAccount)]
     default:
         return ("", [])
     }
 
-    guard let iconFileId else { return (text, []) }
-    let range = text.nsstring.range(of: "~~\(iconFileId)~~")
-    guard range.location != NSNotFound else { return (text, []) }
-    return (text, [.init(range: range.lowerBound..<range.upperBound, type: .CustomEmoji(stickerPack: nil, fileId: iconFileId))])
+    facts["preview"] = .bool(true)
+    guard let plan = ChatServicePresentation.record("topic", facts),
+          let text = plan["text"]?.asString else { return ("", []) }
+    guard let icon = plan["icon"]?.asString.flatMap(Int64.init),
+          let start = plan["iconStart"]?.asInt, let length = plan["iconLength"]?.asInt else { return (text, []) }
+    return (text, [.init(range: start..<(start + length), type: .CustomEmoji(stickerPack: nil, fileId: icon))])
 }

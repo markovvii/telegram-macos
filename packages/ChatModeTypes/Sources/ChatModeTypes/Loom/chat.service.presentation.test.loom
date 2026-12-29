@@ -202,6 +202,15 @@ test "bot access and invite notices expose the UTF-16 linked name length" {
     expect(state("output").text == "This user was invited to the bot." && state("output").linkLength == nil)
 }
 
+test "topic previews keep the full title where the row shortens it" {
+    handle("topic", args: [["created": true, "preview": true, "title": "12345678901234567890123456👩🏽‍💻wxyz", "icon": "7"]])
+    expect(state("output").text == "~~7~~ \"12345678901234567890123456👩🏽‍💻wxyz\" was created")
+    handle("topic", args: [["created": false, "byAccount": true, "changes": [["kind": "title", "value": "12345678901234567890123456👩🏽‍💻wxyz"]]]])
+    expect(state("output").text == "You changed topic name to \"12345678901234567890123456👩🏽‍💻...\"")
+    handle("topic", args: [["created": false, "preview": true, "byAccount": true, "changes": [["kind": "title", "value": "12345678901234567890123456👩🏽‍💻wxyz"]]]])
+    expect(state("output").text == "You changed topic name to \"12345678901234567890123456👩🏽‍💻wxyz\"")
+}
+
 test "topic row uses the first change and retains intact 64-bit icon marker ranges" {
     handle("topic", args: [["created": false, "author": "👩‍💻", "byAccount": false, "changes": [
         ["kind": "icon", "value": "9223372036854775807"], ["kind": "closed", "value": true]

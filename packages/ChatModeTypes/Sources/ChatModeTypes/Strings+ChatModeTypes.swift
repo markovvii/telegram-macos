@@ -53,22 +53,6 @@ enum L {
         static var serviceGroupMigratedToSupergroup: String { Localization.translate(key: "Chat.Service.Group.MigratedToSupergroup", hash: 0x374208a53d657c71) }
         static func serviceGroupSetTimer(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.SetTimer", hash: 0x6850f93320c0f90c, [p1]) }
         static func serviceGroupTookScreenshot(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TookScreenshot", hash: 0x289dc83b4a595448, [p1]) }
-        static func serviceGroupTopicCreated(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicCreated", hash: 0xb6f40334cdfe61ac, [p1]) }
-        static func serviceGroupTopicCreatedIcon(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicCreated.Icon", hash: 0x5fc6fe6831375c27, [p1, p2]) }
-        static func serviceGroupTopicEditedHided(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Hided", hash: 0x6134e52ddadff09a, [p1]) }
-        static func serviceGroupTopicEditedIcon(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Icon", hash: 0x0160fd653de76da4, [p1, p2]) }
-        static func serviceGroupTopicEditedIconRemoved(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Icon.Removed", hash: 0xb094a1cc9c0476f8, [p1]) }
-        static func serviceGroupTopicEditedPaused(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Paused", hash: 0x63a5396a665817d0, [p1]) }
-        static func serviceGroupTopicEditedResumed(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Resumed", hash: 0x20052cb04a134fb5, [p1]) }
-        static func serviceGroupTopicEditedTitle(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Title", hash: 0x3e7c526049ca2823, [p1, p2]) }
-        static func serviceGroupTopicEditedUnhided(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Unhided", hash: 0x8e4704463c911338, [p1]) }
-        static var serviceGroupTopicEditedYouHided: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Hided", hash: 0x2e4bd45d5eae5342) }
-        static func serviceGroupTopicEditedYouIcon(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Icon", hash: 0xde41c5f591d809bc, [p1]) }
-        static var serviceGroupTopicEditedYouIconRemoved: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Icon.Removed", hash: 0xf5e4449fd6c4f9e5) }
-        static var serviceGroupTopicEditedYouPaused: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Paused", hash: 0x8dcdf0d3e8a71b1d) }
-        static var serviceGroupTopicEditedYouResumed: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Resumed", hash: 0xd3be36971eaa3005) }
-        static func serviceGroupTopicEditedYouTitle(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Title", hash: 0xead5e95b60190728, [p1]) }
-        static var serviceGroupTopicEditedYouUnhided: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Unhided", hash: 0x9abae3077730c5f7) }
         static func serviceGroupUpdatedPinnedMessage1(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.UpdatedPinnedMessage1", hash: 0x1e7f98603d7db9f0, [p1, p2]) }
         static func serviceItemBoughtViaProvider(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.ServiceItem.BoughtViaProvider", hash: 0x2a7821d73c08e120, [p1, p2]) }
         static var serviceOfferExpired: String { Localization.translate(key: "Chat.Service.Offer.Expired", hash: 0x6d8c58b96f2832da) }
