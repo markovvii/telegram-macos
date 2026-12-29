@@ -104,14 +104,6 @@ enum L {
         static var serviceSuggestPostStatusApproved: String { Localization.translate(key: "Chat.Service.SuggestPost.Status.Approved", hash: 0x24cb60716288b10e) }
         static var serviceSuggestPostStatusRejected: String { Localization.translate(key: "Chat.Service.SuggestPost.Status.Rejected", hash: 0x7fbffd83e3f43ea0) }
         static func serviceSuggestPostSuccessReceived(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.SuggestPost.Success.Received", hash: 0x5269c10fbf1c0775, [p1, p2]) }
-        static var serviceTodoAdded: String { Localization.translate(key: "Chat.Service.Todo.Added", hash: 0xe788db755ad8ccfe) }
-        static var serviceTodoAddedMulti: String { Localization.translate(key: "Chat.Service.Todo.Added.Multi", hash: 0x20b187c71c8bb6c9) }
-        static var serviceTodoAddedMultiYou: String { Localization.translate(key: "Chat.Service.Todo.Added.Multi.You", hash: 0x22aa80c5bdca8905) }
-        static var serviceTodoAddedYou: String { Localization.translate(key: "Chat.Service.Todo.Added.You", hash: 0xa0009cde8885b069) }
-        static var serviceTodoMarkedDone: String { Localization.translate(key: "Chat.Service.Todo.Marked.Done", hash: 0x9ddfeefa8cdcc044) }
-        static var serviceTodoMarkedDoneYou: String { Localization.translate(key: "Chat.Service.Todo.Marked.Done.You", hash: 0x07ca6a6a7d581e79) }
-        static var serviceTodoMarkedUndone: String { Localization.translate(key: "Chat.Service.Todo.Marked.Undone", hash: 0x2472a53fe17e5188) }
-        static var serviceTodoMarkedUndoneYou: String { Localization.translate(key: "Chat.Service.Todo.Marked.Undone.You", hash: 0x738168b8eb888550) }
         static func serviceVoiceChatFinished(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.VoiceChatFinished", hash: 0xfefedde035396779, [p1, p2]) }
         static func serviceVoiceChatFinishedChannel1(_ p1: String) -> String { Localization.translate(key: "Chat.Service.VoiceChatFinished.Channel1", hash: 0x0b0fe80c092f1363, [p1]) }
         static func serviceVoiceChatFinishedYou(_ p1: String) -> String { Localization.translate(key: "Chat.Service.VoiceChatFinishedYou", hash: 0xe80dc4ae78f3438f, [p1]) }
