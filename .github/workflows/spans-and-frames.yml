@@ -1,0 +1,118 @@
+name: Build the sample with both app frame services and the engine span reader
+on:
+  push:
+    branches: [codex/qa28-spans-and-frames]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: fe170385eb9dabc2e929ed349315aeedba84f016
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 198
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends python3-psutil libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          rustup default stable
+          rustc --version && cargo --version
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+          test "$(git -C packages/Loom rev-parse HEAD)" = 634dcf17663bde9374bef203a6ad44b768241d48
+      - name: Build a matching pair for playback of emoji inside labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git -C packages/Loom fetch --no-tags --depth=1 origin f544215a0adb39e40387a3f67448b81760f8d4ab
+          git -C packages/Loom checkout -q --detach FETCH_HEAD
+          test "$(git -C packages/Loom rev-parse HEAD)" = f544215a0adb39e40387a3f67448b81760f8d4ab
+          gh api -H 'Accept: application/vnd.github.diff' repos/TelegramMessenger/Loom/commits/598679ffbe630bec3b66da83e4eb33faa041c0ab > "$RUNNER_TEMP/emoji.patch"
+          echo "fc32e7a36d4bee32ce52f7538bd9837ba2147b891e1fa8bd05cdb24a66d6515a  $RUNNER_TEMP/emoji.patch" | sha256sum --check
+          git -C packages/Loom apply --whitespace=error --check "$RUNNER_TEMP/emoji.patch"
+          gh api -H 'Accept: application/vnd.github.diff' repos/shttrkk/telegram-macos/commits/a3429d3a1031662b3ca27a72687ab061328bcd6a > "$RUNNER_TEMP/Frames.patch"
+          echo "5ef411714206d63661bcef3f72165c15615b2859d39049500435563ac8f62665  $RUNNER_TEMP/Frames.patch" | sha256sum --check
+          git apply --whitespace=nowarn --include='rust/*' --check "$RUNNER_TEMP/Frames.patch"
+          git apply --whitespace=nowarn --include='rust/*' "$RUNNER_TEMP/Frames.patch"
+          grep -r -qF 'telegram_render_policy_open' rust/app/src
+          unset GH_TOKEN
+          output="$RUNNER_TEMP/window"
+          mkdir -p "$output"
+          git -C packages/Loom diff --binary >"$RUNNER_TEMP/editor"
+          printf '%s %s\n' "$SOURCE" "$(git -C packages/Loom rev-parse HEAD)" >"$output/revisions"
+          rustc --version >"$output/compiler"
+          for label in stock spans; do
+            git -C packages/Loom diff --binary | cmp - "$RUNNER_TEMP/editor"
+            case "$label" in
+              stock) patch='' ;;
+              spans) patch=emoji.patch ;;
+            esac
+            if test -n "$patch"; then
+              git -C packages/Loom apply --whitespace=error "$RUNNER_TEMP/$patch"
+            fi
+            git -C packages/Loom diff --check
+            git -C packages/Loom diff --stat
+            log="$RUNNER_TEMP/$label.log"
+            if ! (cd packages/TelegramHost && python3 -B -c 'import build; print(build.window_library(4))') > "$log" 2>&1; then
+              tail -50 "$log"; exit 1
+            fi
+            tail -6 "$log"
+            lib=packages/Loom/Devkit/gpui/target/release/libloom_gpui.so
+            test -s "$lib"
+            nm -D --defined-only "$lib" | awk '{print $NF}' > "$output/$label.symbols"
+            for symbol in telegram_render_policy_open telegram_render_policy_step telegram_frame_source_mirror telegram_frame_source_cache_store telegram_frame_source_cache_read telegram_frame_source_step telegram_frame_source_open; do
+              grep -Fx "$symbol" "$output/$label.symbols"
+            done
+            rm "$output/$label.symbols"
+            mkdir -p "$output/$label"
+            cp -L "$lib" "$output/$label/libloom_gpui.so"
+            if test -n "$patch"; then
+              git -C packages/Loom apply -R "$RUNNER_TEMP/$patch"
+              git -C packages/Loom diff --binary | cmp - "$RUNNER_TEMP/editor"
+            fi
+            du -h "$lib"
+            df -h .
+          done
+          cd "$output"
+          sha256sum */libloom_gpui.so | tee sha256
+          test "$(cut -d' ' -f1 sha256|sort -u|wc -l)" = 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: spans-and-frames
+          path: ${{ runner.temp }}/window
+          retention-days: 1
+          if-no-files-found: error
