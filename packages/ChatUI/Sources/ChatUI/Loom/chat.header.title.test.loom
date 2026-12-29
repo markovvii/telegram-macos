@@ -24,7 +24,7 @@ test "the place of the animated topic icon is there only while a topic shows one
     expect(titleTopicMedia(panel.topicIcon) == "title:topic:5")
     set(panel: mergeRecord(state("panel"), ["topicIcon": ["on": false, "image": "", "frameKey": "key.9", "fades": 1]]))
     expect(element("topic-1").frame.height == 30)
-    expect(titleTopicMedia(panel.topicIcon) == "frames:key.9:once:count=2:end=first:rate=30")
+    expect(titleTopicMedia(panel.topicIcon) == "frames:key.9:once:count=2:end=first:rate=30:tint")
     set(panel: mergeRecord(state("panel"), ["topic": false]))
     expect(!element("topic-0").exists)
     expect(!element("topic-1").exists)

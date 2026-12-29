@@ -229,7 +229,7 @@ func searchTagChip(p, tag) {
     let value = join(filter([t.selected ? (p.selectedLabel ?? l10n("VoiceOver.Common.Selected")) : nil, countText], label => label != nil), ", ")
     return [...t, "kind": "tag", "lock": "", "enabled": p.isPremium, "label": label, "value": value,
         "count": countText ?? "", "titleX": 26, "countX": t.titleWidth == nil ? 26 : 31 + t.titleWidth,
-        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": (t.frameKey ?? "") == "" ? "searchtag:" + t.key : "frames:\(t.frameKey):still", "emojiY": 5]
+        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": (t.frameKey ?? "") == "" ? "searchtag:" + t.key : "frames:\(t.frameKey):still:tint", "emojiY": 5]
 }
 
 func searchTagMenuItems(t) = [["title": t.titled ? l10n("Chat.Reaction.Context.EditTag") : l10n("Chat.Reaction.Context.AddLabel"), "id": "label", "icon": "menu_tag_rename"]]
@@ -242,7 +242,7 @@ component HeaderSearchTagChip(t, ns) {
             Picture(name: partImage(ns, t.lock)).frame(width: t.lockW, height: t.lockH).margin(leading: 4, top: t.lockY)
         }
         if t.emoji != "" {
-            Media(t.emoji).tint(.accent).frame(width: 16, height: 16).margin(leading: 5, top: t.emojiY)
+            TintedMedia(name: t.emoji, ink: .accent).frame(width: 16, height: 16).margin(leading: 5, top: t.emojiY)
         }
         if t.title != "" {
             TintedLabel(text: t.title, font: 13, ink: unlock ? .accent : (t.selected ? "accentText" : .secondary)).lineLimit(1).margin(leading: t.titleX, top: t.textY)
