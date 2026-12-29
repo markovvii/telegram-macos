@@ -1,0 +1,73 @@
+name: Check the real Linux client when TG_RUST_UI_PAGES=0 with the same sample
+on:
+  push:
+    branches: [codex/qa28-menu-actions-swift-mode]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52447942263'
+  EXPECTED_CI: 4348d07ab914110d4e82167ec303422da8d31710
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch both full clients from the original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "text-actions-completion" -D "$RUNNER_TEMP/receipt"
+          for label in before after; do
+            dir="$RUNNER_TEMP/archive-$label"
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "text-host-$label" -D "$dir"
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends orca gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool imagemagick openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Open menus and reply, select and edit in the real chat
+        run: |
+          set -euo pipefail
+          unset WAYLAND_DISPLAY NO_AT_BRIDGE AT_SPI_BUS_ADDRESS PYTHONPATH
+          export XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 TG_RUST_UI_PAGES=0 TG_RUST_ONLY=0
+          proof="$RUNNER_TEMP/proof"
+          failed=0
+          for label in before after; do
+            export LABEL="$label"
+            export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label"
+            app="$RUNNER_TEMP/app-$label"
+            mkdir -m700 -p "$app" "$proof/$label" "$XDG_RUNTIME_DIR"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            cmp "$RUNNER_TEMP/receipt/$label.sha256" "$proof/$label.sha256"
+            LD_LIBRARY_PATH="$app" ldd "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep 'not found' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            for run in rowmenu windoworca;do
+              export XDG_RUNTIME_DIR="$RUNNER_TEMP/desktop-$label-$run"
+              export HOME="$XDG_RUNTIME_DIR"
+              mkdir -m700 -p "$XDG_RUNTIME_DIR"
+              timeout 260 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i HOME="$HOME" LABEL="$label" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin TG_RUST_UI_PAGES=0 TG_RUST_ONLY=0 xvfb-run -a -s '-screen 0 1280x900x24 -nolisten tcp' dbus-run-session -- /usr/bin/python3 -Bu "$run.py" "$app/Telegram" "$proof/$label-$run" || failed=1
+            done
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: menu-actions-swift-mode
+          path: ${{ runner.temp }}/proof
+          retention-days: 5
+          if-no-files-found: warn
