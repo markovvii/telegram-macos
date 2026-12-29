@@ -151,6 +151,7 @@ extension ChatLoomHistoryList {
         let revision = delivery.lastDrawnRevision
         let previousSignals = delivery.insertSignalled
         var signals = Set<Int>()
+        var needsClear = false
         func process(_ index: Int) -> LoomReversedTableBatch.Row {
             let item = list[index]
             let key = rowKey(for: item, at: index)
@@ -183,7 +184,7 @@ extension ChatLoomHistoryList {
             let morph = signal.contains(.morph)
             if insert != 0 || morph {
                 signals.insert(key)
-                if signal.contains(.schedulesClear) { scheduleInsertClear() }
+                if signal.contains(.schedulesClear) { needsClear = true }
             }
             let value: Value
             if !dirtyPresentation, let cached, insert == 0, !morph, !previousSignals.contains(key) {
@@ -251,6 +252,7 @@ extension ChatLoomHistoryList {
             return self.drawnCandidate(for: key, item: item)
         }
         publish(batch, animated: publication.animated, list: list)
+        if needsClear { scheduleInsertClear() }
         owner.finishPublication(previousCount: count, previousCost: cost)
         interaction.native?.didPublish(list.lazy.compactMap { ($0 as? ChatHistoryMessageRow)?.chatInteraction }.first, animated: selection.directive.contains(.animates))
     }
@@ -303,12 +305,6 @@ extension ChatLoomHistoryList {
         if !animated { root.structuralAnimation = structural }
     }
 
-    private func finishPublication(_ list: [HostedRowItem]) {
-        if !opened && !list.isEmpty {
-            DispatchQueue.main.async { [weak self] in self?.opened = true }
-        }
-    }
-
     private func publish(_ batch: LoomReversedTableBatch, animated: Bool, list: [HostedRowItem]) {
         preparePublication(list)
         let synchronized = root.listCount(of: "rows") == batch.previousCount
@@ -325,7 +321,9 @@ extension ChatLoomHistoryList {
                 }
             }
         }
-        finishPublication(list)
+        if !opened && !list.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.opened = true }
+        }
     }
 
     static func publishRows(to page: any LoomStateSession, updates: [LoomListOp]?, expectedCount: Int, fallback: () -> [Value]) -> [Value] {
