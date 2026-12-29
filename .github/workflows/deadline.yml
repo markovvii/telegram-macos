@@ -1,0 +1,182 @@
+name: Measure the host packet and clipped path fix in Telegram Release at stock and matched rates
+on:
+  push:
+    branches: [codex/qa28-spinner-host-deadline]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 32174598e41abb80c97dd31d35937c8f434c9b90
+  BUILD: '52437444806'
+  EXPECTED_CI: abeaf2a338b706b0a7d5e44e2a9864cc633d4791
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 198
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          rustup default stable
+          rustc --version && cargo --version
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+          test "$(git -C packages/Loom rev-parse HEAD)" = 634dcf17663bde9374bef203a6ad44b768241d48
+          cd packages/Loom
+          git fetch --depth 2 --no-tags https://github.com/TelegramMessenger/Loom.git 2246e603a78c9d65c27ff0666681b1249e9eb9cb
+          test "$(git rev-parse FETCH_HEAD^)" = c6c2a73637134d42629109c075a78d792f9a3588
+          git diff FETCH_HEAD^ FETCH_HEAD -- Devkit/gpui/src/desktop/stage/soft{.rs,/below.rs} > "$RUNNER_TEMP/6277.patch"
+          test -s "$RUNNER_TEMP/6277.patch"
+          git apply --check "$RUNNER_TEMP/6277.patch"
+      - name: Verify the full application and its engine library from the original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          proof="$RUNNER_TEMP/proof"
+          original="$RUNNER_TEMP/original"
+          mkdir -p "$proof" "$original"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "history-clock-release" -D "$RUNNER_TEMP/receipt"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "release-timing-probe" -D "$RUNNER_TEMP/archive"
+          test -s "$RUNNER_TEMP/archive/before.tar.zst"
+          tar --zstd -xf "$RUNNER_TEMP/archive/before.tar.zst" --no-same-owner -C "$original"
+          test -x "$original/Telegram"
+          (cd "$original"; sha256sum Telegram libloom_gpui.so) | tee "$proof/original.sha256"
+          echo 'd0d176fc7f3cc07edad3d2299b3f00f0bc7ecf3a08ca1182868113dd5e86e782  Telegram' | grep -Fx -f - "$RUNNER_TEMP/receipt/before.sha256"
+          cmp "$RUNNER_TEMP/receipt/before.sha256" "$proof/original.sha256"
+          printf '%s %s\n' "$SOURCE" "$EXPECTED_CI" > "$proof/revisions"
+          sha256sum "$GITHUB_WORKSPACE/checks/"{Reader.py,PairedArc.py,cycles.py,forum.py,current-pin.patch} "$RUNNER_TEMP/6277.patch" >> "$proof/revisions"
+          df -h .
+      - name: Build both complete Telegram window libraries in Release and keep the Swift binary identical
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for label in before after; do
+            folder="$RUNNER_TEMP/$label"
+            cp -a "$RUNNER_TEMP/original" "$folder"
+            git -C packages/Loom apply "$RUNNER_TEMP/6277.patch"
+            python3 -B ../checks/Reader.py packages/Loom "$label"
+            if [[ "$label" = after ]]; then
+              git -C packages/Loom apply --whitespace=error "$GITHUB_WORKSPACE/checks/current-pin.patch"
+              (cd packages/Loom && git diff -- rust | bash scripts/unsafe-diff.sh -)
+            fi
+            git -C packages/Loom diff --check
+            git -C packages/Loom diff --stat
+            target="$RUNNER_TEMP/proof/$label.build"
+            if ! (cd packages/TelegramHost && python3 -B -c 'import build; print(build.window_library(4))') > "$target" 2>&1; then
+              tail -36 "$target"; exit 1
+            fi
+            tail -6 "$target"
+            git -C packages/Loom restore --worktree -- Devkit/gpui/src/desktop rust/runtime/src/page.rs rust/bridge/src/page.rs rust/render/gpui.rs
+            lib=packages/Loom/Devkit/gpui/target/release/libloom_gpui.so
+            test -s "$lib"
+            cp -L "$lib" "$folder/libloom_gpui.so"
+            (cd "$folder"; sha256sum Telegram libloom_gpui.so) |tee "$RUNNER_TEMP/proof/$label.sha256"
+            LD_LIBRARY_PATH="$folder" ldd "$folder/Telegram" > "$RUNNER_TEMP/proof/libs-$label.log"
+            if grep 'not found' "$RUNNER_TEMP/proof/libs-$label.log"; then exit 1;fi
+          done
+          cmp "$RUNNER_TEMP/"{before,after}/Telegram
+          if cmp -s "$RUNNER_TEMP/"{before,after}/libloom_gpui.so; then exit 1; fi
+          df -h .
+      - name: Compare 5 pairs per reader mode at the stock software pace with upstream 6299 in both builds in the isolated offline account
+        timeout-minutes: 57
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/after/Telegram"
+          uname -srm
+          lscpu |grep -E 'Architecture|^CPU\(s\)|Model name|Vendor ID'
+          ffmpeg -version|sed -n '1p'
+          envdir="$RUNNER_TEMP/offline"
+          mkdir -m700 -p "$envdir"
+          timeout 3240 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/PairedArc.py" "$PWD/app" "$RUNNER_TEMP/before/Telegram" "$RUNNER_TEMP/after/Telegram" "$RUNNER_TEMP/proof/arc"
+      - name: Set the software cap to 60 Hz on both builds, for this control only
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for label in before after; do
+            folder="$RUNNER_TEMP/$label"
+            cmp "$RUNNER_TEMP/original/Telegram" "$folder/Telegram"
+            git -C packages/Loom apply "$RUNNER_TEMP/6277.patch"
+            python3 -B ../checks/Reader.py packages/Loom "$label"
+            if [[ "$label" = after ]]; then
+              git -C packages/Loom apply --whitespace=error "$GITHUB_WORKSPACE/checks/current-pin.patch"
+              (cd packages/Loom && git diff -- rust | bash scripts/unsafe-diff.sh -)
+            fi
+            python3 -B - <<'PY'
+          from pathlib import Path
+          p=Path('packages/Loom/Devkit/gpui/src/desktop/window.rs')
+          src=p.read_text()
+          assertion='const SOFTWARE_PACE: f64 = 1. / 30.;'
+          assert src.count(assertion)==1
+          p.write_text(src.replace(assertion,'const SOFTWARE_PACE: f64 = 1. / 60.;'))
+          PY
+            git -C packages/Loom diff --check
+            git -C packages/Loom diff --stat
+            target="$RUNNER_TEMP/proof/equal-$label.build"
+            if ! (cd packages/TelegramHost && python3 -B -c 'import build; print(build.window_library(4))') > "$target" 2>&1; then
+              tail -36 "$target"; exit 1
+            fi
+            tail -6 "$target"
+            git -C packages/Loom restore --worktree -- Devkit/gpui/src/desktop rust/runtime/src/page.rs rust/bridge/src/page.rs rust/render/gpui.rs
+            lib=packages/Loom/Devkit/gpui/target/release/libloom_gpui.so
+            test -s "$lib"
+            cp -L "$lib" "$folder/libloom_gpui.so"
+            (cd "$folder"; sha256sum Telegram libloom_gpui.so) |tee "$RUNNER_TEMP/proof/equal-$label.sha256"
+            LD_LIBRARY_PATH="$folder" ldd "$folder/Telegram" > "$RUNNER_TEMP/proof/equal-libs-$label.log"
+            if grep 'not found' "$RUNNER_TEMP/proof/equal-libs-$label.log"; then exit 1;fi
+          done
+          cmp "$RUNNER_TEMP/"{before,after}/Telegram
+          if cmp -s "$RUNNER_TEMP/"{before,after}/libloom_gpui.so; then exit 1; fi
+          df -h .
+      - name: Compare 5 pairs per reader mode at a 60 Hz control pace with upstream 6299 in both builds in the isolated offline account
+        timeout-minutes: 57
+        run: |
+          set -euo pipefail
+          test -f "$RUNNER_TEMP/after/Telegram"
+          uname -srm
+          lscpu |grep -E 'Architecture|^CPU\(s\)|Model name|Vendor ID'
+          ffmpeg -version|sed -n '1p'
+          envdir="$RUNNER_TEMP/matched-offline"
+          mkdir -m700 -p "$envdir"
+          timeout 3240 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/PairedArc.py" "$PWD/app" "$RUNNER_TEMP/before/Telegram" "$RUNNER_TEMP/after/Telegram" "$RUNNER_TEMP/proof/equal"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: spinner-host-deadline
+          path: ${{ runner.temp }}/proof
+          retention-days: 3
+          if-no-files-found: warn
