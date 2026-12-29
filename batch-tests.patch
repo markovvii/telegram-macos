@@ -1,0 +1,90 @@
+diff --git a/packages/ChatUI/Tests/ChatUITests/ChatLoomHistoryListSparseTests.swift b/packages/ChatUI/Tests/ChatUITests/ChatLoomHistoryListSparseTests.swift
+index 642971bf..c0fd4c41 100644
+--- a/packages/ChatUI/Tests/ChatUITests/ChatLoomHistoryListSparseTests.swift
++++ b/packages/ChatUI/Tests/ChatUITests/ChatLoomHistoryListSparseTests.swift
+@@ -160,6 +160,85 @@ final class ChatLoomHistoryListSparseTests: XCTestCase {
+     }
+ }
+ 
++extension ChatLoomHistoryListSparseTests {
++    func testSignalBatchWhenAnEditIsQueuedDuringAnInsert() throws {
++        try exerciseSignalBatch(.edit)
++    }
++
++    func testSignalBatchWhenAnotherMessageChanges() throws {
++        try exerciseSignalBatch(.other)
++    }
++
++    func testSignalBatchWhenTheNewRowDisappears() throws {
++        try exerciseSignalBatch(.remove)
++    }
++
++    private enum NextChange { case edit, other, remove }
++    private func exerciseSignalBatch(_ change: NextChange) throws {
++        UITestBootstrap.install()
++        let (list, view, width, _) = try Self.makeAttachedList()
++        view.structuralAnimation = 0.2
++        let original: [HostedRowItem] = (1 ... 40).map { StubRowItem(id: 41 - $0, height: 48) }
++        list.set(newestFirst: original, animated: false, drawnWidth: width)
++        let arrival = StubRowItem(id: 41, height: 54)
++        let edit = StubRowItem(id: 41, height: 54)
++        let other = StubRowItem(id: 40, height: 48)
++        let inserted: [HostedRowItem] = [arrival] + original
++        let revision = list.lastDrawnRevision
++        let frames = view.renderPasses
++        let afterClear = expectation(description: "edit and its cleanup reached the window")
++        let prior = view.onUpdate
++        view.onUpdate = { metrics in
++            view.onUpdate = prior
++            prior?(metrics)
++            DispatchQueue.main.async {
++                let current = view.runtime.value(of: "rows")?.asList ?? []
++                XCTAssertEqual(current.count, inserted.count)
++                XCTAssertGreaterThan(current.last.map(LoomTableRow.insertion) ?? 0, 0, "a queued publication can retire that signal")
++                XCTAssertEqual(list.lastDrawnRevision, revision + 1, "no dedicated clear between the two updates")
++                let oldOffset = list.scrollElement?.scrollOffset.y
++                let oldRevision = current.last.flatMap { LoomTableRow.identity($0)?.revision }
++                switch change {
++                case .edit:
++                    list.set(newestFirst: [edit] + original, animated: false, drawnWidth: width, morphing: [edit.stableId])
++                case .other:
++                    let updated: [HostedRowItem] = [arrival, other] + Array(original.dropFirst())
++                    list.set(newestFirst: updated, animated: false, drawnWidth: width, morphing: [other.stableId])
++                case .remove:
++                    list.set(newestFirst: original, animated: false, drawnWidth: width)
++                }
++                let after = view.runtime.value(of: "rows")?.asList ?? []
++                XCTAssertEqual(after.count, change == .remove ? original.count : inserted.count)
++                XCTAssertTrue(after.allSatisfy { LoomTableRow.insertion($0) == 0 })
++                XCTAssertEqual(after.filter(LoomTableRow.hasTransition).count, change == .remove ? 0 : 1)
++                if change == .edit {
++                    XCTAssertTrue(after.last.map(LoomTableRow.hasTransition) == true)
++                    XCTAssertNotEqual(oldRevision, after.last.flatMap { LoomTableRow.identity($0)?.revision })
++                }
++                if change == .other {
++                    XCTAssertTrue(after.dropLast().last.map(LoomTableRow.hasTransition) == true)
++                    XCTAssertEqual(oldRevision, after.last.flatMap { LoomTableRow.identity($0)?.revision })
++                }
++                if change != .remove {
++                    XCTAssertNotNil(oldOffset)
++                    XCTAssertEqual(list.scrollElement?.scrollOffset.y, oldOffset)
++                }
++                XCTAssertEqual(view.structuralAnimation, 0.2)
++                DispatchQueue.main.async { afterClear.fulfill() }
++            }
++        }
++        defer { view.onUpdate = prior }
++        list.set(newestFirst: inserted, animated: false, drawnWidth: width, inserted: [arrival.stableId])
++        wait(for: [afterClear], timeout: 3)
++        let settled = view.runtime.value(of: "rows")?.asList ?? []
++        XCTAssertEqual(settled.count, change == .remove ? original.count : inserted.count)
++        XCTAssertTrue(settled.allSatisfy { LoomTableRow.insertion($0) == 0 && !LoomTableRow.hasTransition($0) })
++        XCTAssertEqual(list.lastDrawnRevision - revision, change == .remove ? 2 : 3)
++        XCTAssertEqual(view.structuralAnimation, 0.2)
++        print("SIGNAL BATCH \(change) passes=\(view.renderPasses - frames) published=\(list.lastDrawnRevision - revision)")
++    }
++}
++
+ extension ChatHistoryMediaModeTests {
+     func testARefusedTextRowShowsTheFallbackUntilItCanBeDrawn() throws {
+         try cardContext { _, peer, interaction in
