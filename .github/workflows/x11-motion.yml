@@ -1,0 +1,77 @@
+name: Check X11 window movement in full Telegram without changing its size
+on:
+  push:
+    branches: [codex/qa28-x11-motion]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52521262491'
+  EXPECTED_CI: 13c413180cd1d8b48f309651961bf2096c4dbdc5
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: 32174598e41abb80c97dd31d35937c8f434c9b90
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Verify the sample build and its public source revisions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          proof="$RUNNER_TEMP/proof"
+          original="$RUNNER_TEMP/original"
+          mkdir -p "$proof" "$original"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n pending-window -D "$RUNNER_TEMP/receipt"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n release-telegram -D "$RUNNER_TEMP/archive"
+          tar --zstd -xf "$RUNNER_TEMP/archive/before.tar.zst" --no-same-owner -C "$original"
+          test -x "$original/Telegram"
+          (cd "$original"; sha256sum Telegram libloom_gpui.so) | tee "$proof/original.sha256"
+          cmp "$RUNNER_TEMP/receipt/before.sha256" "$proof/original.sha256"
+          cp "$RUNNER_TEMP/receipt/revisions" "$proof/input"
+          test "$(cat "$proof/input")" = "54832e309bee16c4ae5f01c141b98c4b36d2dbd7 8db26a48fea62d9f5cff6fd73783f1e74fdf487c 201099181a845c2ea828f7e6393e845cb884360c"
+          sha256sum MoveOnly.py > "$proof/drivers"
+          df -h .
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-psutil python3-xlib x11-xserver-utils python3-pil
+          command -v xprop
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Observe window movement with and without a busy message history
+        if: ${{ !cancelled() }}
+        timeout-minutes: 28
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          envdir="$RUNNER_TEMP/home-profile"
+          mkdir -m700 -p "$envdir"
+          for style in mixed; do
+            timeout 720 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+              PATH=/usr/bin:/bin /usr/bin/python3 -Bu "$PWD/MoveOnly.py" \
+              "$PWD/source" "$RUNNER_TEMP/original/Telegram" "$RUNNER_TEMP/original/Telegram" "$proof/$style" --rounds 1 --count 300 "--$style" --seconds 27 --rates 100
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: x11-motion
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
