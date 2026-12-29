@@ -1,0 +1,367 @@
+--- a/rust/bridge/Cargo.toml
++++ b/rust/bridge/Cargo.toml
+@@ -12,6 +12,7 @@
+ language-server = ["dep:loom-tools"]
+ 
+ [dependencies]
++rustix = { version = "=1.1.6", features = ["time", "thread"] }
+ loom-code-editor = { path = "../code-editor" }
+ loom-compiler = { path = "../compiler" }
+ loom-tools = { path = "../tools", optional = true }
+--- a/Devkit/gpui/Cargo.lock
++++ b/Devkit/gpui/Cargo.lock
+@@ -3306,6 +3306,7 @@
+  "loom-tiled-import",
+  "loom-vectors",
+  "loom-wire-bytes",
++ "rustix",
+ ]
+ 
+ [[package]]
+--- a/rust/runtime/src/lib.rs
++++ b/rust/runtime/src/lib.rs
+@@ -29,3 +29,74 @@
+ pub mod host;
+ pub mod environment;
+ pub mod page;
++
++#[doc(hidden)]
++pub mod history_probe {
++    use std::cell::{Cell, RefCell};
++    pub const STEP: usize = 0;
++    pub const ROW: usize = 1;
++    pub const CALLBACK: usize = 2;
++    pub const PREPARE: usize = 3;
++    pub const PERFORM: usize = 4;
++    pub const ARRANGE: usize = 5;
++    pub const SYNC: usize = 6;
++    pub const DRAW: usize = 7;
++
++    #[derive(Default)]
++    pub struct Totals {
++        pub stages: [[u64; 3]; 8],
++        pub bytes: usize,
++        pub covered: u64,
++        depth: u32,
++    }
++    thread_local! {
++        static CLOCK: Cell<Option<fn() -> u64>> = const { Cell::new(None) };
++        static DATA: RefCell<Totals> = RefCell::new(Totals::default());
++    }
++    pub fn begin(clock: fn() -> u64) -> bool {
++        if CLOCK.get().is_some() { return false; }
++        CLOCK.set(Some(clock));
++        true
++    }
++    pub fn end() -> Totals {
++        CLOCK.set(None);
++        DATA.with(|cell| cell.take())
++    }
++    pub fn in_row() -> bool {
++        CLOCK.get().is_some() && DATA.with(|cell| cell.borrow().depth != 0)
++    }
++    pub fn bytes(n: usize) {
++        DATA.with(|cell| cell.borrow_mut().bytes += n);
++    }
++    pub struct Span {
++        which: usize,
++        start: u64,
++        below: u64,
++        clock: fn() -> u64,
++    }
++    #[inline]
++    pub fn enter(which: usize) -> Option<Span> {
++        let clock = CLOCK.get()?;
++        let below = DATA.with(|cell| {
++            let mut data = cell.borrow_mut();
++            if which == ROW { data.depth += 1; }
++            data.covered
++        });
++        Some(Span { which, start: clock(), below, clock })
++    }
++    impl Drop for Span {
++        fn drop(&mut self) {
++            let elapsed = (self.clock)().saturating_sub(self.start);
++            DATA.with(|cell| {
++                let mut data = cell.borrow_mut();
++                if self.which == ROW { data.depth -= 1; }
++                let own = elapsed.saturating_sub(data.covered - self.below);
++                data.covered += own;
++                let row = &mut data.stages[self.which];
++                row[0] += 1;
++                row[1] += elapsed;
++                row[2] += own;
++            });
++        }
++    }
++}
+--- a/rust/bridge/src/lib.rs
++++ b/rust/bridge/src/lib.rs
+@@ -227,3 +227,149 @@
+ mod glass;
+ mod tiled;
+ mod gltf;
++
++mod history_probe {
++    use loom_runtime::{history_probe as meter, model::Value, session::{Input, Session}};
++    use std::{cell::{Cell, RefCell}, fmt::Write as _, io::Write as _};
++
++    use rustix::time::{ClockId, clock_gettime};
++    fn nanos(id: ClockId) -> u64 {
++        let t = clock_gettime(id);
++        t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
++    }
++    fn cpu() -> u64 { nanos(ClockId::ThreadCPUTime) }
++    fn wall() -> u64 { nanos(ClockId::Monotonic) }
++    const MARK: u8 = 1;
++    const CLEAR: u8 = 2;
++    const LIST: u8 = 3;
++    const READ: u8 = 4;
++    const RENDER: u8 = 5;
++    const PLACE: u8 = 6;
++    const SEND: u8 = 7;
++    const MEDIA: u8 = 8;
++    const LIMIT: u32 = 32768;
++    #[derive(Clone, Copy)]
++    struct Last { id: u64, revision: u64, kind: u8, at: u64, read: bool }
++    thread_local! {
++        static ENABLED: bool = rustix::thread::gettid().as_raw_nonzero().get() as u32 == std::process::id()
++            && std::env::var("LOOM_TIMING_ONLY").as_deref() == Ok("1")
++            && std::env::var("TG_OFFLINE_SEED_STRESS_PEER").as_deref() == Ok("8597704992")
++            && std::env::var_os("TG_OFFLINE_SEED_STRESS").is_some()
++            && std::env::var_os("TG_ISOLATED_PROFILE").is_some();
++        static LAST: Cell<Option<Last>> = const { Cell::new(None) };
++        static SEQ: Cell<u32> = const { Cell::new(0) };
++        static LINE: RefCell<String> = RefCell::new(String::with_capacity(400));
++    }
++    fn history_slot(s: &Session<'_>) -> Option<usize> {
++        let mut rows = None;
++        let mut flags = 0u8;
++        let v = s.values();
++        for (i, slot) in s.document().slots.iter().enumerate() {
++            match v.string(slot.name).ok()? {
++                "rows" => rows = Some(i),
++                "chromeHover" => flags |= 1,
++                "focusKeyframes" => flags |= 2,
++                "flights" => flags |= 4,
++                "senderLoading" => flags |= 8,
++                _ => {}
++            }
++        }
++        rows.filter(|_| flags.count_ones() >= 2)
++    }
++
++    fn field<'a>(fields: &[(&str, Input<'a>)], key: &str) -> Option<Input<'a>> {
++        fields.iter().find(|f| f.0 == key).map(|f| f.1)
++    }
++    // Verify a pure signal clear against the indexed old row. Generic updates,
++    // moves, missing indices and partial patches must never be labelled clear.
++    fn clears(s: &Session<'_>, rows: usize, op: Input<'_>) -> Option<bool> {
++        let Input::List([Input::Int(1), Input::Int(key), Input::Record(f), Input::Int(index)]) = op else { return None };
++        if f.len() != 5 || !matches!(field(f, "ins"), Some(Input::Int(0)))
++            || !matches!(field(f, "upd"), Some(Input::Null)) { return None; }
++        let Input::Int(k) = field(f, "k")? else { return None };
++        let Input::Int(rev) = field(f, "r")? else { return None };
++        let h = match field(f, "h")? {
++            Input::Int(i) => i as f64, Input::Double(n) => n, _ => return None,
++        };
++        let v = s.values();
++        let Value::List(items) = *s.state().get(rows)? else { return None };
++        let Value::Record(r) = *v.list(items).ok()?.get(usize::try_from(*index).ok()?)? else { return None };
++        let (names, data) = v.record(r).ok()?;
++        let old = |name: &str| names.iter().position(|&n| v.string(n).ok() == Some(name)).map(|n| data[n]);
++        Some(names.len() == 5 && k == *key && old("k") == Some(Value::Int(k))
++            && old("r") == Some(Value::Int(rev)) && v.double(old("h")?) == Some(h)
++            && (matches!(old("ins"), Some(Value::Int(n)) if n != 0) || old("upd") == Some(Value::Bool(true))))
++    }
++    fn marks(op: Input<'_>) -> bool {
++        let Input::List([Input::Int(0 | 1), _, Input::Record(f), ..]) = op else { return false };
++        matches!(field(f, "ins"), Some(Input::Int(n)) if n != 0) || matches!(field(f, "upd"), Some(Input::Bool(true)))
++    }
++    pub struct Request {
++        id: u64, kind: u8, source: u8, count: usize, start: u64, before: u64,
++        pub after: u64, pub read_bytes: usize,
++    }
++    pub fn begin(id: u64, s: &Session<'_>, request: &[Input<'_>]) -> Option<Request> {
++        if !ENABLED.with(|v| *v) || SEQ.get() > LIMIT { return None; }
++        if !matches!(request.first(), Some(Input::Text("send" | "read" | "render" | "place" | "mediaChanged"))) {
++            return None;
++        }
++        let rows = history_slot(s)?;
++        let (kind, count) = match request {
++            [Input::Text("send"), _, Input::List([Input::Int(7), Input::Int(slot), Input::Null, _, Input::List(ops), ..]), ..]
++                if *slot == rows as i64 => {
++                    let kind = if !ops.is_empty() && ops.iter().all(|&op| clears(s, rows, op) == Some(true)) {
++                        CLEAR
++                    } else if ops.iter().any(|&op| marks(op)) { MARK } else { LIST };
++                    (kind, ops.len())
++                }
++            [Input::Text("read"), Input::Int(slot)] if *slot == rows as i64 => (READ, 0),
++            [Input::Text("render"), ..] => (RENDER, 0),
++            [Input::Text("place"), ..] => (PLACE, 0),
++            [Input::Text("send"), ..] => (SEND, 0),
++            [Input::Text("mediaChanged"), ..] => (MEDIA, 0),
++            _ => return None,
++        };
++        if !meter::begin(cpu) { return None; }
++        let before = s.revision();
++        let mut source = 0;
++        // A follow-up is an association, not a causal attribution. Require the
++        // same page, same revision and the normal publishList read before render.
++        if let Some(mut last) = LAST.take()
++            && last.id == id && last.revision == before && wall().saturating_sub(last.at) <= 100_000_000
++        {
++            if kind == READ {
++                source = last.kind;
++                last.read = true;
++                LAST.set(Some(last));
++            } else if last.read && matches!(kind, RENDER | PLACE) {
++                source = last.kind;
++            }
++        }
++        Some(Request { id, kind, source, count, start: cpu(), before, after: before, read_bytes: 0 })
++    }
++    impl Drop for Request {
++        fn drop(&mut self) {
++            let elapsed = cpu().saturating_sub(self.start);
++            let data = meter::end();
++            let stamp = wall();
++            if self.kind <= LIST && self.after != self.before {
++                LAST.set(Some(Last { id: self.id, revision: self.after, kind: self.kind, at: stamp, read: false }));
++            }
++            let seq = SEQ.get() + 1;
++            SEQ.set(seq);
++            if seq > LIMIT {
++                let _ = std::io::stderr().lock().write_all(b"\n[engine-clock-limit]\n");
++                return;
++            }
++            LINE.with(|cell| {
++                let mut out = cell.borrow_mut();
++                out.clear();
++                let _ = write!(out, "\n[engine-clock] {} {} {} {} {} {} {} {}",
++                    seq, stamp, self.kind, self.source, self.count, self.read_bytes, data.bytes, elapsed);
++                for [n, sum, own] in data.stages { let _ = write!(out, " {n} {sum} {own}"); }
++                out.push('\n');
++                let _ = std::io::stderr().lock().write_all(out.as_bytes());
++            });
++        }
++    }
++}
+--- a/rust/bridge/src/page/state.rs
++++ b/rust/bridge/src/page/state.rs
+@@ -156,6 +156,7 @@
+             let snap = live.page.snapshot().ok()?;
+             let session = snap.session;
+             let before = session.revision();
++            let mut history_sample = crate::history_probe::begin(id, session, request);
+             let mut drop_result = None;
+             let mut pointer_result = None;
+             let mut flights = frame::Writer(Vec::new());
+@@ -242,6 +243,7 @@
+                             0,
+                         )?;
+                     }
++                    if let Some(t) = &mut history_sample { t.read_bytes = out.0.len(); }
+                     return Some(out.0);
+                 }
+                 [Input::Text(mode @ ("eval" | "evalShared" | "evalProfile")), index, args] => {
+@@ -796,7 +798,11 @@
+                                 return Ok(());
+                             }
+                             let events = asked.into_iter().chain([command]).collect();
+-                            let edits = s.step_at(now, events, hosted, tracing, (positions.is_some() || record.is_some()) && current)?;
++                            let edits = {
++                                use loom_runtime::history_probe as meter;
++                                let _timer = meter::enter(meter::STEP);
++                                s.step_at(now, events, hosted, tracing, (positions.is_some() || record.is_some()) && current)?
++                            };
+                             if let Some((_, count, resolved)) = &mut positions {
+                                 let expected = ops.len() + ops.iter().filter(|op| matches!(op, ListOp::Move { .. })).count();
+                                 if current && edits.len() == expected {
+@@ -829,6 +835,7 @@
+                 _ => return None,
+             }
+             let session = live.page.snapshot().ok()?.session;
++            if let Some(t) = &mut history_sample { t.after = session.revision(); }
+             if profile {
+                 let mut out = frame::Writer(Vec::new());
+                 #[cfg(feature = "language-server")]
+--- a/rust/bridge/src/page/library.rs
++++ b/rust/bridge/src/page/library.rs
+@@ -308,6 +308,8 @@
+         if self.leased.lock().map_err(|_| Error::PageFault)?.contains(&row) { return Ok(()) }
+         let mut w = Writer(Vec::new());
+         w.u32(node).and_then(|_| w.put(&row.to_le_bytes())).and_then(|_| w.value(values, key, 0)).and_then(|_| w.value(values, item, 0)).ok_or(Error::Limit("host row"))?;
++        use loom_runtime::history_probe as meter;
++        let _prepare = meter::enter(meter::PREPARE);
+         if asker.ask_with(super::host::ROW_PREPARE, &mut w.0, |reply| (reply == [1]).then_some(())).is_none() { return Err(Error::InvalidReference) }
+         self.leased.lock().map_err(|_| Error::PageFault)?.insert(row);
+         Ok(())
+@@ -315,6 +317,8 @@
+ 
+     fn resolve(&self, name: &str, args: &[Value], call: &mut LibraryCall<'_, '_>) -> Result<()> {
+         if self.asker.is_some() {
++            use loom_runtime::history_probe as meter;
++            let _row = if matches!(name, "app.rowData" | "rowData") { meter::enter(meter::ROW) } else { None };
+             return self.ask(FUNCTION, |w| w.string(name), args, call);
+         }
+         let limit = || Error::Limit("host library batch");
+--- a/rust/bridge/src/page/host.rs
++++ b/rust/bridge/src/page/host.rs
+@@ -477,11 +477,17 @@
+             (id, len)
+         });
+         let mut guard = FastGuard { request, into: None, active: true };
++        use loom_runtime::history_probe as meter;
++        let row_callback = kind == FUNCTION && meter::in_row();
++        let callback = if row_callback { meter::enter(meter::CALLBACK) } else { None };
+         (self.call)(self.host, kind, id, len);
++        drop(callback);
+         guard.active = false;
+         let mut slot = FAST_ASKS.with(|cell| cell.borrow_mut().active.pop())?;
+         std::mem::swap(&mut slot.request, guard.request);
+-        let out = slot.reply().and_then(parse);
++        let answer = slot.reply();
++        if row_callback { meter::bytes(answer.map_or(0, |b| b.len())); }
++        let out = answer.and_then(parse);
+         slot.request.clear();
+         if slot.reply_heap.capacity() > FAST_MAX_RETAIN {
+             slot.reply_heap = Vec::new();
+--- a/rust/runtime/src/page.rs
++++ b/rust/runtime/src/page.rs
+@@ -1554,6 +1554,7 @@
+         surface: Surface,
+         host: &mut (impl TextHost + AccessHost),
+     ) -> Result<Snapshot<'_, 'doc>> {
++        let _perform = crate::history_probe::enter(crate::history_probe::PERFORM);
+         self.layout.draws_frame = self.framed_at != Some(surface.now);
+         self.framed_at = Some(surface.now);
+         self.layout.answers.is_paused = surface.layout_only;
+@@ -4814,6 +4815,7 @@
+     }
+ 
+     fn draw(&mut self, surface: Surface) -> Result<()> {
++        let _draw = crate::history_probe::enter(crate::history_probe::DRAW);
+         let pause_loops = match &self.loop_pause {
+             LoopPause::FollowWindow => crate::display::PauseLoops::FollowWindow,
+             LoopPause::None => crate::display::PauseLoops::None,
+--- a/rust/runtime/src/session/appearance.rs
++++ b/rust/runtime/src/session/appearance.rs
+@@ -177,6 +177,7 @@
+         host: &mut impl TextHost,
+         proposal: Size,
+     ) -> Result<()> {
++        let _arrange = crate::history_probe::enter(crate::history_probe::ARRANGE);
+         self.project(|session| {
+             layout.show(session, host, proposal)?;
+             if session.has_appearance {
+--- a/rust/runtime/src/layout/page.rs
++++ b/rust/runtime/src/layout/page.rs
+@@ -1927,6 +1927,7 @@
+     }
+ 
+     fn sync_with_bounds(&mut self, session: &Session<'_>, bounds: bool) -> Result<()> {
++        let _sync = crate::history_probe::enter(crate::history_probe::SYNC);
+         self.game_queries = session.game_queries();
+         self.physics_trust = session.trust();
+         self.physics_heard = session.heard();
