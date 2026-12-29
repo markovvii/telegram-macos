@@ -83,12 +83,14 @@ test "numeric counts render without host strings" {
 test "raw tags are measured in the document: emoji, title and count widths" {
     set(width: 900, panel: ["isPremium": true, "unlock": ["lock": "", "lockW": 24, "lockH": 24], "addTags": ["chevron": "", "chevronW": 7, "chevronH": 12],
         "tags": [
-            ["key": "1", "title": "Work", "titled": true, "count": 3, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""],
+            ["key": "1", "frameKey": "icon.9", "title": "Work", "titled": true, "count": 3, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""],
             ["key": "2", "title": "", "titled": false, "count": 0, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""]
         ]])
     expect(element("tag.1").frame.width == 30 + searchTagTextSize("Work")[0] + 5 + searchTagTextSize("3")[0] + 10)
     expect(element("tag.2").frame.width == 30)
     expect(searchTagChip(panel, panel.tags[0]).countX == 31 + searchTagTextSize("Work")[0])
+    expect(searchTagChip(panel, panel.tags[0]).emoji == "frames:icon.9:still")
+    expect(searchTagChip(panel, panel.tags[1]).emoji == "searchtag:2")
     expect(searchTagChip(panel, panel.tags[1]).count == "")
     expect(!element("premium").exists && !element("unlock").exists)
 }
