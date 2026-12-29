@@ -1,0 +1,98 @@
+name: Test the existing ChatHistoryModel accessor before and after the message menu change
+on:
+  push:
+    branches: [codex/qa28-qualified-label]
+permissions:
+  contents: read
+env:
+  SOURCE: d9774638ac3a87e4c0dcfa4655aee0871343a209
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  drive:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      LOOM_HOST_AVX2: 0
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      LOOM_SWIFT_FLAGS: -j 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Run project checks twice on the same snapshot
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          mkdir -p "$RUNNER_TEMP/driver"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          git submodule status packages/Loom tools/agent-harness
+          test -d tools/agent-harness/Packages
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = 28f4c12ce769e84a6045f62d198388edc10147b9
+          check() {
+            local side="$1" test="$2" rc=0
+            shift 2
+            python3 -B "tools/$test" "$@" > "$RUNNER_TEMP/driver/$test-$side.txt" 2>&1 || rc=$?
+            echo "$rc" > "$RUNNER_TEMP/driver/$test-$side.rc"
+            echo "$test $side $rc"
+            if test "$rc" != 0; then tail -20 "$RUNNER_TEMP/driver/$test-$side.txt" |cut -c1-190; fi
+          }
+          for side in before after;do
+            if test "$side" = after;then
+              git apply --index ../checks/backend.patch ../checks/examples.patch
+              git diff --cached --check
+              git diff --cached --stat
+            fi
+            check "$side" l10n gen --check --check-translations
+            check "$side" lint-deps
+            if test "$side" = after;then check "$side" tgprecommit;fi
+            for name in lint-skin-coverage lint-skin-branches lint-swift-size; do check "$side" "$name" --ci; done
+          done
+          for name in l10n lint-deps lint-skin-coverage lint-skin-branches lint-swift-size; do
+            test "$(cat "$RUNNER_TEMP/driver/$name-after.rc")" -le "$(cat "$RUNNER_TEMP/driver/$name-before.rc")"
+            if test "$(cat "$RUNNER_TEMP/driver/$name-after.rc")" != 0;then
+              diff -u <(sed -E 's/[0-9]+\.[0-9]+ s/TIME s/g' "$RUNNER_TEMP/driver/$name-before.txt") <(sed -E 's/[0-9]+\.[0-9]+ s/TIME s/g' "$RUNNER_TEMP/driver/$name-after.txt")
+            fi
+          done
+          cat "$RUNNER_TEMP/driver/tgprecommit-after.txt" |head -40
+          if test "$(cat "$RUNNER_TEMP/driver/tgprecommit-after.rc")" != 0; then
+            test "$(grep -c '^FAIL ' "$RUNNER_TEMP/driver/tgprecommit-after.txt")" -eq 1
+            grep -q '^FAIL  localization accessors' "$RUNNER_TEMP/driver/tgprecommit-after.txt"
+            test "$(cat "$RUNNER_TEMP/driver/l10n-before.rc")" != 0
+            cmp "$RUNNER_TEMP/driver/l10n-before.txt" "$RUNNER_TEMP/driver/l10n-after.txt"
+            expected=packages/ChatHistoryModel/Tests/ChatHistoryModelTests/Strings+ChatHistoryModelTests.swift
+            git diff --cached --exit-code -- "$expected"
+            # Keep the stock test bound to the exact same string through its imported module.
+            git apply --reverse --index ../checks/examples.patch ../checks/backend.patch
+            git diff --cached --exit-code
+            test ! -f "$expected"
+            file=packages/ChatHistoryModel/Tests/ChatHistoryModelTests/ChatHistoryEntrySortTests.swift
+            test "$(grep -cF '[L.chatHistory.diceWonYou(win)]' "$file")" = 1
+            sed -i 's/\[L\.chatHistory\.diceWonYou(win)\]/[ChatHistoryModel.L.chatHistory.diceWonYou(win)]/' "$file"
+            git diff --check
+            git diff -- "$file"
+            git add -- "$file"
+            check dice tgprecommit
+            test "$(cat "$RUNNER_TEMP/driver/tgprecommit-dice.rc")" = 0
+            git restore --staged -- "$file"
+            git apply --index ../checks/backend.patch ../checks/examples.patch
+            check adjusted tgprecommit
+            test "$(cat "$RUNNER_TEMP/driver/tgprecommit-adjusted.rc")" = 0
+            echo '::warning::Stock and candidate both requested a test-only duplicate of the existing string. Only the validation job qualifies the module.'
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qualified-label
+          path: |
+            ${{ runner.temp }}/driver/
+          retention-days: 3
