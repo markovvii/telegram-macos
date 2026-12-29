@@ -1,0 +1,149 @@
+diff --git a/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift b/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
+index 344ef724..7ef181c8 100644
+--- a/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
++++ b/packages/ChatUI/Sources/ChatUI/ChatCompactTextItem.swift
+@@ -1666,14 +1666,9 @@ final class ChatCompactTextItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
+     override var accessibilityHelp: String? { spokenRow?.spoken.help }
+ 
+     override var accessibilityCustomActions: [PlatformAccessibilityAction]? {
+-        guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
+-        let actions = spoilerActions + drawnActions([(webpageLayout?.action_text, "webpage:action"), (showMoreText?.text.value.string, "richtext:showMore")],
+-                                                    markup: markup, comments: chrome.comments) { [weak self] in self?.activate($0) ?? false }
+-        guard ChatMessageEligibility.allowsPrivateReply(message, accountPeerId: context.peerId),
+-              chatInteraction.presentation.canReplyInRestrictedMode, !chatInteraction.isLogInteraction else { return actions }
+-        return actions + [PlatformAccessibilityAction(L.voiceOver.messageContextReply, perform: { [weak self] in
+-            self?.replyAction() ?? false
+-        })]
++        let actions = drawnActions([(webpageLayout?.action_text, "webpage:action"), (showMoreText?.text.value.string, "richtext:showMore")],
++                                   markup: markup, comments: chrome.comments) { [weak self] in self?.activate($0) ?? false }
++        return messageActions(actions) { !chatInteraction.isLogInteraction && allowsReply($0) }
+     }
+ }
+ 
+diff --git a/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift b/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift
+index 9f63ec4d..eddde974 100644
+--- a/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift
++++ b/packages/ChatUI/Sources/ChatUI/ChatMessageMenuItems.swift
+@@ -298,11 +298,12 @@ func messageTextRange(of range: NSRange, in shown: ChatTextValue, message: Messa
+     return NSMakeRange(lower, location - lower)
+ }
+ 
++func canOpenChatMenu(for message: Message, interaction: ChatInteraction) -> Bool {
++    !interaction.interactionContext.isFrozen && (message.id.namespace != Namespaces.Message.Local || !ChatCompactTextEntry.typingDraft(message))
++}
++
+ public func chatMenuItems(for message: Message, entry: ChatHistoryEntry?, textLayout: (ChatDrawnSelectableText?, LinkType?)?, chatInteraction: ChatInteraction, useGroupIfNeeded: Bool = true, fromAdPromo: Bool = false, source: ChatMenuItemSource = .general) -> Signal<[ContextMenuItem], NoError> {
+-    if chatInteraction.interactionContext.isFrozen { return .complete() }
+-    if message.id.namespace == Namespaces.Message.Local, message.attributes.contains(where: { $0 is TypingDraftMessageAttribute }) {
+-        return .complete()
+-    }
++    guard canOpenChatMenu(for: message, interaction: chatInteraction) else { return .complete() }
+ 
+     let translationOrigin = messageTranslationAnalyticsContext(message, chatInteraction: chatInteraction)
+     let selectedIds = chatInteraction.presentation.selectionState?.selectedIds
+diff --git a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+index d6edbac2..5f580802 100644
+--- a/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
++++ b/packages/ChatUI/Sources/ChatUI/Compact/ChatCompactMediaChrome.swift
+@@ -79,13 +79,10 @@ extension ChatHistoryMessageRow {
+ 
+     var spoilerActions: [PlatformAccessibilityAction] {
+         hiddenSpoiler.map { id in [PlatformAccessibilityAction(L.textView.transformSpoiler) { [weak chatInteraction] in
+-            chatInteraction?.revealSpoiler(id)
+-            return chatInteraction != nil
++            chatInteraction?.revealSpoiler(id) != nil
+         }] } ?? []
+     }
+-}
+ 
+-extension ChatHistoryMessageRow {
+     func drawnActions(_ buttons: [(String?, String)] = [], markup: ChatCompactChrome.Markup?, comments: ChatCompactChrome.Comments?, press: @escaping (String) -> Bool) -> [PlatformAccessibilityAction] {
+         guard chatInteraction.mode != .preview, chatInteraction.presentation.selectionState == nil else { return [] }
+         let keys = (markup?.rows ?? []).enumerated().flatMap { row, buttons in buttons.enumerated().map { (Optional($0.element.source.button.title.fixed), "markup:\(row):\($0.offset)") } }
+@@ -96,19 +93,20 @@ extension ChatHistoryMessageRow {
+             return true
+         }] } ?? [])
+     }
+-}
+ 
+-extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+-    func menuAndReplyActions(checkPrivateReply: Bool = true) -> [PlatformAccessibilityAction]? {
+-        guard chatInteraction.presentation.selectionState == nil else { return nil }
+-        var actions = spoilerActions + drawnActions(markup: markup, comments: comments) { [weak self] in self?.activate($0) ?? false } + [PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
+-            guard let self else { return false }
+-            if let view { return view.accessibilityPerformShowMenu() }
+-            guard let list = (chatHistory?.surface as? ChatLoomHistoryListHost)?.list,
+-                  let key = list.drawnKey(for: self), list.item(for: key) === self else { return false }
+-            return list.interaction.native?.showMenu(key: key) ?? false
+-        }]
+-        if chatInteraction.presentation.canReplyInRestrictedMode, !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply(parent, accountPeerId: context.peerId) {
++    func messageActions(_ drawn: [PlatformAccessibilityAction], canReply: (Message) -> Bool) -> [PlatformAccessibilityAction]? {
++        guard let message, chatInteraction.presentation.selectionState == nil else { return nil }
++        var actions = spoilerActions + drawn
++        if canOpenChatMenu(for: message, interaction: chatInteraction) {
++            actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextOpenMessageMenu) { [weak self] in
++                guard let self else { return false }
++                if let view { return view.accessibilityPerformShowMenu() }
++                guard let list = (chatHistory?.surface as? ChatLoomHistoryListHost)?.list,
++                      let key = list.drawnKey(for: self), list.item(for: key) === self else { return false }
++                return list.interaction.native?.showMenu(key: key) ?? false
++            })
++        }
++        if chatInteraction.presentation.canReplyInRestrictedMode, canReply(message) {
+             actions.append(PlatformAccessibilityAction(L.voiceOver.messageContextReply) { [weak self] in
+                 self?.historyRowActions.reply() ?? false
+             })
+@@ -118,6 +116,11 @@ extension ChatCompactMediaChromeRow where Self: HostedRowItem {
+ }
+ 
+ extension ChatCompactMediaChromeRow {
++    func menuAndReplyActions(checkPrivateReply: Bool = true) -> [PlatformAccessibilityAction]? {
++        let actions = drawnActions(markup: markup, comments: comments) { [weak self] in self?.activate($0) ?? false }
++        return messageActions(actions) { !checkPrivateReply || ChatMessageEligibility.allowsPrivateReply($0, accountPeerId: context.peerId) }
++    }
++
+     var firstMessage: Message? { parent }
+     var historyChannelCommentButton: Bool? { nil }
+     var forwardHeader: ChatCompactForward.Header? { nil }
+diff --git a/packages/ChatUI/Sources/ChatUI/Compact/ChatLoomDrawnRowNative.swift b/packages/ChatUI/Sources/ChatUI/Compact/ChatLoomDrawnRowNative.swift
+index edba0d21..6c074ef8 100644
+--- a/packages/ChatUI/Sources/ChatUI/Compact/ChatLoomDrawnRowNative.swift
++++ b/packages/ChatUI/Sources/ChatUI/Compact/ChatLoomDrawnRowNative.swift
+@@ -1169,10 +1169,8 @@ final class ChatLoomDrawnRowNative {
+     func performAccessibilityAction(key: Int, index: Int) {
+         guard let actions = actionHandlers[key], index >= 0, index < actions.count else { return }
+         let action = actions[index]
+-        if action.name == L.voiceOver.messageContextOpenMessageMenu {
++        if !action.perform(), host?.isAttached == true, action.name == L.voiceOver.messageContextOpenMessageMenu {
+             _ = showMenu(key: key)
+-        } else {
+-            _ = action.perform()
+         }
+     }
+ 
+@@ -1533,19 +1531,13 @@ final class ChatLoomDrawnRowNative {
+ 
+     private func linkActions(_ item: any ChatHistoryMessageRow) -> [PlatformAccessibilityAction] {
+         guard let layout = (item as? ChatLoomHistoryServiceItem)?.serviceText as ChatDrawnSelectableText? ?? (item as? ChatCompactTextItem)?.linkText else { return [] }
+-        var result: [PlatformAccessibilityAction] = []
+-        var seen: Set<String> = []
+-        let label = item.accessibilityLabel
+-        for (range, value) in layout.value.linkRuns where range.length > 0 && (item.hiddenSpoiler == nil || !layout.value.spoilerRanges.contains(where: { NSIntersectionRange($0, range).length > 0 })) {
+-            guard let text = layout.value.substring(range), text != label, !seen.contains(text) else { continue }
+-            seen.insert(text)
+-            result.append(PlatformAccessibilityAction(text, perform: { [weak layout] in
+-                guard let layout else { return false }
+-                layout.interactions.processURL(value)
+-                return true
+-            }))
++        var seen: Set<String> = item.accessibilityLabel.map { [$0] } ?? []
++        return layout.value.linkRuns.compactMap { range, value in
++            guard range.length > 0, item.hiddenSpoiler == nil || !layout.value.spoilerRanges.contains(where: { NSIntersectionRange($0, range).length > 0 }),
++                  let text = layout.value.substring(range), seen.insert(text).inserted else { return nil }
++            let title = text == L.voiceOver.messageContextOpenMessageMenu ? "\(L.inApp.linksOpenLink) — \(text)" : text
++            return PlatformAccessibilityAction(title) { [weak layout] in layout?.interactions.processURL(value) != nil }
+         }
+-        return result
+     }
+ 
+     private func arrow(_ reveal: ChatLoomDrawnReveal, item: any ChatHistoryMessageRow, size: CGSize) -> Value? {
