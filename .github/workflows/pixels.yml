@@ -1,0 +1,87 @@
+name: Verify visible history content on the measured Linux Release binary
+on:
+  push:
+    branches: [codex/qa28-check-history-pixels]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 32174598e41abb80c97dd31d35937c8f434c9b90
+  BUILD: '52460876251'
+  EXPECTED_CI: 348cd4899a23c72e2f567a49ec5f76b28730944e
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 198
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          sparse-checkout: tools/stress-chat
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends python3-psutil libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          rustup default stable
+          rustc --version && cargo --version
+      - name: Verify the full application and its engine library from the original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          proof="$RUNNER_TEMP/proof"
+          original="$RUNNER_TEMP/original"
+          mkdir -p "$proof" "$original"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "history-stages-release" -D "$RUNNER_TEMP/receipt"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "release-stages-probe" -D "$RUNNER_TEMP/archive"
+          test -s "$RUNNER_TEMP/archive/before.tar.zst"
+          tar --zstd -xf "$RUNNER_TEMP/archive/before.tar.zst" --no-same-owner -C "$original"
+          test -x "$original/Telegram"
+          (cd "$original"; sha256sum Telegram libloom_gpui.so) | tee "$proof/original.sha256"
+          cmp "$RUNNER_TEMP/receipt/before.sha256" "$proof/original.sha256"
+          printf '%s %s\n' "$SOURCE" "$EXPECTED_CI" > "$proof/revisions"
+          df -h .
+      - name: Compare the default stress mode with the mixed renderer
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          base="$RUNNER_TEMP/original"
+          next="$RUNNER_TEMP/original"
+          envdir="$RUNNER_TEMP/empty"
+          mkdir -m700 -p "$proof" "$envdir"
+          test -x "$base/Telegram" && test -x "$next/Telegram"
+          function measure_history() {
+            local style="$1"
+            shift
+            timeout 970 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+              PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/HistoryPixels.py" \
+              "$PWD/app" "$base/Telegram" "$next/Telegram" "$proof/$style" --rounds 1 --count 300 "--$style" --seconds 8 --rates "$@"
+          }
+          measure_history hard 100
+          measure_history mixed 100
+          measure_history text 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: check-history-pixels
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
