@@ -1,0 +1,77 @@
+name: Check the Windows launcher in a path with spaces and non-ASCII characters
+on:
+  push:
+    branches: [codex/qa28-launch-folder]
+permissions:
+  contents: read
+jobs:
+  arguments:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Check that the isolated profile and executable are selected
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = Join-Path $env:RUNNER_TEMP 'Тест & game!'
+          $root = Join-Path $base 'Папка Telegram'
+          $data = Join-Path $base 'Локальные данные'
+          $env:PROBE = Join-Path $base 'proof.txt'
+          New-Item -ItemType Directory $root,$data | Out-Null
+          $cmd = Join-Path $root 'Start-Telegram.cmd'
+          $exe = Join-Path $root 'Telegram.exe'
+          $test = Join-Path $base 'Args.cs'
+          $lines = @'
+          @echo off
+          setlocal DisableDelayedExpansion
+          if not defined LOCALAPPDATA goto :badProfile
+          if not exist "%~dp0Telegram.exe" goto :missing
+          pushd "%~dp0" || goto :missing
+          start "" "%~dp0Telegram.exe" --production --root "%LOCALAPPDATA%\TelegramLoomTest\1ab8929f"
+          if errorlevel 1 goto :failed
+          popd
+          exit /b 0
+          
+          :failed
+          popd
+          echo The app could not start. Extract the entire folder and try again.
+          pause
+          exit /b 1
+          
+          :missing
+          echo Please extract the entire ZIP and run this file next to Telegram.exe.
+          pause
+          exit /b 2
+          
+          :badProfile
+          echo No local Windows profile. Please use a regular Windows account.
+          pause
+          exit /b 3
+          '@
+          [IO.File]::WriteAllText($cmd, $lines.Replace("`r","").Replace("`n","`r`n") + "`r`n", [Text.Encoding]::ASCII)
+          if ((Get-FileHash $cmd -Algorithm SHA256).Hash -ine 'd961b96ddb4d6b58249d736a8e8e1f2b0d135e8ee8a48c1d1a8c063836083f0d') { throw 'Launcher changed' }
+          @'
+          using System;
+          using System.IO;
+          class Args {
+              static int Main(string[] args) {
+                  File.WriteAllLines(Environment.GetEnvironmentVariable("PROBE"), new string[]{
+                      Environment.CurrentDirectory, System.Reflection.Assembly.GetExecutingAssembly().Location,
+                      args.Length.ToString(), args[0], args[1], args[2]
+                  });
+                  return 0;
+              }
+          }
+          '@ | Set-Content -Encoding utf8 -LiteralPath $test
+          $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /target:winexe "/out:$exe" $test
+          if ($LASTEXITCODE) { exit 1 }
+          $env:LOCALAPPDATA = $data
+          & $cmd
+          if ($LASTEXITCODE) { exit 1 }
+          for ($i=0; $i -lt 100 -and !(Test-Path -LiteralPath $env:PROBE); ++$i) { Start-Sleep -Milliseconds 80 }
+          $result = [IO.File]::ReadAllLines($env:PROBE)
+          $expected = @($root,$exe,'3','--production','--root', (Join-Path $data 'TelegramLoomTest\1ab8929f'))
+          if (($result -join '|') -cne ($expected -join '|')) { $result; throw 'Unexpected application arguments' }
+          if (Get-ChildItem -LiteralPath $data -Force) { throw 'Unexpected profile writes' }
+          "Launched exactly the expected executable with three arguments. No account data was used."
