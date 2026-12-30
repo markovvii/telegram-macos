@@ -1,0 +1,108 @@
+diff --git a/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift b/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift
+index c394d1a70..0afbbf55d 100644
+--- a/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift
++++ b/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift
+@@ -1,4 +1,3 @@
+-import InputDataUI
+ import TelegramTheme
+ import LoomCompiler
+ import LoomCore
+@@ -10,13 +9,13 @@ import XCTest
+ 
+ struct KeyboardList {
+     let keys: [String], view: LoomView, scroll: Element, topInset: CGFloat
+-    init(selected: Int, height: CGFloat, topInset: CGFloat = 0, swipeable: Bool = false) throws {
++    init(selected: Int, height: CGFloat, topInset: CGFloat = 0, swipeable: Bool = false, pinnedCount: Int = 2) throws {
+         let keys = (1...30).map { "chat-\($0)" }; self.keys = keys; self.topInset = topInset
+         let url = try XCTUnwrap(Bundle.module.url(forResource: "chatlist.list", withExtension: "loomb", subdirectory: "Loom"))
+         let document = try Document(data: try LoomScreenBuild.binary(at: url, profile: .telegram))
+         let rows: [Value] = keys.enumerated().map { i, key in .record(["id": .string(key), "kind": .string("chat"), "title": .string(key), "next": .string(i + 1 < keys.count ? keys[i + 1] : ""), "swipe": swipeable ? .record(["topic": true]) : .null]) }
+         let libraries = LoomTelegramLibraries.registry()
+-        libraries.implementSource("chats.dialogRows") { _, _, update in update(.record(["head": .list([.record(["id": .string("space"), "kind": .string("space")])]), "pinned": .list(Array(rows.prefix(2))), "rest": .list(Array(rows.dropFirst(2)))])); return {} }
++        libraries.implementSource("chats.dialogRows") { _, _, update in update(.record(["head": .list([.record(["id": .string("space"), "kind": .string("space")])]), "pinned": .list(Array(rows.prefix(pinnedCount))), "rest": .list(Array(rows.dropFirst(pinnedCount)))])); return {} }
+         var context = LoomUIContext(theme: .telegram(theme.colors, nextIcon: nil), localize: { $0 == "ChatList.Swiping.Mute" ? "Mute" : $0 }); context.libraries = libraries
+         view = LoomView(document: document, context: context, initialState: ["selected": .string(keys[selected - 1]), "spaceHeight": .double(Double(topInset))], frame: NSRect(x: 0, y: 0, width: 380, height: height), trust: .app)
+         view.hostedViewsFollowScroll = true; view.updateNow()
+@@ -28,21 +27,20 @@ struct KeyboardList {
+         view.runtime.set("rows", .record(["head": .list([]), "pinned": .list([]), "rest": .list([row])]))
+         view.updateNow()
+     }
+-    func move(_ direction: Int, wraps: Bool) throws -> String {
+-        let key = ChatListKeyboardSelection.move(rows: keys, selected: view.runtime.value(of: "selected")?.asString, direction: direction, wraps: wraps, in: view, topInset: topInset) { view.runtime.set("selected", .string($0)); return $0 }
+-        view.updateNow(); return try XCTUnwrap(key)
+-    }
+     func scrollTo(_ offset: CGFloat) {
+         view.scroll(scroll, toOffset: offset, animated: false)
+         view.updateNow()
+     }
+     func expectMove(_ direction: Int, wraps: Bool = true, to row: Int, offset: CGFloat, file: StaticString = #filePath, line: UInt = #line) throws {
+-        XCTAssertEqual(try move(direction, wraps: wraps), "chat-\(row)", file: file, line: line)
++        let key = ChatListKeyboardSelection.move(rows: keys, selected: view.runtime.value(of: "selected")?.asString, direction: direction, wraps: wraps, in: view, topInset: topInset) { view.runtime.set("selected", .string($0)); return $0 }
++        view.updateNow()
++        XCTAssertEqual(try XCTUnwrap(key), "chat-\(row)", file: file, line: line)
+         XCTAssertEqual(scroll.scrollOffset.y, offset, file: file, line: line)
+     }
+-    func expectReveal(_ row: Int, after previous: Int? = nil, offset: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+-        ChatListKeyboardSelection.reveal("chat-\(row)", in: view, topInset: topInset, highlightDirection: previous.map { row > $0 ? 1 : -1 }, previous: previous.map { "chat-\($0)" })
++    func expectReveal(_ row: Int, after previous: Int? = nil, step: Int? = nil, offset: CGFloat, bottomIfAway: CGFloat = 0, file: StaticString = #filePath, line: UInt = #line) {
++        ChatListKeyboardSelection.reveal("chat-\(row)", in: view, topInset: topInset, highlightStep: step, previous: previous.map { "chat-\($0)" },
++            onScrolledAway: { view.setScrollInsets(top: 0, bottom: $0 ? bottomIfAway : 0) })
+         view.updateNow()
+-        XCTAssertEqual(scroll.scrollOffset.y, offset, file: file, line: line)
++        XCTAssertEqual(scroll.scrollOffset.y, offset, "chat-\(row)", file: file, line: line)
+     }
+ }
+diff --git a/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift b/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
+index dd147fe73..49c001d3d 100644
+--- a/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
++++ b/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
+@@ -1,10 +1,7 @@
+-import Foundation
+-import InputDataUI
+ import LoomCore
+ import LoomTelegram
+ @_spi(LoomTools) import LoomUI
+ import TelegramCore
+-import TelegramTheme
+ import XCTest
+ @testable import ChatListUI
+ import LoomCompiler
+@@ -43,23 +40,25 @@ final class ChatListLoomSelectionTests: XCTestCase {
+         try nonZero.expectMove(1, wraps: false, to: 11, offset: 428)
+         try nonZero.expectMove(-1, wraps: false, to: 10, offset: 428)
+ 
+-        let inset = try KeyboardList(selected: 7, height: 700, topInset: 90)
+-        inset.scrollTo(372)
+-        inset.expectReveal(7, after: 6, offset: 372)
+-        inset.expectReveal(15, after: 14, offset: 910)
+-        inset.expectReveal(13, after: 14, offset: 370)
+-        inset.scrollTo(372)
+-        try inset.expectMove(-1, to: 6, offset: 350)
++        for (pinnedCount, bottom) in [(2, 0), (2, 86), (0, 150)] {
++            let inset = try KeyboardList(selected: 7, height: 700, topInset: 90, pinnedCount: pinnedCount)
++            inset.view.lazyKeep = pinnedCount == 0 ? 0.25 : 10
++            inset.scrollTo(372)
++            for (row, step, from, expected) in [(7, 1, 6, 372), (15, 1, 14, 910), (13, -1, 14, 370), (30, 30, 13, 1490 + bottom), (1, -30, 30, 0), (30, 30, 1, 1490 + bottom), (1, -30, 30, 0)] {
++                if abs(step) > 1 && (pinnedCount == 0 || from == 1) { XCTAssertEqual(inset.view.element(id: "chat-\(row)") != nil, pinnedCount > 0) }
++                inset.expectReveal(row, after: from, step: step, offset: CGFloat(expected), bottomIfAway: CGFloat(bottom))
++            }
++            inset.scrollTo(372)
++            try inset.expectMove(-1, to: 6, offset: 350)
++        }
+     }
+ 
+     func testARowOpenedByItsNumberStandsAboveTheBottomBar() throws {
+         let list = try KeyboardList(selected: 1, height: 420)
+-        list.scroll.contentInsetBottom = 90
+-        list.view.updateNow()
+-        list.expectReveal(4, offset: 0)
+-        list.expectReveal(9, offset: 300)
+-        list.expectReveal(6, offset: 300)
+-        list.expectReveal(1, offset: 0)
++        list.view.setScrollInsets(top: 0, bottom: 90)
++        for (row, offset) in [(4, 0), (9, 300), (6, 300), (1, 0)] {
++            list.expectReveal(row, offset: CGFloat(offset))
++        }
+     }
+ 
+     func testVisibleCountersIncludeTheForumAndOnlyItsOnscreenTopicsEvenAtZero() throws {
