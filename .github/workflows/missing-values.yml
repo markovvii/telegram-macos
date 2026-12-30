@@ -1,0 +1,70 @@
+name: Compare two Linux checklist clients with a translated sentence that omits the item list
+on:
+  push:
+    branches: [codex/qa28-missing-values]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52722491640'
+  EXPECTED_CI: fc560590629ee420bceafa47fe952efd66f21100
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: f124ef21cb8f440b16e58c7ca84e999ceaa2f688
+          persist-credentials: false
+      - name: Fetch verified temporary bundles and the test harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git -C source rev-parse HEAD)" = "f124ef21cb8f440b16e58c7ca84e999ceaa2f688"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          sha256sum --check <<'HASHES'
+          11a1a7280007e4f76d0bf25830700c6b1dd54b79b1ca48e74f1198beaab03097  Capture.py
+          34476b731e2927dd1396a30b04b4bdace9fb1903e907f2698e837f69ae0ec607  PanelFocus.py
+          b62f8e915bdfdd484a1bac303c4efe48c1ebce5e2e11d563870333d53d3c56bb  MissingField.py
+          HASHES
+          mkdir -p "$RUNNER_TEMP/records"
+          for side in before after; do
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "verified-$side-telegram" -D "$RUNNER_TEMP/$side-bundle"
+            archive="$RUNNER_TEMP/$side-bundle/$side.tar.zst"
+            test -s "$archive"
+            mkdir "$RUNNER_TEMP/$side"
+            zstd -dc "$archive" | tar -xf - --no-same-owner -C "$RUNNER_TEMP/$side"
+            (cd "$RUNNER_TEMP/$side"; sha256sum Telegram libloom_gpui.so en.lproj/Localizable.strings) | tee "$RUNNER_TEMP/records/$side.original"
+          done
+      - name: Install Linux runtime and X11 packages
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils pulseaudio pulseaudio-utils python3-pil python3-psutil zstd imagemagick
+      - name: Compare one missing field on a private display without network
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          empty=$(mktemp -d)
+          timeout 450 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+            /usr/bin/python3 -Bu "$PWD/MissingField.py" "$PWD/source" \
+            "$RUNNER_TEMP/before/Telegram" "$RUNNER_TEMP/after/Telegram" "$RUNNER_TEMP/records/added"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: missing-list-proof
+          path: ${{ runner.temp }}/records/
+          retention-days: 5
+          if-no-files-found: warn
