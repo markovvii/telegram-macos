@@ -1,0 +1,47 @@
+name: Offline Windows sample, original and corrected GPU, bounded window recording
+on:
+  push:
+    branches: [codex/qa28-prove-offline-clips]
+permissions:
+  contents: read
+  actions: read
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  PYTHONUTF8: '1'
+jobs:
+  film:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the four exact binary inputs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -Bu CaptureBuild.py fetch
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Compile the offline starter, check both captures and verify the installed files remain identical
+        shell: pwsh
+        run: |
+          python -Bu CaptureBuild.py run
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: Window-Demo-Validation
+          path: ${{ runner.temp }}/sample-validation/
+          retention-days: 2
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Window-Demo-Update
+          path: ${{ runner.temp }}/sample-download/
+          retention-days: 2
+          compression-level: 6
+          if-no-files-found: error
