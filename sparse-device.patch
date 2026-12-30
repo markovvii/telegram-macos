@@ -1,0 +1,86 @@
+diff --git a/crates/gpui_renderer_d3d11/src/directx_renderer.rs b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+index 280deff0d4..419d79e03e 100644
+--- a/crates/gpui_renderer_d3d11/src/directx_renderer.rs
++++ b/crates/gpui_renderer_d3d11/src/directx_renderer.rs
+@@ -1050,13 +1050,16 @@ impl D3D11Renderer {
+                 // All pipelines test GREATER with depths in [0, 1]. A depth of 1 rejects
+                 // every fragment in the gaps, so one submission covers all regions.
+                 let depth = if regions.is_some() { 1.0 } else { 0.0 };
+-                // WARP clears a small depth subrectangle faster than the whole buffer. On a GPU,
+-                // `ClearDepthStencilView` uses fast depth clear while `ClearView` is reserved for
+-                // punching out sparse damage regions.
+-                if devices.is_software
+-                    && clear_depth_rects
+-                    && damage.bounds.area() <= i64::from(self.width) * i64::from(self.height) / 2
+-                {
++                // WARP clears small rectangles faster than the whole buffer. On hardware, use
++                // ClearView for both steps of the sparse mask. A full depth clear followed by
++                // rectangular clears can leave the gaps writable on Intel UHD.
++                let clear_bounds = if devices.is_software {
++                    let area = i64::from(self.width) * i64::from(self.height);
++                    clear_depth_rects && damage.bounds.area() <= area / 2
++                } else {
++                    regions.is_some()
++                };
++                if clear_bounds {
+                     context.ClearView(depth_view, &[depth; 4], Some(bounds));
+                 } else {
+                     device_context.ClearDepthStencilView(depth_view, D3D11_CLEAR_DEPTH.0, depth, 0);
+@@ -4588,6 +4591,49 @@ mod tests {
+         Ok(())
+     }
+ 
++    #[test]
++    fn window_keeps_unchanged_content_between_dirty_rectangles() -> Result<()> {
++        let window = crate::directx_devices::minimized_window_tests::TestWindow::new()?;
++        let mut renderer = window.renderer(&DirectXDevices::new()?)?;
++        // Exercise the hardware draw path even when CI only has WARP. Its own solid
++        // fill path clips each rectangle separately and doesn't need the mask.
++        let devices = renderer.devices.as_mut().context("missing device")?;
++        devices.is_software = false;
++        let buffers = devices.buffer_count();
++        renderer.try_resize(gpui::size(DevicePixels(1024), DevicePixels(512)))?;
++        let scene = |color| {
++            let mut scene = Scene::default();
++            scene.insert_primitive(solid_quad(0.0, 0.0, 1024.0, 512.0, gpui::black()));
++            scene.insert_primitive(solid_quad(53.0, 0.0, 315.0, 512.0, gpui::white()));
++            scene.insert_primitive(solid_quad(113.0, 210.0, 111.0, 8.0, gpui::green()));
++            scene.insert_primitive(solid_quad(510.0, 291.0, 237.0, 19.0, gpui::green()));
++            scene.insert_primitive(solid_quad(64.0, 8.0, 288.0, 36.0, color));
++            scene.insert_primitive(solid_quad(538.0, 73.0, 316.0, 177.0, color));
++            scene.insert_primitive(solid_quad(940.0, 469.0, 63.0, 25.0, color));
++            scene.finish();
++            scene
++        };
++
++        let appearance = WindowBackgroundAppearance::Opaque;
++        let initial = scene(gpui::red());
++        for _ in 0..buffers {
++            renderer.draw(&initial, appearance)?;
++        }
++        let updated = scene(gpui::blue());
++        renderer.render(&updated, clear_color(appearance))?;
++        if renderer.supports_sparse_damage() {
++            assert_eq!(renderer.redrawn.len(), 3);
++        }
++        let partial = renderer.read_render_target(appearance)?;
++        renderer.render_region(&updated, clear_color(appearance), None)?;
++        let full = renderer.read_render_target(appearance)?;
++        assert!(
++            partial == full,
++            "redrawing the panels erased unchanged content"
++        );
++        Ok(())
++    }
++
+     #[test]
+     fn window_renderer_presents_partial_dirty_rects_after_priming_swap_chain() -> Result<()> {
+         let window = crate::directx_devices::minimized_window_tests::TestWindow::new()?;
+diff --git a/release_notes/fixed/windows-sparse-redraw.md b/release_notes/fixed/windows-sparse-redraw.md
+new file mode 100644
+index 0000000000..34a561ccf4
+--- /dev/null
++++ b/release_notes/fixed/windows-sparse-redraw.md
+@@ -0,0 +1,2 @@
++gpui_renderer_d3d11: Keep unchanged text and images visible when several
++areas of a window update at once on Windows.
