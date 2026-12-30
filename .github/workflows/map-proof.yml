@@ -1,0 +1,21 @@
+name: Inspect the stream directory and memory metadata of a local synthetic fault
+on:
+  push:
+    branches: [codex/qa28-filtered-memory-summary]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the output on an isolated test process
+        shell: pwsh
+        run: |
+          python -Bu DumpMap.py
+          if ($LASTEXITCODE) { exit 1 }
