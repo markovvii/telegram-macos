@@ -1,0 +1,48 @@
+name: Check actual windows with an empty profile against the original graphics fix
+on:
+  push:
+    branches: [codex/qa28-verify-client-snapshot]
+permissions:
+  actions: read
+  contents: read
+env:
+  PYTHONUTF8: '1'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 47
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify inputs recorded by the pinned release builders
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          python -Bu StudyRelease.py fetch
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Verify the launcher and both deployment layouts with unchanged stock assets
+        shell: pwsh
+        run: |
+          python -Bu StudyRelease.py build
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Compare ordinary and observed windows on the disposable machine
+        shell: pwsh
+        run: |
+          python -Bu SessionLoop.py
+          if ($LASTEXITCODE) { exit 1 }
+          python -Bu StudyRelease.py finish
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: Session-validation
+          path: |
+            ${{ runner.temp }}/record/results.json
+            ${{ runner.temp }}/record/build.json
+          retention-days: 7
+          if-no-files-found: warn
