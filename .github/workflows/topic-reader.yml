@@ -1,0 +1,73 @@
+name: Read the chat list with Orca over the same sample windows
+on:
+  push:
+    branches: [codex/qa28-topic-reader]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52733610166'
+  EXPECTED_CI: 15b022955f36d007849d6b5aeeed83f9efedb083
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: f124ef21cb8f440b16e58c7ca84e999ceaa2f688
+          persist-credentials: false
+      - name: Fetch verified temporary bundles and the test harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git -C source rev-parse HEAD)" = "f124ef21cb8f440b16e58c7ca84e999ceaa2f688"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          sha256sum --check <<'HASHES'
+          15e368c87b93ae1c90cae222ee1afc14a82ee4d09875095f8c1246f4f6fea6ea  Capture.py
+          34476b731e2927dd1396a30b04b4bdace9fb1903e907f2698e837f69ae0ec607  PanelFocus.py
+          8cc60a01d91daf44de7241b7c380bdcc21d4a5d0bbfd1b2cc108089248f21498  HearTopic.py
+          HASHES
+          mkdir -p "$RUNNER_TEMP/records"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n spoken-comparison -D "$RUNNER_TEMP/receipt"
+          for side in before after; do
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "spoken-$side-telegram" -D "$RUNNER_TEMP/$side-bundle"
+            archive="$RUNNER_TEMP/$side-bundle/$side.tar.zst"
+            test -s "$archive"
+            (cd "$RUNNER_TEMP/$side-bundle"; sha256sum --check "$RUNNER_TEMP/receipt/$side.bundle.sha256")
+            mkdir "$RUNNER_TEMP/$side"
+            zstd -dc "$archive" | tar -xf - --no-same-owner -C "$RUNNER_TEMP/$side"
+            (cd "$RUNNER_TEMP/$side"; sha256sum --check "$RUNNER_TEMP/receipt/$side.sha256")
+            (cd "$RUNNER_TEMP/$side"; sha256sum Telegram libloom_gpui.so) | tee "$RUNNER_TEMP/records/$side.original"
+          done
+      - name: Install Linux runtime and X11 packages
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q install -y --no-install-recommends orca gir1.2-wnck-3.0 gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils pulseaudio pulseaudio-utils python3-pil python3-psutil zstd imagemagick
+      - name: Read the accessible names with Orca in fresh offline profiles
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          empty=$(mktemp -d)
+          timeout 650 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+            /usr/bin/python3 -Bu "$PWD/HearTopic.py" run "$PWD/source" \
+            "$RUNNER_TEMP/before/Telegram" "$RUNNER_TEMP/after/Telegram" "$RUNNER_TEMP/records/topics"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: reader-results
+          path: ${{ runner.temp }}/records/
+          retention-days: 5
+          if-no-files-found: warn
