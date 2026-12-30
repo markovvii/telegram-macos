@@ -1,0 +1,58 @@
+name: Local recorder check with a synthetic window and no audio
+on:
+  push:
+    branches: [codex/qa28-movie-interruption]
+permissions:
+  contents: read
+jobs:
+  film:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile the recorder and a self-contained synthetic motion test
+        shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          cl.exe /nologo /std:c++20 /utf-8 /EHsc /O2 /MT /W3 /permissive- /D_WIN32_WINNT=0x0A00 /DFILM_TEST WindowFilm.cpp /Fe:FilmTest.exe windowsapp.lib d3d11.lib dxgi.lib user32.lib gdi32.lib
+          if errorlevel 1 exit /b 1
+          cl.exe /nologo /std:c++20 /utf-8 /EHsc /O2 /MT /W3 /permissive- /D_WIN32_WINNT=0x0A00 /LD WindowFilm.cpp /Fe:WindowFilm.dll windowsapp.lib d3d11.lib dxgi.lib user32.lib gdi32.lib
+          if errorlevel 1 exit /b 1
+      - name: Record only the process's own animated test window at 30 and 60 fps
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          .\FilmTest.exe
+          if ($LASTEXITCODE) { exit 1 }
+          $items=@(Get-ChildItem -LiteralPath $env:RUNNER_TEMP -Filter 'test*.mp4')
+          if ($items.Count -ne 2) { throw 'clips missing' }
+          foreach($clip in $items) {
+            if ($clip.Length -le 4000) { throw 'clip too short' }
+            $data=[Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($clip.FullName))
+            $boxes=@('ftyp','moov','moof','mdat','mfra') | ForEach-Object { "$_=$($data.IndexOf($_))" }
+            Write-Host "$($clip.Name) $($clip.Length) $boxes" 
+          }
+      - name: Stop the isolated synthetic process mid-stream and recover only whole fragments
+        shell: pwsh
+        run: |
+          $csc=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          & $csc /nologo /optimize+ /platform:x64 /codepage:65001 /define:FILM_TEST /out:Look.exe ClipParts.cs
+          if ($LASTEXITCODE) { exit 1 }
+          .\FilmTest.exe --simulate-cut
+          if ($LASTEXITCODE -ne 74) { throw 'Producer did not stop at the test point' }
+          .\Look.exe
+          if ($LASTEXITCODE) { throw "Recovery check failed $LASTEXITCODE" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: film-results
+          path: |
+            ${{ runner.temp }}/test30.mp4
+            ${{ runner.temp }}/test60.mp4
+            ${{ runner.temp }}/*-recovered.mp4
+            WindowFilm.dll
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
