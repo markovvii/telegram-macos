@@ -1,0 +1,195 @@
+name: Check SettingsUI and its AppWiring callers on Linux Release before and after the combined package change
+on:
+  push:
+    branches: [codex/qa28-settings-package]
+permissions:
+  contents: read
+env:
+  SOURCE: 7e5707b67986af6e6b76caa45009adbf9af1c228
+  BEFORE_TREE: 52f5eeaf5726d8971cf9ce2d03fe45dd23789e38
+  AFTER_TREE: 75d4dbd8b25a8319dee6df1335bffdc77d74ac48
+  LOOM: d2ee9e8677ba2ddcd521f0f41e1d11f31cbc86e9
+  IOS: f60d4c2546c93fd5fd5e303bdcbb4e7c66a5f61a
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Check the source, native pins and exact 16-file patch
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git -C checks rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C app rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C app rev-parse 'HEAD^{tree}')" = "$BEFORE_TREE"
+          test "$(git -C app rev-parse HEAD:packages/Loom)" = "$LOOM"
+          test "$(git -C app rev-parse HEAD:submodules/telegram-ios)" = 3424044f5e30f889be71d1c5f54e7dd8f7614a12
+          out="$RUNNER_TEMP/package-report"
+          mkdir -m700 "$out"
+          (
+            cd checks
+            sha256sum --check <<'HASHES'
+          c72593b2ba9698997e356fb8b96a6d7a7a19a9fbbe6d01ae6176bf20058f8ab3  SettingsPackage.py
+          d87c9a895203205c04ea320dff938dd251ddfd37ca05d384231dfefea61ae886  settings.patch
+          HASHES
+            sha256sum SettingsPackage.py settings.patch > "$out/inputs.sha256"
+          )
+          git -C app apply --check --index --whitespace=error "$PWD/checks/settings.patch"
+          (
+            export GIT_INDEX_FILE="$RUNNER_TEMP/wallpaper-index"
+            git -C app read-tree HEAD
+            git -C app apply --cached --whitespace=error "$PWD/checks/settings.patch"
+            test "$(git -C app write-tree)" = "$AFTER_TREE"
+            git -C app diff --cached --check
+            git -C app diff --cached --numstat | tee "$out/patch-files.txt"
+          )
+          {
+            echo "checks $GITHUB_SHA"
+            echo "client $SOURCE"
+            echo "Loom $LOOM"
+            echo "public Telegram-iOS $IOS"
+            echo "original iOS gitlink $(git -C app rev-parse HEAD:submodules/telegram-ios)"
+            echo "original tree $BEFORE_TREE"
+            echo "patched tree $AFTER_TREE"
+          } | tee "$out/revisions.txt"
+      - name: Ubuntu Release and headless test dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth gsettings-desktop-schemas dbus-x11 dbus-daemon at-spi2-core fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux x11-utils
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          swift --version | tee "$RUNNER_TEMP/package-report/swift.txt"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+      - name: Download the public iOS dependency pin
+        working-directory: app
+        timeout-minutes: 20
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '90'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+      - name: Check the unmodified public iOS and Loom revisions
+        working-directory: app
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          git submodule status | tee "$RUNNER_TEMP/package-report/submodules.txt"
+          git -C submodules/telegram-ios submodule status -- third-party/mtproto-engine third-party/td/td | tee -a "$RUNNER_TEMP/package-report/submodules.txt"
+          git -C submodules/telegram-ios diff --exit-code HEAD
+          git -C submodules/telegram-ios merge-base --is-ancestor "$IOS" origin/loom-macos-pin
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+          git -C packages/Loom diff --exit-code HEAD
+          git diff --check
+          df -h .
+      - name: Verify the current upstream lockfile
+        working-directory: app
+        run: |
+          set -euo pipefail
+          echo '5c23ee85307255cea97a27aedb1f5d2499063f5173e0ff6ad7a381d01d1bb1a1  rust/Cargo.lock' | sha256sum --check
+          cargo metadata --manifest-path rust/app/Cargo.toml --format-version 1 --offline --locked > /dev/null
+          git diff --exit-code HEAD -- packages/Loom rust/Cargo.lock
+      - name: Prepare the Telegram engine
+        working-directory: app
+        run: |
+          set -eu
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+      - name: Calls, engine and desktop renderer
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 -Bu core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs 2 > "$RUNNER_TEMP/logs/calls.txt" 2>&1 &
+          calls=$!
+          if ! (cd "$RUNNER_TEMP/engine/native" && cargo build --jobs 2 --release) > "$RUNNER_TEMP/logs/core.txt" 2>&1; then tail -30 "$RUNNER_TEMP/logs/core.txt"; exit 1; fi
+          if ! (cd packages/TelegramHost && python3 -B -c 'import build; build.window_library(2)') > "$RUNNER_TEMP/logs/window.txt" 2>&1; then tail -40 "$RUNNER_TEMP/logs/window.txt"; exit 1; fi
+          wait "$calls" || { tail -50 "$RUNNER_TEMP/logs/calls.txt"; exit 1; }
+          df -h .
+      - name: Build the Release screen compiler bridge and native speech library
+        working-directory: app
+        run: |
+          set -euo pipefail
+          CARGO_BUILD_JOBS=4 bash rust/app/build.sh > "$RUNNER_TEMP/logs/bridge.txt" 2>&1 || { tail -40 "$RUNNER_TEMP/logs/bridge.txt"; exit 1; }
+          (cd packages/TelegramHost && python3 -B -c 'import build; build.speech_library()') > "$RUNNER_TEMP/logs/speech.txt" 2>&1 || { tail -40 "$RUNNER_TEMP/logs/speech.txt"; exit 1; }
+          git diff --exit-code HEAD -- packages/Loom rust/Cargo.lock
+          df -h .
+      - name: Compare the full SettingsUI package and six AppWiring test suites
+        working-directory: app
+        run: |
+          set -euo pipefail
+          (cd ../checks && sha256sum --check "$RUNNER_TEMP/package-report/inputs.sha256")
+          python3 -Bu ../checks/SettingsPackage.py 2>&1 | tee "$RUNNER_TEMP/package-report/summary.log"
+      - name: Check the final revisions and collect build diagnostics
+        if: always() && !cancelled()
+        working-directory: app
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/package-report"
+          df -h .
+          for log in "$RUNNER_TEMP"/logs/*.txt; do
+            test -f "$log" || continue
+            tail -40 "$log" | cut -c1-400 > "$out/$(basename "$log")"
+          done
+          git diff --exit-code HEAD -- packages/Loom rust/Cargo.lock
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+          git -C submodules/telegram-ios diff --exit-code HEAD
+          if test -f "$out/staged.txt"; then test "$(git write-tree)" = "$AFTER_TREE"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: settings-package
+          path: ${{ runner.temp }}/package-report/
+          if-no-files-found: warn
+          retention-days: 5
