@@ -1,0 +1,128 @@
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
+index 57da361d6..7b7683b41 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
+@@ -39,27 +39,28 @@ extension ServiceTextContext {
+                   let media = message.associatedMessages[reply.messageId]?.media.first as? TelegramMediaTodo,
+                   let input = todoServiceInputs(action, media: media, authoredByAccount: authorId == accountPeerId),
+                   input.title != nil || !input.template.isEmpty else { return ("", []) }
+-            let (values, entities) = quotedTodoItems(input.items)
+-            var text = input.template
+-            let authorRange = text.nsstring.range(of: "{author}")
+-            if authorRange.location != NSNotFound {
+-                text = text.nsstring.replacingCharacters(in: authorRange, with: authorName)
+-            }
+-            if let title = input.title {
+-                let taskRange = text.nsstring.range(of: "{task}")
+-                if taskRange.location != NSNotFound {
+-                    text = text.nsstring.replacingCharacters(in: taskRange, with: "'\(title)'")
++            let template = input.template
++            let author = template.range(of: "{author}", options: .literal)
++            let task = input.title == nil ? nil : template.range(of: "{task}", options: .literal)
++            let values = template.range(of: "{values}", options: .literal)
++            let fields = [author, task, values].compactMap { $0 }.sorted { $0.lowerBound < $1.lowerBound }
++
++            var text = ""
++            var entities: [MessageTextEntity] = []
++            var start = template.startIndex
++            for range in fields {
++                text += template[start..<range.lowerBound]
++                start = range.upperBound
++                if range == values {
++                    entities = appendTodoItems(input.items, to: &text)
++                } else if range == task, let title = input.title {
++                    text += "'\(title)'"
++                } else {
++                    text += authorName
+                 }
+             }
+-            let valuesRange = text.nsstring.range(of: "{values}")
+-            if valuesRange.location != NSNotFound {
+-                text = text.nsstring.replacingCharacters(in: valuesRange, with: values)
+-            }
+-            let offset = valuesRange.location
+-            let shiftedEntities = entities.map {
+-                MessageTextEntity(range: ($0.range.lowerBound + offset)..<($0.range.upperBound + offset), type: $0.type)
+-            }
+-            return (text, shiftedEntities)
++            text += template[start...]
++            return (text, entities)
+         case let .pollOptionAppended(option):
+             return (L.textUtils.pollOptionAppended(authorName, option.text), [])
+         case let .pollOptionDeleted(option):
+@@ -70,31 +71,20 @@ extension ServiceTextContext {
+     }
+ }
+ 
+-func quotedTodoItems(_ items: [TelegramMediaTodo.Item]) -> (String, [MessageTextEntity]) {
+-    var resultString = ""
++private func appendTodoItems(_ items: [TelegramMediaTodo.Item], to text: inout String) -> [MessageTextEntity] {
+     var entities: [MessageTextEntity] = []
+-    var offset = 0
+-
++    var offset = text.utf16.count
+     for (index, item) in items.enumerated() {
+-        resultString += "'"
+-        offset += 1
+-
++        let prefix = index == 0 ? "'" : ", '"
++        text += prefix
++        offset += prefix.utf16.count
+         for entity in item.entities {
+-            let adjustedRange = (entity.range.lowerBound + offset)..<(entity.range.upperBound + offset)
+-            entities.append(MessageTextEntity(range: adjustedRange, type: entity.type))
+-        }
+-
+-        resultString += item.text
+-        offset += item.text.utf16.count
+-
+-        resultString += "'"
+-        offset += 1
+-
+-        if index < items.count - 1 {
+-            resultString += ", "
+-            offset += 2
++            let shifted = (entity.range.lowerBound + offset)..<(entity.range.upperBound + offset)
++            entities.append(MessageTextEntity(range: shifted, type: entity.type))
+         }
++        text += item.text
++        text += "'"
++        offset += item.text.utf16.count + 1
+     }
+-
+-    return (resultString, entities)
++    return entities
+ }
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+index 730b0ad19..4da523104 100644
+--- a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+@@ -22,14 +22,24 @@ final class TodoServiceTextTests: XCTestCase {
+         }
+         let todo = message(1, media: [TelegramMediaTodo(flags: [], text: "Shopping list", textEntities: [], items: [], completions: [])])
+         let reply = ReplyMessageAttribute(messageId: todo.id, threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil)
+-        let context = ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: "Ada", isReplied: false)
+-
+-        let (text, entities) = context.todoText(.todoAppendTasks([
++        let action = TelegramMediaActionType.todoAppendTasks([
+             .init(text: "\u{1F34E}", entities: [], id: 1),
+             .init(text: "\u{1F3B2}", entities: [.init(range: 0..<2, type: .Bold)], id: 2)
+-        ]))
++        ])
++        func preview(_ author: String) -> (String, [MessageTextEntity]) {
++            let context = ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: author, isReplied: false)
++            return context.todoText(action)
++        }
++
++        let (text, entities) = preview("Ada")
+ 
+         XCTAssertEqual(text, "Ada added new tasks '\u{1F34E}', '\u{1F3B2}' to 'Shopping list'.")
+         XCTAssertEqual(entities.map { (text as NSString).substring(with: NSRange(location: $0.range.lowerBound, length: $0.range.count)) }, ["\u{1F3B2}"])
++
++        apply(["Chat.Service.Todo.Added.Multi": "{author} updated {task}."])
++        let omitted = preview("Ada")
++        XCTAssertEqual(omitted.0, "Ada updated 'Shopping list'.")
++        XCTAssertTrue(omitted.1.isEmpty)
++        XCTAssertEqual(preview("Ada {values}").0, "Ada {values} updated 'Shopping list'.")
+     }
+ }
