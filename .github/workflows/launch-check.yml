@@ -1,0 +1,27 @@
+name: Check the portable Windows test starter without any user data
+on:
+  push:
+    branches: [codex/qa28-launch-check]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check filenames, SHA-256, launch options and the dialog
+        shell: pwsh
+        run: |
+          $env:QA_SHOTS = Join-Path $env:RUNNER_TEMP 'dialog'
+          mkdir $env:QA_SHOTS
+          python -Bu Compile.py
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: layout
+          path: ${{ runner.temp }}/dialog/dialog.png
+          retention-days: 2
+          if-no-files-found: error
