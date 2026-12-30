@@ -1,0 +1,227 @@
+name: Check the End key target against the raised scroll button in the chat list
+on:
+  push:
+    branches: [codex/qa28-jump-target]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 71f2b245ba6bc261e3e37229196b66e6df0860bd
+  IOS: 4deeba4cc81a86e8358f359b431b8cfd9bd17845
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Check the sample and window tooling
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          (
+            cd checks
+            sha256sum --check <<'HASHES'
+          fc9cf906ea7a4cf5a7537ccc66aa2865c6bd2e4b23a247896ad82bcb4ef5a273  SpokenFixture.py
+          c42dc4c7758995562003c4172514b5764cd18ed23654561f6e33bbb5b7c8b008  Release.sh
+          11a1a7280007e4f76d0bf25830700c6b1dd54b79b1ca48e74f1198beaab03097  Capture.py
+          34476b731e2927dd1396a30b04b4bdace9fb1903e907f2698e837f69ae0ec607  PanelFocus.py
+          dd03b21a17ababb68eae50bbe7e264d274338742a41a7570ee9a34966d64160a  ListEnd.py
+          f7f9ae32f7fc4ec218f2a3b194bd1eeee6fea043b656d7700469187a08f08f35  jump.patch
+          HASHES
+            bash -n Release.sh
+          )
+          git -C app apply --check --index --whitespace=error "$PWD/checks/jump.patch"
+          for command in Xvfb xvfb-run xauth xdotool xprop openbox dbus-run-session unshare zstd; do
+            command -v "$command"
+          done
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus aac; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -B - <<'PY'
+          import sys
+          from pathlib import Path
+          import gi, psutil, PIL, Xlib
+          gi.require_version("Atspi", "2.0")
+          from gi.repository import Atspi, Gio, GLib
+          from Xlib.ext import damage
+          checks = Path("checks").resolve()
+          sys.path.insert(0, str(checks))
+          import SpokenFixture, PanelFocus, Capture
+          assert all(Path(m.__file__).parent == checks for m in (SpokenFixture, PanelFocus, Capture))
+          assert PanelFocus.cap is Capture
+          Capture.TOOLS = SpokenFixture.TOOLS
+          source = Path("app").resolve()
+          launcher = Capture.load_tools(source)
+          assert Path(launcher.__file__).parent == Path(launcher.fixtures.__file__).parent == source/"tools/stress-chat"
+          PY
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          swift --version
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+      - name: Download the public iOS dependency pin
+        working-directory: app
+        timeout-minutes: 20
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '90'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+      - name: Check the unmodified public iOS and Loom revisions
+        working-directory: app
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          git submodule status
+          test "$(git -C packages/Loom rev-parse HEAD)" = 1be4d1119016d35a259ba3063980c4d4f13bc825
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+          git -C packages/Loom diff --exit-code HEAD
+          grep -F 'var prioritizesScrollFrames' packages/Loom/Sources/LoomUI/Portable/PortableLoomView.swift
+          git diff --check
+          df -h .
+      - name: Prepare the Telegram engine
+        working-directory: app
+        run: |
+          set -eu
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+      - name: Calls, engine and desktop renderer
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 -Bu core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs 2 > "$RUNNER_TEMP/logs/calls.txt" 2>&1 &
+          calls=$!
+          if ! (cd "$RUNNER_TEMP/engine/native" && cargo build --jobs 2 --release) > "$RUNNER_TEMP/logs/core.txt" 2>&1; then tail -30 "$RUNNER_TEMP/logs/core.txt"; exit 1; fi
+          if ! (cd packages/TelegramHost && python3 -B -c 'import build; build.window_library(2)') > "$RUNNER_TEMP/logs/window.txt" 2>&1; then tail -40 "$RUNNER_TEMP/logs/window.txt"; exit 1; fi
+          wait "$calls" || { tail -50 "$RUNNER_TEMP/logs/calls.txt"; exit 1; }
+          df -h .
+      - name: Build the stock Telegram sample application
+        run: |
+          set -euo pipefail
+          git -C app diff --check
+          git -C app diff --cached --exit-code
+          git -C app diff --exit-code -- packages/ChatListUI
+          proof="$RUNNER_TEMP/keyboard-proof"
+          mkdir -m700 "$proof"
+          printf '%s %s %s\n' "$SOURCE" "$IOS" "$(git -C app/packages/Loom rev-parse HEAD)" > "$proof/revisions"
+          git -C app rev-parse HEAD:submodules/telegram-ios > "$proof/client-ios-gitlink"
+          (cd checks && sha256sum ListEnd.py SpokenFixture.py Capture.py PanelFocus.py Release.sh jump.patch) > "$proof/sources"
+          (cd app && bash ../checks/Release.sh before)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jump-before-telegram
+          path: ${{ runner.temp }}/before.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Apply only the chat list keyboard change and repeat the Release build
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git diff --cached --exit-code
+          git diff --exit-code -- packages/ChatListUI
+          git apply --index --whitespace=error ../checks/jump.patch
+          git diff --cached --check
+          git diff --cached --exit-code -- . ':(exclude)packages/ChatListUI/**'
+          git diff --cached --name-only | tee "$RUNNER_TEMP/keyboard-proof/staged"
+          grep -Fxq 'packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift' "$RUNNER_TEMP/keyboard-proof/staged"
+          grep -Fxq 'packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift' "$RUNNER_TEMP/keyboard-proof/staged"
+          grep -Fxq 'packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift' "$RUNNER_TEMP/keyboard-proof/staged"
+          git diff --exit-code -- packages/ChatListUI
+          bash ../checks/Release.sh after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: jump-after-telegram
+          path: ${{ runner.temp }}/after.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Compare End and Down before opening a chat in a fresh sample profile
+        timeout-minutes: 23
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/keyboard-proof"
+          for side in before after; do
+            base="$RUNNER_TEMP/$side"
+            test -x "$base/Telegram"
+            (cd "$base" && sha256sum Telegram libloom_gpui.so) | tee "$proof/$side.sha256"
+            (cd "$RUNNER_TEMP" && sha256sum "$side.tar.zst") > "$proof/$side.bundle.sha256"
+            LD_LIBRARY_PATH="$base" ldd -r "$base/Telegram" > "$RUNNER_TEMP/logs/check-$side.txt" 2>&1
+            if grep -E 'not found|undefined symbol' "$RUNNER_TEMP/logs/check-$side.txt"; then exit 1; fi
+          done
+          rc=0
+          for side in before after; do
+            empty=$(mktemp -d)
+            timeout 360 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+              /usr/bin/python3 -Bu "$PWD/checks/ListEnd.py" "$PWD/app" "$RUNNER_TEMP/$side/Telegram" "$proof/$side" --chats 100 --strict 0 || rc=1
+          done
+          /usr/bin/python3 -B - "$proof" <<'PY'
+          from pathlib import Path
+          import json, sys
+          a,b=(json.loads((Path(sys.argv[1])/side/"summary.json").read_text()) for side in ("before","after"))
+          for s in a,b:
+              print(s["verdict"], [(name,case.get("openedTitle"),case.get("scrollChanged"),case.get("beforeEnterClear"),case["errors"]) for name,case in s["cases"].items()])
+          assert a["verdict"]=="not-in-visible-tree"
+          assert b["verdict"]=="visible"
+          for name in "end","down":
+              assert a["cases"][name]["openedTitle"]==b["cases"][name]["openedTitle"]
+              assert b["cases"][name]["beforeEnterClear"]
+          PY
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: jump-comparison
+          path: ${{ runner.temp }}/keyboard-proof/
+          retention-days: 6
+          if-no-files-found: warn

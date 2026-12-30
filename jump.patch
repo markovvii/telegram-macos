@@ -1,0 +1,126 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift b/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
+index 7810ad734..f8dfcb99c 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
+@@ -13,7 +13,12 @@ extension ChatListKeyboardSelection {
+         return nil
+     }
+ 
+-    static func reveal(_ key: String, in view: LoomView, topInset: CGFloat, highlightDirection: Int? = nil, previous: String? = nil) {
+-        view.revealRow(key, within: ChatListLoomBody.rowScope, topInset: topInset, direction: highlightDirection, previous: previous)
++    static func reveal(_ key: String, in view: LoomView, topInset: CGFloat, highlightStep: Int? = nil, previous: String? = nil) {
++        if let step = highlightStep, abs(step) > 1, view.element(id: key) == nil,
++           let list = view.scrollElement(id: ChatListLoomBody.rowScope), let y = view.contentOffset(of: key, in: list) {
++            view.scroll(list, toOffset: y - topInset, animated: false)
++            view.updateNow()
++        }
++        view.revealRow(key, within: ChatListLoomBody.rowScope, topInset: topInset, direction: highlightStep?.signum(), previous: previous)
+     }
+ }
+diff --git a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+index 5d5fac495..bc741bba7 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+@@ -676,13 +676,12 @@ final class ChatListLoomBody {
+         let keys = walk.lazy.map { self.order[$0] }
+         guard let key = keys.first(where: { $0 != selectedKey && isChatRow($0) && canHighlight($0) }) ?? (highlightedKey == nil ? previous : nil) else { return }
+         highlight(key)
+-        ChatListKeyboardSelection.reveal(key, in: view, topInset: spaceHeight, highlightDirection: direction, previous: previous)
++        ChatListKeyboardSelection.reveal(key, in: view, topInset: spaceHeight, highlightStep: step, previous: previous)
+     }
+ 
+     func isChatRow(_ key: String) -> Bool {
+         if let item = legacy[key] { return item is ChatListRowItem }
+-        guard let entry = entries[key]?.entry else { return false }
+-        return ChatListLoomRows.isNative(entry)
++        return entries[key].map { ChatListLoomRows.isNative($0.entry) } ?? false
+     }
+ 
+     func isHiddenRow(_ key: String) -> Bool {
+diff --git a/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift b/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift
+index 937ee6c44..1567e98c3 100644
+--- a/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift
++++ b/packages/ChatListUI/Tests/ChatListUITests/ChatListKeyboardList.swift
+@@ -1,4 +1,3 @@
+-import InputDataUI
+ import TelegramTheme
+ import LoomCompiler
+ import LoomCore
+@@ -29,6 +28,7 @@ struct KeyboardList {
+         view.updateNow()
+     }
+     func move(_ direction: Int, wraps: Bool) throws -> String {
++        view.updateNow()
+         let key = ChatListKeyboardSelection.move(rows: keys, selected: view.runtime.value(of: "selected")?.asString, direction: direction, wraps: wraps, in: view, topInset: topInset) { view.runtime.set("selected", .string($0)); return $0 }
+         view.updateNow(); return try XCTUnwrap(key)
+     }
+diff --git a/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift b/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
+index 36eeeff9e..9e636dd4f 100644
+--- a/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
++++ b/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
+@@ -1,10 +1,8 @@
+ import Foundation
+-import InputDataUI
+ import LoomCore
+ import LoomTelegram
+ @_spi(LoomTools) import LoomUI
+ import TelegramCore
+-import TelegramTheme
+ import XCTest
+ @testable import ChatListUI
+ import LoomCompiler
+@@ -38,10 +36,6 @@ final class ChatListLoomSelectionTests: XCTestCase {
+         list.view.scroll(list.scroll, toOffset: 92, animated: false)
+         XCTAssertEqual(try list.move(1, wraps: true), "chat-17"); XCTAssertEqual(list.scroll.scrollOffset.y, 140)
+ 
+-        let insetList = try KeyboardList(selected: 7, height: 700, topInset: 90)
+-        insetList.view.scroll(insetList.scroll, toOffset: 372, animated: false)
+-        XCTAssertEqual(try insetList.move(-1, wraps: true), "chat-6"); XCTAssertEqual(insetList.scroll.scrollOffset.y, 350)
+-
+         let nonZero = try KeyboardList(selected: 10, height: 700)
+         nonZero.view.scroll(nonZero.scroll, toOffset: 428, animated: false)
+         XCTAssertEqual(try nonZero.move(1, wraps: false), "chat-11"); XCTAssertEqual(nonZero.scroll.scrollOffset.y, 428)
+@@ -49,22 +43,23 @@ final class ChatListLoomSelectionTests: XCTestCase {
+ 
+         let hi = try KeyboardList(selected: 7, height: 700, topInset: 90)
+         hi.view.scroll(hi.scroll, toOffset: 372, animated: false)
+-        ChatListKeyboardSelection.reveal("chat-7", in: hi.view, topInset: 90, highlightDirection: 1, previous: "chat-6")
+-        XCTAssertEqual(hi.scroll.scrollOffset.y, 372)
+-        ChatListKeyboardSelection.reveal("chat-15", in: hi.view, topInset: 90, highlightDirection: 1, previous: "chat-14")
+-        XCTAssertEqual(hi.scroll.scrollOffset.y, 910)
+-        ChatListKeyboardSelection.reveal("chat-13", in: hi.view, topInset: 90, highlightDirection: -1, previous: "chat-14")
+-        XCTAssertEqual(hi.scroll.scrollOffset.y, 370)
++        XCTAssertEqual(try hi.move(-1, wraps: true), "chat-6"); XCTAssertEqual(hi.scroll.scrollOffset.y, 350)
++        hi.view.scroll(hi.scroll, toOffset: 372, animated: false)
++        for (row, step, from, expected) in [(7, 1, 6, 372), (15, 1, 14, 910), (13, -1, 14, 370), (30, 30, 13, 1490), (1, -30, 30, 0)] {
++            hi.view.updateNow()
++            ChatListKeyboardSelection.reveal("chat-\(row)", in: hi.view, topInset: 90, highlightStep: step, previous: "chat-\(from)")
++            XCTAssertEqual(hi.scroll.scrollOffset.y, CGFloat(expected), "chat-\(row)")
++        }
+     }
+ 
+     func testARowOpenedByItsNumberStandsAboveTheBottomBar() throws {
+         let list = try KeyboardList(selected: 1, height: 420)
+-        list.scroll.contentInsetBottom = 90
+-        func reveal(_ row: Int) { ChatListKeyboardSelection.reveal("chat-\(row)", in: list.view, topInset: 0) }
+-        reveal(4); XCTAssertEqual(list.scroll.scrollOffset.y, 0)
+-        reveal(9); XCTAssertEqual(list.scroll.scrollOffset.y, 300)
+-        reveal(6); XCTAssertEqual(list.scroll.scrollOffset.y, 300)
+-        reveal(1); XCTAssertEqual(list.scroll.scrollOffset.y, 0)
++        list.view.setScrollInsets(top: 0, bottom: 90)
++        for (row, expected) in [(4, 0), (9, 300), (6, 300), (1, 0)] {
++            list.view.updateNow()
++            ChatListKeyboardSelection.reveal("chat-\(row)", in: list.view, topInset: 0)
++            XCTAssertEqual(list.scroll.scrollOffset.y, CGFloat(expected), "chat-\(row)")
++        }
+     }
+ 
+     func testVisibleCountersIncludeTheForumAndOnlyItsOnscreenTopicsEvenAtZero() throws {
+@@ -78,6 +73,7 @@ final class ChatListLoomSelectionTests: XCTestCase {
+         let visible = { ChatListMessageCounters.visibleThreads(in: list.view) { items[$0] } }
+         XCTAssertEqual(visible(), [.init(peerId: forumId, threadId: nil), .init(peerId: forumId, threadId: topics[0].messages[0].threadId), .init(peerId: forumId, threadId: topics[1].messages[0].threadId)])
+         list.view.scroll(list.scroll, toOffset: 175, animated: false)
++        list.view.updateNow()
+         XCTAssertEqual(visible(), [.init(peerId: forumId, threadId: nil), .init(peerId: forumId, threadId: topics[2].messages[0].threadId), .init(peerId: forumId, threadId: topics[3].messages[0].threadId), .init(peerId: forumId, threadId: topics[4].messages[0].threadId)])
+         let chats = ChatListLoomBench.sampleItems(users, base: 1_700_000_000)
+         items = Dictionary(uniqueKeysWithValues: zip(list.keys, chats))
