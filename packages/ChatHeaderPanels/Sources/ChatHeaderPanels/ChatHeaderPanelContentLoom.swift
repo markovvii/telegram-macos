@@ -196,9 +196,10 @@ final class ChatTopicTabs: ChatMediaPanel {
         var icons: [Int64: EmojiFrameRegistration] = [:]
         let records = data.records(chatInteraction) { item, id in
             if let info = item.threadData?.info {
-                if let icon = info.icon, icon != 0 {
-                    icons[icon] = icons[icon] ?? frames[icon] ?? EmojiFrames.register(fileId: icon, context: context)
-                    return icons[icon]?.source(mode: "still:tint")
+                if let icon = info.icon, icon != 0,
+                   let frame = icons[icon] ?? frames[icon] ?? EmojiFrames.register(fileId: icon, context: context) {
+                    icons[icon] = frame
+                    return frame.source(mode: "still:tint")
                 }
                 let file = TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1)
                 let key = "monoforum.topic.\(id).\(file.fileId.id).\(ChatHeaderTitleParts.themeKey())"
