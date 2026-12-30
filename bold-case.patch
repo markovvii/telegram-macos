@@ -1,0 +1,17 @@
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift
+index 83f3f78a4..1f81c849e 100644
+--- a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift
+@@ -164,6 +164,12 @@ final class ChatListTextTests: XCTestCase {
+         XCTAssertEqual(preview.text, "👩🏽‍💻שלום!")
+         XCTAssertEqual(preview.marks, [.init(location: 0, length: 12, style: .italic),
+                                       .init(location: 7, length: 4, style: .strike)])
++        MessageTextTestFixtures.applyStrings([.string(key: "Chat.Service.Group.TopicCreated.Icon", value: "**%2$@** %1$@")])
++        defer { MessageTextTestFixtures.applyStrings([]) }
++        let topic = message(media: [TelegramMediaAction(action: .topicCreated(title: "שלום", iconColor: 0, iconFileId: 7))])
++        let service = chatListPreviewText(accountPeerId: peerId, for: topic)
++        XCTAssertEqual(service.text, "שלום 🤡")
++        XCTAssertEqual(service.marks, [.init(location: 0, length: 7, style: .service), .init(location: 5, length: 2, style: .emoji(fileId: 7, text: "~~7~~", file: nil))])
+     }
+ 
+     func testPreviewPrefixKeepsStyleAndEmojiWhenDroppingExcessAccents() {

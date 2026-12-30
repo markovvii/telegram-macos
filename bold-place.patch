@@ -1,0 +1,30 @@
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift
+index 9b73f19ad..731274748 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift
+@@ -343,20 +343,14 @@ public func chatListPreviewText(accountPeerId: EnginePeer.Id, context: (any Acco
+     } else if let action = actionMedia {
+         let service = serviceMessageText(message, accountPeerId: accountPeerId, context: context, isReplied: isReplied)
+         let gramTransferText = isReplied || folder ? nil : incomingGramTransferPreviewText(message, accountPeerId: accountPeerId, includeDiamond: notifications)
+-        result = ChatListPreviewText(gramTransferText ?? service.0)
++        result = ChatListPreviewText(gramTransferText ?? service.0, style: notifications || folder || applyUserName ? nil : .service)
++        result.embedEmoji(service.1, associatedMedia: service.2)
+         result.removeBoldMarkers()
+-        if !notifications, !folder, !applyUserName, result.length > 0 {
+-            result.mark(NSRange(location: 0, length: result.length), .service)
+-        }
+         switch action.action {
+-        case let .paymentSent(currency, _, _, _, _) where currency == XTR:
+-            result.insertIcon(XTR_ICON, for: XTR)
+-        case let .paymentRefunded(_, currency, _, _, _) where currency == XTR:
+-            result.insertIcon(XTR_ICON, for: XTR)
+-        default:
+-            break
++        case let .paymentSent(currency, _, _, _, _), let .paymentRefunded(_, currency, _, _, _):
++            if currency == XTR { result.insertIcon(XTR_ICON, for: XTR) }
++        default: break
+         }
+-        result.embedEmoji(service.1, associatedMedia: service.2)
+     }
+ 
+     guard !applyUserName else { return result }
