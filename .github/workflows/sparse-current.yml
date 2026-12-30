@@ -1,0 +1,49 @@
+name: Reproduce distant updates with visible rows on a three-buffer D3D11 window
+on:
+  push:
+    branches: [codex/qa28-sparse-current]
+permissions:
+  contents: read
+env:
+  BASE: 618ee53572de3343e3686db3ebda14ca1f772d38
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  CARGO_NET_RETRY: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  PYTHONUTF8: '1'
+  GPUI_TEST_WINDOW_MANAGER: '1'
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 68
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          repository: TelegramMessenger/gpui
+          ref: ${{ env.BASE }}
+          path: source
+      - name: Set up assembler if needed
+        shell: pwsh
+        run: |
+          if (!(Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress | Select-Object -Last 1
+            "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+      - name: Redraw on the real Windows path and deliberately break the depth mask
+        shell: pwsh
+        run: |
+          python -Bu CornerTest.py
+          if ($LASTEXITCODE) { exit 1 }
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          path: ${{ runner.temp }}/proof
+          name: sparse-current
+          retention-days: 2
+          if-no-files-found: warn
