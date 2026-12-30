@@ -1,0 +1,151 @@
+name: Verify contact delivery in the host and the video window
+on:
+  push:
+    branches: [codex/qa28-travel-check]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52696350071'
+  EXPECTED_CI: 8a6fa8992775d34dca33f20440923491f1aefa20
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: 3604dd4e371fad48f53546788200c72d028fab0c
+          persist-credentials: false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source/packages/Loom
+          repository: TelegramMessenger/Loom
+          ref: c3b6f606125649fbe50f592fc82a694f741a71f1
+          persist-credentials: false
+      - name: Verify the source run and fetch its bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo '3e8f715e37250e9c42926fb28810badfae7fb2f63837a3bc180e8791f6770829  RouteCapture.py' |sha256sum --check
+          cp RouteCapture.py Capture.py
+          echo '55e55c5563af97c7acd850d72f74eb90a55c190707b129125124bf5e938036ca  FixedSeek.py' | sha256sum --check
+          echo 'aae2ca00c83e9d1d2db2f48efe13d78b94cc7634932c55d7a5def831337a3d33  MotionTrace.py' |sha256sum --check
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "player-paired-app" -D "$RUNNER_TEMP/archive"
+          test -s "$RUNNER_TEMP/archive/before.tar.zst"
+          true
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils pulseaudio pulseaudio-utils python3-pil python3-psutil zstd imagemagick
+          command -v xprop
+          /usr/bin/python3 -c 'import PIL.Image, Xlib, psutil'
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils
+          rustup default stable
+      - name: Trace the branch handling travel on the original engine
+        run: |
+          set -euo pipefail
+          cd source
+          test "$(git rev-parse HEAD)" = "3604dd4e371fad48f53546788200c72d028fab0c"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "c3b6f606125649fbe50f592fc82a694f741a71f1"
+          file=packages/Loom/Devkit/gpui/src/desktop/window.rs
+          echo "5b66710b8b04910cf3b73a31134d7c518e249e138a030a322ead62919a119daa  $file" |sha256sum --check
+          python3 -B - "$file" <<'PY'
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          code = path.read_text()
+          gate = "if contact::travel(e, window, cx) { return; }"
+          assert code.count(gate) == 1
+          path.write_text(code.replace(gate,'''if contact::travel(e, window, cx) {
+                          if std::env::var_os("QA_DELIVER_MOTION").as_deref() != Some(std::ffi::OsStr::new("force")) {
+                              eprintln!("QA_TRAVEL_SKIPPED");
+                              return;
+                          }
+                          eprintln!("QA_TRAVEL_FORCED");
+                      }
+                      eprintln!("QA_TRAVEL_HOST");'''))
+          PY
+          git -C packages/Loom diff --check
+          git -C packages/Loom diff
+          cd packages/TelegramHost
+          python3 -Bu - <<'PY'
+          from pathlib import Path
+          import os, shutil, build
+          lib = build.window_library(4) / 'libloom_gpui.so'
+          shutil.copyfile(lib,Path(os.environ['RUNNER_TEMP'])/'isolated.so')
+          PY
+      - name: Compare both outcomes with one library and the identical Telegram executable
+        timeout-minutes: 32
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          base="$RUNNER_TEMP/telegram"
+          mkdir -m700 "$proof" "$base"
+          tar --zstd -xf "$RUNNER_TEMP/archive/before.tar.zst" --no-same-owner -C "$base"
+          test -x "$base/Telegram"
+          (cd "$base"; sha256sum Telegram libloom_gpui.so) | tee "$proof/before.sha256"
+          echo "3604dd4e371fad48f53546788200c72d028fab0c" > "$proof/revisions"
+          grep -q "3604dd4e371fad48f53546788200c72d028fab0c" "$proof/revisions"
+          sha256sum Capture.py FixedSeek.py MotionTrace.py > "$proof/source.sha256"
+          sha256sum "$RUNNER_TEMP/archive/before.tar.zst" > "$proof/before.tar.sha256"
+          git -C source/packages/Loom diff > "$proof/trace.diff"
+          cp "$RUNNER_TEMP/isolated.so" "$base/libloom_gpui.so"
+          (cd "$base"; sha256sum Telegram libloom_gpui.so) | tee "$proof/probe.sha256"
+          echo "c3b6f606125649fbe50f592fc82a694f741a71f1" >> "$proof/revisions"
+          rc=0
+          for route in default force; do
+            for variant in strict normal; do
+              empty="$RUNNER_TEMP/$route-$variant"
+              mkdir -m700 "$empty"
+              extra=()
+              if [ "$variant" = normal ]; then extra=(--normal); fi
+              result=0
+              timeout 340 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i               QA_DELIVER_MOTION="$route" HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8               PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/MotionTrace.py"               "$PWD/source" "$base/Telegram" "$proof/$route-video-$variant"  "${extra[@]}" || result=1
+              echo "$route $variant video $result" | tee -a "$proof/exit-log"
+              if [ "$route" = force ] && [ "$result" != 0 ]; then rc=1; fi
+            done
+          done
+          python3 -B - "$proof" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          for p in sorted(root.glob('*/*/result.json')):
+              d = json.loads(p.read_bytes())
+              print(str(p.relative_to(root)), d.get('comparison'), d.get('speaker_confirmed'), d.get('errors'))
+          for mode in ('strict','normal'):
+              for order in ('plain','shift'):
+                  expected = {'default':'only_shift','force':'both'}
+                  for key, state in expected.items():
+                      r = root / (key+'-video-'+mode) / order / 'result.json'
+                      d=json.loads(r.read_bytes())
+                      assert d['comparison'] == state, r
+                      raw = d['trials']['plain']
+                      print(key, order, raw)
+                      assert raw['delivery']==key
+                      assert raw['counts']['SKIPPED' if key=='default' else 'FORCED']>0
+                      assert raw['counts']['FORCED' if key=='default' else 'SKIPPED']==0
+          PY
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: travel-check
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
