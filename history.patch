@@ -1,0 +1,52 @@
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom
+index 2c75daba0..b316bd164 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom
+@@ -276,15 +276,23 @@ func topicChangeText(author, byAccount, change, marker) {
+     : byAccount ? l10n("Chat.Service.Group.TopicEdited.You.Title", title) : l10n("Chat.Service.Group.TopicEdited.Title", author, title)
+ }
+ 
++func topicMessageText(f, change, name, marker) {
++    return f.created ? marker != nil ? l10n("Chat.Service.Group.TopicCreated.Icon", marker, shortTopicTitle(name))
++        : l10n("Chat.Service.Group.TopicCreated", name, name)
++        : topicChangeText(name, f.byAccount, change, marker)
++}
++
+ on topic(f) {
+     let change = first(f.changes)
+     let icon = f.created ? f.icon : change.kind == "icon" ? change.value : nil
+     let marker = icon != nil ? "~~\(icon)~~" : nil
+-    let text = f.created ? marker != nil ? l10n("Chat.Service.Group.TopicCreated.Icon", marker, shortTopicTitle(f.title))
+-        : l10n("Chat.Service.Group.TopicCreated", f.title, f.title)
+-        : topicChangeText(f.author, f.byAccount, change, marker)
+-    let position = marker != nil ? indexOf(text, marker) : -1
+-    let start = position >= 0 ? utf16(substring(text, 0, position)) : nil
++    let name = f.created ? f.title : f.author
++    let text = topicMessageText(f, change, name, marker)
++    // Keep the original text. Mask matching names only to locate the icon at the same UTF-16 offset.
++    let probe = marker != nil && contains(name, marker)
++        ? topicMessageText(f, change, replace(name, "~", "_"), marker) : text
++    let position = marker != nil ? indexOf(probe, marker) : -1
++    let start = position >= 0 ? utf16(substring(probe, 0, position)) : nil
+     output = ["text": text, "created": f.created, "icon": icon,
+         "iconStart": start, "iconLength": start != nil ? utf16(marker) : nil]
+ }
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom
+index 611a5f679..582a90cdb 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom
+@@ -247,6 +247,14 @@ test "topic row uses the first change and retains intact 64-bit icon marker rang
+     expect(state("output").text == "The topic \"12345678901234567890123456👩🏽‍💻wxyz\" was created")
+ }
+ 
++test "the topic icon stays on its argument when the name contains its marker" {
++    handle("topic", args: [["created": false, "author": "👩‍💻 ~~7~~", "byAccount": false, "changes": [["kind": "icon", "value": "7"]]]])
++    expect(state("output").text == "👩‍💻 ~~7~~ changed topic icon to ~~7~~")
++    expect(state("output").iconStart == 34 && state("output").iconLength == 5)
++    handle("topic", args: [["created": true, "title": "~~7~~", "icon": "7"]])
++    expect(state("output").text == "~~7~~ \"~~7~~\" was created" && state("output").iconStart == 0)
++}
++
+ test "checklist completions preserve item order and offsets with multiple marked lists" {
+     handle("todo", args: [["author": "Ada", "byAccount": false, "append": false, "completed": [2, 1], "incompleted": [3],
+         "items": [["index": 0, "id": 1, "text": "🌙"], ["index": 1, "id": 2, "text": "Read"], ["index": 2, "id": 3, "text": "Wrong"]]
