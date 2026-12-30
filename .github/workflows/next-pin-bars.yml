@@ -1,0 +1,86 @@
+name: Mount the client controls with the proposed Loom revision
+on:
+  push:
+    branches: [codex/qa28-next-pin-bars]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 92
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      APP: 3604dd4e371fad48f53546788200c72d028fab0c
+      LOOM: 870f346cda65119c045beaba67a57653d84bcde1
+      TG_ISOLATED_PROFILE: test-bar-${{ github.run_id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          path: app
+          ref: ${{ env.APP }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: app/packages/Loom
+          repository: markovvii/Loom
+          ref: ${{ env.LOOM }}
+          persist-credentials: false
+      - name: Build Telegram Rust for the native test process
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP"
+          test "$(git rev-parse HEAD:packages/Loom)" = "1be4d1119016d35a259ba3063980c4d4f13bc825"
+          echo '39a5ebdfd010621842d6cd47a8767a04f542261dc034a5f675dc4a8bf77d2253  ../checks/app-bar-more.patch' | shasum -a 256 --check
+          git apply --whitespace=error --index ../checks/app-bar-more.patch
+          git diff --cached --check
+          git diff --cached --stat
+          test "$(git diff --cached --name-only | wc -l | tr -d ' ')" = 4
+          git diff --cached --exit-code -- . ':(exclude)packages/LoomTelegram/Tests/LoomTelegramUITests/*'
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          mkdir -p "$RUNNER_TEMP/records"
+          for ver in 26.4.1 26.4 26.3 26.2; do
+            if [ -d "/Applications/Xcode_$ver.app" ]; then sudo xcode-select --switch "/Applications/Xcode_$ver.app"; break; fi
+          done
+          rustup default stable
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; git rev-parse HEAD; git -C packages/Loom rev-parse HEAD; } | tee "$RUNNER_TEMP/records/metadata.txt"
+          echo "LOOM_RUST_LIBRARY=$PWD/rust/app/build" >> "$GITHUB_ENV"
+          cargo generate-lockfile --manifest-path rust/app/Cargo.toml --offline
+          echo '774589c267a03df089fae735863329d7d2fc104acc93042ff4b21dc6176ca802  rust/Cargo.lock' | shasum -a 256 --check
+          git diff -- rust/Cargo.lock | tee "$RUNNER_TEMP/records/next-pin-lock.diff"
+          test "$(git diff --numstat -- rust/Cargo.lock | awk '{print $1 " " $2}')" = "0 2"
+          bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.dylib
+      - name: Compile the client tests and exercise the mounted controls
+        timeout-minutes: 52
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          swift build --build-tests -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --package-path packages/LoomTelegram > "$out/build.txt" 2>&1 || {
+            grep 'error:' "$out/build.txt" | LC_ALL=C sort -u | head -45 || true
+            tail -10 "$out/build.txt"
+            exit 1
+          }
+          filter='LoomTelegramUITests[.]((LinearProgressTests|PreciseSliderTests|SliderKnobTests)/|LeakTests/testCoreWidgetsAndEffectsAreFreedWithTheView)'
+          code=0
+          swift test --skip-build --package-path packages/LoomTelegram --filter "$filter" > "$out/results.txt" 2>&1 || code=$?
+          grep -E "error:|Executed [1-9]|Test Case .* failed" "$out/results.txt" | tail -25 | cut -c1-245 || true
+          grep -q 'Executed [1-9]' "$out/results.txt"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: next-pin-bars
+          path: ${{ runner.temp }}/records/*.txt
+          retention-days: 3
+          if-no-files-found: warn
