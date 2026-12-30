@@ -1,0 +1,56 @@
+name: Exercise signed-out windows and the proxy sheet on Windows
+on:
+  push:
+    branches: [codex/qa28-measure-signed-out]
+permissions:
+  actions: read
+  contents: read
+env:
+  BUILD: '52754095530'
+  EXPECTED_CI: 2e64057544e7ac71af4c936c4e66d64d1ac5d722
+  BASE: 1ab8929f2a201db4b37409d8fddf9116258a576a
+  PYTHONUTF8: '1'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the original release on a separate machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'markovvii/telegram-macos') { throw 'Unexpected owner' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -cne $env:EXPECTED_CI -or $run.conclusion -ne 'success') { throw 'Verify original CI run' }
+          $artifact = (gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD/artifacts" | ConvertFrom-Json).artifacts | Where-Object name -eq 'Telegram-x64-Release-30-Dec'
+          if ($LASTEXITCODE -or $artifact.expired -or !$artifact.id -or $artifact.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Need the original digest' }
+          $source = Join-Path $env:RUNNER_TEMP 'native'
+          $outer = Join-Path $env:RUNNER_TEMP 'artifact.zip'
+          python -B -c "import subprocess as sp,sys; sp.run(['gh','api',sys.argv[1]],stdout=open(sys.argv[2],'xb'),check=True)" "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($artifact.id)/zip" $outer
+          if ($LASTEXITCODE) { exit 1 }
+          $digest = (Get-FileHash $outer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ("sha256:$digest" -cne $artifact.digest -or (Get-Item $outer).Length -ne $artifact.size_in_bytes) { throw 'Bad digest or size' }
+          "Outer artifact matched GitHub SHA-256 $digest"
+          Expand-Archive -LiteralPath $outer -DestinationPath $source
+          python -Bu -c "import VerifyZip as v,sys; print(v.validate_inputs(v.Path(sys.argv[1])))" $source
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Open and resize each signed-out window, then try the proxy sheet
+        shell: pwsh
+        run: |
+          python -Bu MeasureWindow.py
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: measure-signed-out
+          path: ${{ runner.temp }}/measurements/
+          retention-days: 4
+          if-no-files-found: warn
