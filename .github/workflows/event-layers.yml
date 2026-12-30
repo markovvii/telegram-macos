@@ -1,0 +1,68 @@
+name: Classify pending render layers in an isolated synthetic window
+on:
+  push:
+    branches: [codex/qa28-event-layers]
+permissions:
+  contents: read
+env:
+  SOURCE: 1ab8929f2a201db4b37409d8fddf9116258a576a
+  LOOM_PIN: 1be4d1119016d35a259ba3063980c4d4f13bc825
+  CARGO_HOME: 'C:\DrawCargo'
+  CARGO_NET_RETRY: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_DEBUG: '0'
+  GIT_TERMINAL_PROMPT: '0'
+  PYTHONUTF8: '1'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  compile:
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned client and engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'markovvii/telegram-macos') { throw 'Unexpected owner' }
+          git config --global core.longpaths true
+          git config --global core.symlinks true
+          git config --global http.version HTTP/1.1
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git init -q C:\tg30
+          Set-Location C:\tg30
+          git remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git fetch -q --depth 1 origin $env:SOURCE
+          if ($LASTEXITCODE) { exit 1 }
+          git checkout -q --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -cne $env:SOURCE) { throw 'Wrong source' }
+          git submodule update --init --depth 1 -- packages/Loom
+          if ($LASTEXITCODE -or (git -C packages/Loom rev-parse HEAD) -cne $env:LOOM_PIN) { throw 'Wrong engine' }
+          Set-Location packages/Loom/Devkit/gpui
+          rustc --version
+          cargo --version
+          if ($LASTEXITCODE) { exit 1 }
+          if (-not (Get-Command nasm.exe -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress | Select-Object -Last 1
+            "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+      - name: Build a diagnostic copy with the exact production dependencies
+        shell: pwsh
+        run: |
+          python -Bu StageProbe.py *> C:\draw.log
+          if ($LASTEXITCODE) {
+            Select-String -Path C:\draw.log -Pattern 'error|failed|Direct3D 11' |Select-Object -Last 18|ForEach-Object { $_.Line.Substring(0,[Math]::Min(408,$_.Line.Length)) }
+            Get-Content C:\draw.log -Tail 34
+            exit 1
+          }
+          Get-Content C:\draw.log -Tail 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stage-only-audit
+          path: ${{ runner.temp }}/diagnostic/loom_gpui.dll
+          retention-days: 1
+          if-no-files-found: error
