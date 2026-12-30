@@ -1,0 +1,47 @@
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift
+index 9b73f19ad..731274748 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ChatListPreviewText.swift
+@@ -343,20 +343,14 @@ public func chatListPreviewText(accountPeerId: EnginePeer.Id, context: (any Acco
+     } else if let action = actionMedia {
+         let service = serviceMessageText(message, accountPeerId: accountPeerId, context: context, isReplied: isReplied)
+         let gramTransferText = isReplied || folder ? nil : incomingGramTransferPreviewText(message, accountPeerId: accountPeerId, includeDiamond: notifications)
+-        result = ChatListPreviewText(gramTransferText ?? service.0)
++        result = ChatListPreviewText(gramTransferText ?? service.0, style: notifications || folder || applyUserName ? nil : .service)
++        result.embedEmoji(service.1, associatedMedia: service.2)
+         result.removeBoldMarkers()
+-        if !notifications, !folder, !applyUserName, result.length > 0 {
+-            result.mark(NSRange(location: 0, length: result.length), .service)
+-        }
+         switch action.action {
+-        case let .paymentSent(currency, _, _, _, _) where currency == XTR:
+-            result.insertIcon(XTR_ICON, for: XTR)
+-        case let .paymentRefunded(_, currency, _, _, _) where currency == XTR:
+-            result.insertIcon(XTR_ICON, for: XTR)
+-        default:
+-            break
++        case let .paymentSent(currency, _, _, _, _), let .paymentRefunded(_, currency, _, _, _):
++            if currency == XTR { result.insertIcon(XTR_ICON, for: XTR) }
++        default: break
+         }
+-        result.embedEmoji(service.1, associatedMedia: service.2)
+     }
+ 
+     guard !applyUserName else { return result }
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift
+index 83f3f78a4..1f81c849e 100644
+--- a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/ChatListTextTests.swift
+@@ -164,6 +164,12 @@ final class ChatListTextTests: XCTestCase {
+         XCTAssertEqual(preview.text, "👩🏽‍💻שלום!")
+         XCTAssertEqual(preview.marks, [.init(location: 0, length: 12, style: .italic),
+                                       .init(location: 7, length: 4, style: .strike)])
++        MessageTextTestFixtures.applyStrings([.string(key: "Chat.Service.Group.TopicCreated.Icon", value: "**%2$@** %1$@")])
++        defer { MessageTextTestFixtures.applyStrings([]) }
++        let topic = message(media: [TelegramMediaAction(action: .topicCreated(title: "שלום", iconColor: 0, iconFileId: 7))])
++        let service = chatListPreviewText(accountPeerId: peerId, for: topic)
++        XCTAssertEqual(service.text, "שלום 🤡")
++        XCTAssertEqual(service.marks, [.init(location: 0, length: 7, style: .service), .init(location: 5, length: 2, style: .emoji(fileId: 7, text: "~~7~~", file: nil))])
+     }
+ 
+     func testPreviewPrefixKeepsStyleAndEmojiWhenDroppingExcessAccents() {
