@@ -1,0 +1,50 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift b/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
+index 7810ad734..8800f5c45 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
+@@ -13,7 +13,8 @@ extension ChatListKeyboardSelection {
+         return nil
+     }
+ 
+-    static func reveal(_ key: String, in view: LoomView, topInset: CGFloat, highlightDirection: Int? = nil, previous: String? = nil) {
+-        view.revealRow(key, within: ChatListLoomBody.rowScope, topInset: topInset, direction: highlightDirection, previous: previous)
++    static func reveal(_ key: String, in view: LoomView, topInset: CGFloat, highlightStep: Int? = nil, previous: String? = nil) {
++        if let step = highlightStep, abs(step) > 1, view.element(id: key) == nil, view.reveal(id: key, animated: false, flash: false) { return }
++        view.revealRow(key, within: ChatListLoomBody.rowScope, topInset: topInset, direction: highlightStep?.signum(), previous: previous)
+     }
+ }
+diff --git a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+index 5d5fac495..8e4bdeadf 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+@@ -676,7 +676,7 @@ final class ChatListLoomBody {
+         let keys = walk.lazy.map { self.order[$0] }
+         guard let key = keys.first(where: { $0 != selectedKey && isChatRow($0) && canHighlight($0) }) ?? (highlightedKey == nil ? previous : nil) else { return }
+         highlight(key)
+-        ChatListKeyboardSelection.reveal(key, in: view, topInset: spaceHeight, highlightDirection: direction, previous: previous)
++        ChatListKeyboardSelection.reveal(key, in: view, topInset: spaceHeight, highlightStep: step, previous: previous)
+     }
+ 
+     func isChatRow(_ key: String) -> Bool {
+diff --git a/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift b/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
+index 36eeeff9e..46c2056e9 100644
+--- a/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
++++ b/packages/ChatListUI/Tests/ChatListUITests/ChatListLoomSelectionTests.swift
+@@ -49,12 +49,11 @@ final class ChatListLoomSelectionTests: XCTestCase {
+ 
+         let hi = try KeyboardList(selected: 7, height: 700, topInset: 90)
+         hi.view.scroll(hi.scroll, toOffset: 372, animated: false)
+-        ChatListKeyboardSelection.reveal("chat-7", in: hi.view, topInset: 90, highlightDirection: 1, previous: "chat-6")
+-        XCTAssertEqual(hi.scroll.scrollOffset.y, 372)
+-        ChatListKeyboardSelection.reveal("chat-15", in: hi.view, topInset: 90, highlightDirection: 1, previous: "chat-14")
+-        XCTAssertEqual(hi.scroll.scrollOffset.y, 910)
+-        ChatListKeyboardSelection.reveal("chat-13", in: hi.view, topInset: 90, highlightDirection: -1, previous: "chat-14")
+-        XCTAssertEqual(hi.scroll.scrollOffset.y, 370)
++        for (row, step, from, expected) in [(7, 1, 6, 372), (15, 1, 14, 910), (13, -1, 14, 370), (30, 30, 13, 1490), (1, -30, 30, 0)] {
++            hi.view.updateNow()
++            ChatListKeyboardSelection.reveal("chat-\(row)", in: hi.view, topInset: 90, highlightStep: step, previous: "chat-\(from)")
++            XCTAssertEqual(hi.scroll.scrollOffset.y, CGFloat(expected), "chat-\(row)")
++        }
+     }
+ 
+     func testARowOpenedByItsNumberStandsAboveTheBottomBar() throws {
