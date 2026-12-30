@@ -1,0 +1,87 @@
+name: Check duplicate topic names and reordered icon arguments in chat history
+on:
+  push:
+    branches: [codex/qa28-history-slot]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 98795241b76b7e24f9d2d0862f4438a86cc21a0d
+  ENGINE: 1be4d1119016d35a259ba3063980c4d4f13bc825
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned Linux desktop command line
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/driver"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          echo '2c20b21f1ce48b0c7946cd7f4428d4bc88f86052fc2b8db6033c38ca3ea5ce81  ../checks/history.patch' | sha256sum --check
+          git apply --check ../checks/history.patch
+      - name: Reuse the exact packaged desktop driver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52696830557" --jq .head_sha)" = "f0f19ce951f880bf5f6f533f11f95d25ffd9dda1"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18219312674/zip" > "$RUNNER_TEMP/desktop.zip"
+          echo "6b189bd5290e9c827fe4df85a848247d2e9262038f39acde08856282020ed98c  $RUNNER_TEMP/desktop.zip" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/command"
+          cd "$RUNNER_TEMP/command"
+          unzip -q "$RUNNER_TEMP/desktop.zip"
+          chmod +x LoomDesktop
+          echo "LD_LIBRARY_PATH=$PWD:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LOOM_DESKTOP=$PWD/LoomDesktop" >> "$GITHUB_ENV"
+          sha256sum LoomDesktop > "$RUNNER_TEMP/driver/cli.sha256"
+      - name: Check both translations in the production document
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/driver/topics"
+          xvfb-run -a dbus-run-session -- bash ../checks/TopicPairs.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: history-slot
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
