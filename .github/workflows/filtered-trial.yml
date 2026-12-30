@@ -1,0 +1,21 @@
+name: Validate filtered Windows dumps using a local dummy process only
+on:
+  push:
+    branches: [codex/qa28-filtered-trial]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the output on an isolated test process
+        shell: pwsh
+        run: |
+          python -Bu DumpCheck.py
+          if ($LASTEXITCODE) { exit 1 }
