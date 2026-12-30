@@ -99,6 +99,13 @@ test "a late reply after the report has finished does nothing" {
     expectCall("ui.push", count: 0)
 }
 
+test "a required report needs more than paragraph breaks" {
+    set(comment: "\n\n")
+    handle("primary")
+    expectCall("ui.shake", args: ["comment"], count: 1)
+    expectCall("ui.request", count: 0)
+}
+
 test "nested options report their own screen and hand the report back once" {
     scenario("list")
     set(nested: true)
@@ -120,4 +127,25 @@ test "a nested comment reports its own screen and is handed back once" {
     expectCall("ui.request", args: [["choose", ["id": "c1", "text": "Spam"]]], count: 1)
     expectCall("ui.request", count: 1)
     expectCall("ui.done", count: 0)
+}
+
+test "an optional comment of only spaces and empty lines is sent as no comment" {
+    set(page: ["kind": "comment", "id": "c1", "optional": true], comment: "  \n ")
+    tap("send")
+    expectCall("ui.request", args: [["choose", ["id": "c1", "text": ""]]], count: 1)
+}
+
+test "spaces around the comment of a report are not sent and do not count to its limit" {
+    set(page: ["kind": "comment", "id": "c1", "optional": true], comment: " " + padEnd("", 128, "a") + " ")
+    tap("send")
+    expectCall("ui.shake", count: 0)
+    expectCall("ui.request", args: [["choose", ["id": "c1", "text": padEnd("", 128, "a")]]], count: 1)
+}
+
+test "a report comment of only spaces and empty lines is not an unsaved change" {
+    scenario("sent")
+    set(comment: "  \n \n")
+    expect(!hasDraft())
+    set(comment: " Spam ")
+    expect(hasDraft())
 }

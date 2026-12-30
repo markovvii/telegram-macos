@@ -4,7 +4,6 @@ import TelegramContext
 import TelegramTheme
 import LocalAgent
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramUtils
 import ChatModeTypes
@@ -27,14 +26,15 @@ func floatDebug(_ text: String) {
 }
 #endif
 
-func peerAvatarImageSignal(account: Account, peer: Peer, side: CGFloat, font: LoomFont, synchronousLoad: Bool) -> Signal<(LoomPixelImage?, Bool), NoError> {
-    peerAvatarImage(account: account, photo: .peer(peer, peer.smallProfileImage, EnginePeer(peer).namePeerColor, peerDisplayLetters(peer), nil, nil), displayDimensions: NSMakeSize(side * System.backingScale, side * System.backingScale), font: font, genCap: true, synchronousLoad: synchronousLoad)
+func peerAvatarImageSignal(account: Account, peer: EngineRawPeer, side: CGFloat, fontSize: CGFloat, synchronousLoad: Bool) -> Signal<(LoomPixelImage?, Bool), NoError> {
+    let scale = Platform.current.screens.main?.backingScaleFactor ?? 2
+    return peerAvatarImage(account: account, photo: .peer(peer, peer.smallProfileImage, EnginePeer(peer).namePeerColor, peerDisplayLetters(peer), nil, nil), displayDimensions: NSMakeSize(side * scale, side * scale), font: .avatar(fontSize), genCap: true, synchronousLoad: synchronousLoad)
 }
 
-func peerAvatarImageSignal(account: Account, peerId: Int64, side: CGFloat, font: LoomFont, synchronousLoad: Bool) -> Signal<(LoomPixelImage?, Bool), NoError> {
-    account.postbox.transaction { $0.getPeer(PeerId(peerId)) } |> mapToSignal { peer in
+func peerAvatarImageSignal(account: Account, peerId: Int64, side: CGFloat, fontSize: CGFloat, synchronousLoad: Bool) -> Signal<(LoomPixelImage?, Bool), NoError> {
+    TelegramEngine(account: account).data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: EnginePeer.Id(peerId))) |> mapToSignal { peer in
         guard let peer else { return .single((nil, false)) }
-        return peerAvatarImageSignal(account: account, peer: peer, side: side, font: font, synchronousLoad: synchronousLoad)
+        return peerAvatarImageSignal(account: account, peer: peer._asPeer(), side: side, fontSize: fontSize, synchronousLoad: synchronousLoad)
     }
 }
 
@@ -81,8 +81,8 @@ private enum HoverTarget {
 
 public struct AIFloatingPeerDropMatch {
     public enum Item {
-        case peer(Peer)
-        case message(Message, chat: Peer)
+        case peer(EngineRawPeer)
+        case message(EngineRawMessage, chat: EngineRawPeer)
     }
 
     public let item: Item
@@ -97,13 +97,12 @@ public struct AIFloatingPeerDropMatch {
 }
 
 public final class AIFloatingAssistant {
-    public static var currentChat: ((any AccountContextProtocol) -> (peer: Peer, title: String, place: String)?)?
+    public static var currentChat: ((any AccountContextProtocol) -> (peer: EngineRawPeer, title: String, place: String)?)?
     public static var messageTarget: ((any AccountContextProtocol, NSPoint) -> AIFloatingMessageTarget?)?
     public static var peerDropTarget: ((PlatformWindow, NSPoint) -> AIFloatingPeerDropMatch?)?
     public static var navigationChanges: ((any AccountContextProtocol) -> Signal<Void, NoError>)?
-    public static var selectedMessages: ((any AccountContextProtocol) -> (peer: Peer, ids: [MessageId], clear: () -> Void)?)?
+    public static var selectedMessages: ((any AccountContextProtocol) -> (peer: EngineRawPeer, ids: [EngineMessage.Id], clear: () -> Void)?)?
     public static var windowTargets: [(any AccountContextProtocol, PlatformWindow, NSPoint) -> AIFloatingWindowTarget?] = []
-    public static var contextTargetAdapter: ((any AccountContextProtocol, AssistantDropTarget) -> AIFloatingWindowTarget?)?
     private static let hoverSlack: CGFloat = 16
 
     private static let shownKey = "ai_floating_assistant_shown"
@@ -159,14 +158,7 @@ public final class AIFloatingAssistant {
         instances.allObjects.forEach { $0.close(animated: true, reason: "close all") }
     }
 
-    @discardableResult
-    public static func open(for context: any AccountContextProtocol, with target: AssistantDropTarget, attachment: AIAssistantAttachment? = nil) -> Bool {
-        guard !isLocked, let assistant = instances.allObjects.first(where: { $0.context.account.peerId == context.account.peerId }) ?? instances.allObjects.first else { return false }
-        assistant.open(with: target, attachment: attachment)
-        return true
-    }
-
-    static func messageShortcuts(context: any AccountContextProtocol, message: Message) -> [ChatCustomActionChip]? {
+    static func messageShortcuts(context: any AccountContextProtocol, message: EngineRawMessage) -> [ChatCustomActionChip]? {
         guard AIAssistantService.shared.currentConnection.isOnline, let peer = message.peers[message.id.peerId], !AIAssistantProtectedChat.isProtected(message.id.peerId) else { return nil }
         var text = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !message.media.isEmpty {
@@ -183,7 +175,7 @@ public final class AIFloatingAssistant {
         return chips + [shortcuts.addChip(contents: nil)]
     }
 
-    private static func runShortcut(_ shortcut: AIShortcut, context: any AccountContextProtocol, peer: Peer, quote: AIAssistantRecord.Quote) {
+    private static func runShortcut(_ shortcut: AIShortcut, context: any AccountContextProtocol, peer: EngineRawPeer, quote: AIAssistantRecord.Quote) {
         let chats = AIAssistantChats.shared(context: context)
         let contents: AIAssistantChatContents
         if floats, !isLocked, let assistant = instances.allObjects.first(where: { $0.context.account.peerId == context.account.peerId && $0.overlay != nil }) {
@@ -246,7 +238,7 @@ public final class AIFloatingAssistant {
     }
     private var releasedSince: TimeInterval?
     private static let headerHeight: CGFloat = 56
-    private var chat: LoomScreenHost?
+    private var chat: LoomNavigationHost?
     private var plan: MorphPlan? {
         didSet { viewportStateChanged() }
     }
@@ -272,7 +264,7 @@ public final class AIFloatingAssistant {
     }
     private var previousApp: PlatformRunningApplication?
     private var armedApp: PlatformRunningApplication?
-    private var spare: (contents: AIAssistantChatContents, chat: LoomScreenHost)? {
+    private var spare: (contents: AIAssistantChatContents, chat: LoomNavigationHost)? {
         didSet { scheduleRefresh() }
     }
     private var finishSwap: (() -> Void)?
@@ -742,7 +734,7 @@ public final class AIFloatingAssistant {
             return
         }
         if let cached = avatarCache[peerId] { applyBubbleAvatar(cached) }
-        let signal = peerAvatarImageSignal(account: context.account, peerId: peerId, side: AIFloatingBubbleView.avatarSize, font: .avatar(15), synchronousLoad: true) |> deliverOnMainQueue
+        let signal = peerAvatarImageSignal(account: context.account, peerId: peerId, side: AIFloatingBubbleView.avatarSize, fontSize: 15, synchronousLoad: true) |> deliverOnMainQueue
         bubbleAvatarDisposable.set(signal.start(next: { [weak self] image, _ in
             guard let self, self.shownBubblePeer == peerId else { return }
             if let image { self.avatarCache[peerId] = image }
@@ -785,7 +777,7 @@ public final class AIFloatingAssistant {
         theme.images = { [weak self] name in AIDuckChatBubbleRenderer.imageOwner(name).flatMap { self?.avatarCache[$0] } }
         let slot = LoomView(document: content.pageDocument, theme: theme,
                             initialState: ["chatSurface": .bool(true)], frame: fullSpace,
-                            layers: { element in element.style.image == "bubble.core" ? AIAssistantActivityLayer() : nil },
+                            layers: { $0.image == "bubble.core" ? AIAssistantActivityLayer() : nil },
                             trust: content.trust, startsSources: false)
         slot.backgroundToken = "clear"
         slot.acceptsFocus = false
@@ -853,9 +845,9 @@ public final class AIFloatingAssistant {
         startDuckBubble()
     }
 
-    private func loadDuckBubbleAvatars(_ key: [Int64], agents: [Peer]) {
+    private func loadDuckBubbleAvatars(_ key: [Int64], agents: [EngineRawPeer]) {
         let signals = agents.filter { avatarCache[$0.id.toInt64()] == nil }.map { peer in
-            peerAvatarImageSignal(account: context.account, peer: peer, side: AIFloatingBubbleView.avatarSize, font: .avatar(15), synchronousLoad: true) |> map { image, _ in (peer.id.toInt64(), image) }
+            peerAvatarImageSignal(account: context.account, peer: peer, side: AIFloatingBubbleView.avatarSize, fontSize: 15, synchronousLoad: true) |> map { image, _ in (peer.id.toInt64(), image) }
         }
         guard !signals.isEmpty else {
             duckBubbleDisposable.set(nil)
@@ -1154,10 +1146,7 @@ public final class AIFloatingAssistant {
         return AIFloatingExternalWindow.resolve(number: number).map(HoverTarget.external)
     }
 
-    private func makeFloatingWindowTarget(from dropTarget: AssistantDropTarget, attachment explicit: AIAssistantAttachment? = nil) -> AIFloatingWindowTarget {
-        if explicit == nil, let adapted = AIFloatingAssistant.contextTargetAdapter?(context, dropTarget) {
-            return adapted
-        }
+    private func makeFloatingWindowTarget(from dropTarget: AssistantDropTarget) -> AIFloatingWindowTarget {
         let key = dropTarget.id
         let hostView: PlatformHost = dropTarget.view ?? dropTarget.window?.contentHost ?? host ?? LoomHostView(frame: .zero)
         let rect = dropTarget.highlightRectInWindow.isEmpty ? hostView.rect(hostView.bounds, toHost: nil) : dropTarget.highlightRectInWindow
@@ -1172,27 +1161,23 @@ public final class AIFloatingAssistant {
             conversationKey: dropTarget.conversationKey ?? key,
             contextTarget: dropTarget,
             attach: { [weak self] contents in
-                if let explicit {
-                    contents.attachment = explicit
-                } else {
-                    contents.attachment = AIAssistantAttachment(
-                        key: key,
-                        title: dropTarget.title,
-                        chipLabel: dropTarget.chipLabel,
-                        symbol: dropTarget.symbol,
-                        zone: dropTarget.zone,
-                        context: dropTarget.contextSummary,
-                        commands: [
-                            AIAssistantAttachment.Command(text: "detach", description: L.aiFloating.assistantDetachFrom(dropTarget.chipLabel), run: { [weak self, weak contents] in
-                                contents?.detach(key: key, note: nil)
-                                self?.contextDropController.detach()
-                            })
-                        ],
-                        onDetach: { [weak self] in
-                            self?.contextDropController.undockKeepingContext()
-                        }
-                    )
-                }
+                contents.attachment = AIAssistantAttachment(
+                    key: key,
+                    title: dropTarget.title,
+                    chipLabel: dropTarget.chipLabel,
+                    symbol: dropTarget.symbol,
+                    zone: dropTarget.zone,
+                    context: dropTarget.contextSummary,
+                    commands: [
+                        AIAssistantAttachment.Command(text: "detach", description: L.aiFloating.assistantDetachFrom(dropTarget.chipLabel), run: { [weak self, weak contents] in
+                            contents?.detach(key: key, note: nil)
+                            self?.contextDropController.detach()
+                        })
+                    ],
+                    onDetach: { [weak self] in
+                        self?.contextDropController.undockKeepingContext()
+                    }
+                )
             }
         )
     }
@@ -1320,17 +1305,6 @@ public final class AIFloatingAssistant {
         return armed
     }
 
-    public func open(with target: AssistantDropTarget, attachment: AIAssistantAttachment? = nil) {
-        if overlay == nil {
-            updateVisibility()
-        }
-        if let targetWindow = target.window, let screen = Platform.current.screens.screen(for: targetWindow.frame), AIFloatingPlacement.space(on: screen) != overlaySpace {
-            moveOverlay(to: screen)
-        }
-        let windowTarget = makeFloatingWindowTarget(from: target, attachment: attachment)
-        attach(to: windowTarget)
-    }
-
     private func syncPositionToDockedWindow(_ docked: LoomHostWindow) {
         guard let overlay, host != nil else { return }
         if let screen = Platform.current.screens.screen(for: docked.frame), AIFloatingPlacement.space(on: screen) != overlaySpace {
@@ -1345,7 +1319,7 @@ public final class AIFloatingAssistant {
     }
 
     @discardableResult
-    private func openChat(with peer: Peer) -> AIAssistantChatContents {
+    private func openChat(with peer: EngineRawPeer) -> AIAssistantChatContents {
         let chats = AIAssistantChats.shared(context: context)
         let conversation = chats.store.chatConversation(peer: peer.id.toInt64(), title: peer.displayTitle)
         let contents = chats.contents(conversation.id)
@@ -1550,8 +1524,7 @@ public final class AIFloatingAssistant {
             var best: CGRect?
             Self.walk(host) { loom in
                 for id in ids {
-                    guard let element = loom.element(id: id) else { continue }
-                    let rect = loom.rect(of: element)
+                    guard let rect = loom.pageRect(id: id) else { continue }
                     guard rect.width > 0, rect.height > 0 else { continue }
                     let inHost = loom.convert(rect, to: host)
                     let top = host.isFlipped ? inHost.minY : host.bounds.maxY - inHost.maxY
@@ -1778,7 +1751,7 @@ public final class AIFloatingAssistant {
         updateHints()
     }
 
-    private func presentPanel(_ panel: AIFloatingPanelView, overlay: AssistantWindow, host: PlatformHost?, chat: LoomScreenHost?, embedding: PlatformHost? = nil) {
+    private func presentPanel(_ panel: AIFloatingPanelView, overlay: AssistantWindow, host: PlatformHost?, chat: LoomNavigationHost?, embedding: PlatformHost? = nil) {
         self.panel = panel
         contents?.floatingWindow = overlay
         contents?.screenContext = { LocalAgentActionService.shared.screenContext() }
@@ -1923,7 +1896,7 @@ public final class AIFloatingAssistant {
         return AIAssistantChats.shared(context: context).contents(id)
     }
 
-    private func chatContents(_ current: (peer: Peer, title: String, place: String)) -> AIAssistantChatContents {
+    private func chatContents(_ current: (peer: EngineRawPeer, title: String, place: String)) -> AIAssistantChatContents {
         let chats = AIAssistantChats.shared(context: context)
         let conversation = chats.store.chatConversation(peer: current.peer.id.toInt64(), title: current.title)
         let contents = chats.contents(conversation.id)
@@ -2106,7 +2079,7 @@ public final class AIFloatingAssistant {
         keepSpare(target, chat)
     }
 
-    private func keepSpare(_ contents: AIAssistantChatContents, _ chat: LoomScreenHost) {
+    private func keepSpare(_ contents: AIAssistantChatContents, _ chat: LoomNavigationHost) {
         if let spare, spare.contents !== contents {
             spare.contents.setParked(false, viewed: false)
             spare.contents.switchHint = nil
@@ -2192,8 +2165,7 @@ public final class AIFloatingAssistant {
     static let swapSource: LoomScreenSource = .bundled(id: "ai.floating.swap", bundle: .module)
 
     private func focusInput() {
-        let inner = (chat as? LoomNavigationHost)?.controller ?? chat
-        guard let responder = inner?.firstResponder() ?? chat?.firstResponder() else { return }
+        guard let responder = chat?.controller.firstResponder() ?? chat?.firstResponder() else { return }
         overlay?.makeFirstResponder(responder)
         DispatchQueue.main.async { [weak self] in
             guard let self, self.panel != nil, self.overlay?.focusTarget !== responder else { return }
@@ -2283,8 +2255,7 @@ public final class AIFloatingAssistant {
                 if overlay.hasSheet || LoomModals.has(in: overlay) {
                     return event
                 }
-                let inner = (self.chat as? LoomNavigationHost)?.controller ?? self.chat
-                switch inner?.escapeKeyAction() {
+                switch self.chat?.controller.escapeKeyAction() {
                 case .invoked:
                     return nil
                 case .invokeNext:

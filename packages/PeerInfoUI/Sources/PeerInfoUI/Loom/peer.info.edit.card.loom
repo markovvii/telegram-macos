@@ -24,7 +24,7 @@ func editActionFacts(row, data) {
     let detail = accessory == "context" ? role.context : accessory == "detail" ? role.detail : ""
     return role == nil ? [...r, "sampleName": data.sampleName] : [...r, "sampleName": data.sampleName, "nameInk": r.enabled ? r.nameColor : r.disabledInk, "arrowInk": contains(["next", "detail", "count"], accessory) ? r.quietInk : nil,
         "swatches": role.swatches, "countText": accessory == "badge" ? role.badge : nil, "countInk": "redText", "countFill": "red",
-        "toggle": accessory == "switch" ? ["on": role.on, "enabled": r.enabled] : nil, "loading": accessory == "loading" ? [:] : nil,
+        "toggle": accessory == "switch" ? ["on": role.on, "enabled": r.enabled] : nil, "loading": accessory == "loading" ? ["progress": role.progress] : nil,
         "contextOnly": accessory == "context", "detail": detail == "" ? nil : detail, "detailInk": r.quietInk, "detailFill": coloured ? nil : "card", "boostLevel": role.boost]
 }
 
@@ -282,7 +282,9 @@ component EditActionRow(pressedValue, raw, key) {
             RowSwitch(on: r.toggle.on, enabled: r.toggle.enabled).margin(leading: r.toggle.x ?? (right - (r.toggle.width ?? 44)), top: r.toggle.y ?? actionCenterY(r, r.toggle.height ?? 24)).id(key + "action-switch:" + r.id)
                 .accessibility(role: "none").onChange { ui.publish(["editTap", r.index, key]) }
         }
-        if r.loading != nil {
+        if r.loading.progress != nil {
+            MediaMeter(variant: .transfer, state: "fetching", progress: r.loading.progress, size: 24).margin(leading: right - 24, top: actionCenterY(r, 24)).id(key + "action-progress:" + r.id)
+        } else if r.loading != nil {
             RowLoading().frame(width: 20, height: 20).margin(leading: r.loading.x ?? (right - 20), top: r.loading.y ?? actionCenterY(r, 20)).id(key + "action-loading:" + r.id)
         }
         if r.border != nil {
@@ -362,12 +364,13 @@ component EditField(field, text, data, colors, separatorId) {
 func editNameLine(text) = contains(text, "\n") ? join(map(split(text, "\n"), part => trim(part)), " ") : text
 
 component ManageTitle(field, text, id, saving) {
-    DesktopFormField(focused: focusedField == id, placeholder: l10n(field.peerKind == "channel" ? "PeerInfo.Manage.ChannelName" : "PeerInfo.Manage.GroupName"), filled: text != "") {
+    let name = l10n(field.peerKind == "channel" ? "PeerInfo.Manage.ChannelName" : "PeerInfo.Manage.GroupName")
+    DesktopFormField(focused: focusedField == id, placeholder: name, filled: text != "") {
         slot input(fill, hint) {
             HStack(spacing: 10, alignment: .top) {
                 PlainTextInput(text: text, placeholder: hint, fill: fill)
                     .rich(["measurementWidth": "available", "transforms": false]).frame(minHeight: 24, maxHeight: 160).margin(bottom: -4)
-                    .limit(editTextLimit(field)).id(id).fillWidth().disabled(saving == true)
+                    .limit(editTextLimit(field)).id(id).fillWidth().disabled(saving == true).accessibility(name)
                     .onChange { text = editNameLine(text); emit("input", field.id, text) }.onTap { emit("submit", field.id) }
                 ZStack {
                     ComposerButtonGlyph(icon: "icon.chatEntertainment", hover: "icon.chatEntertainment.hover", width: 24, height: 24)

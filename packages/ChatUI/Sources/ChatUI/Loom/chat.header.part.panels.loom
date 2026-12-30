@@ -13,15 +13,17 @@ import "./chat.header.part.groupcall.loom"
 import timers from "telegram:timer"
 
 func panelHeights(m) = [
-    "monoforum": 40, "search": 40, "removepaid": 40, "botmanager": 40,
+    "monoforum": 40, "search": 40, "botmanager": 40,
     "pinned": m.pinnedPanelHeight ?? 40, "groupcall": m.callPanelHeight ?? 40,
     "pendingrequests": m.requestsPanelHeight ?? 36, "translate": m.translatePanelHeight ?? 36
 ]
 func panelHeight(slot, part, width, m) = slot.kind == "botad" ? botAdLayout([...part, "width": width]).height :
+    slot.kind == "requestchat" ? headerRequestData(part, width).height ?? 36 :
+    slot.kind == "removepaid" ? headerFeeHeight(part, width) :
     slot.kind == "search" && (slot.tags ?? "") != "" ? 75 :
     slot.kind == "actions" && part.kind == "report" && part.statusFileId != nil ? 66 : panelHeights(m)[slot.kind] ?? 36
-func panelContentHeight(kind) = kind == "pinned" || kind == "groupcall" || kind == "botmanager" || kind == "removepaid" ? 40 :
-    kind == "translate" || kind == "pendingrequests" || kind == "promo" || kind == "requestchat" || kind == "restarttopic" ? 36 : nil
+func panelContentHeight(kind) = kind == "pinned" || kind == "groupcall" || kind == "botmanager" ? 40 :
+    kind == "translate" || kind == "pendingrequests" || kind == "promo" || kind == "restarttopic" ? 36 : nil
 func panelContentY(kind, height) = panelContentHeight(kind) == nil ? 0 : floor((height - panelContentHeight(kind)) / 2)
 
 func actionPending(p, id) = p.pending != nil && p.pending != "" && p.pending == (id == "blockBot" ? "block" : id)
@@ -37,6 +39,7 @@ func botManagerSetupX(width, p) = width - 10 - p.setupWidth
 func botManagerStopX(width, p) = botManagerSetupX(width, p) - 10 - p.stopWidth
 func botManagerTextWidth(width, p) = max(0, (p.showStop ? botManagerStopX(width, p) : botManagerSetupX(width, p)) - 66 - 10)
 func botAdHeaderY(p) = 10 + p.adHeight + 4
+func botAdSpoken(p) = join(filter([p.ad, join(map(p.text ?? [], "text"), "")], part => part != ""), ". ")
 func pendingTextWidth(width, p) = min(p.titleWidth, max(0, width - 150))
 func pendingTextX(width, p) = max(round((width - pendingTextWidth(width, p)) / 2), 30 + p.count * 15)
 func promoLabel(p) = p.title == nil && p.text == nil
@@ -105,13 +108,14 @@ component HeaderRequestChat(p, width, ns) {
     ZStack(alignment: .topLeading) {
         let data = headerRequestData(p, width)
         ZStack {
-            TintedRichLabel(spans: data.spans, font: "body", ink: "text").frame(maxWidth: max(0, width - 60)).offset(y: data.overflowY)
-        }.pixelCenter("round").frame(width: width, height: 36)
+            TintedRichLabel(spans: data.spans, font: "body", ink: "text").frame(maxWidth: max(0, width - 60)).id(ns + "requestText")
+        }.pixelCenter("round").frame(width: width).fillHeight()
             .pressOpacity(1)
             .id(ns + "request")
             .accessibility(data.text, role: "button")
             .onTap {
-                if data.info != nil { ui.info(data.info) }
+                let info = headerRequestData(p, width).info
+                if info != nil { ui.info(info) }
                 emit("requestChat", ns)
             }
         Picture(name: "icon.chatHeaderDismiss")
@@ -127,7 +131,7 @@ component HeaderRemovePaid(p, width, ns, feePhase) {
     ZStack(alignment: .topLeading) {
         let data = headerFeeData(p)
         HStack(spacing: 0) {
-            TintedRichLabel(spans: data.spans, font: "body", ink: "secondary").textAlign(.center).frame(maxWidth: width)
+            TintedRichLabel(spans: data.spans, font: "body", ink: "secondary").textAlign(.center).frame(maxWidth: headerFeeTextWidth(width)).id(ns + "fee")
         }.justify(.center).pixelCenter("round").frame(width: width).margin(top: 5)
             .accessibility(data.text, role: "text")
         ZStack(alignment: .bottom) {
@@ -158,7 +162,7 @@ component HeaderRemovePaid(p, width, ns, feePhase) {
                         feePhase = ""
                     }
                 }
-        }.pixelCenter("round").padding(bottom: 5).frame(width: width, height: 40)
+        }.pixelCenter("round").padding(bottom: 5).frame(width: width, height: headerFeeHeight(p, width))
     }.fillWidth().fillHeight()
 }
 
@@ -253,16 +257,17 @@ func botSettingsMenuItems() = [
 
 func botRevokeQuestion() = removals.question(nil, l10n("ChatToolsActions.RemoveBotThisChatTitle"), l10n("VoiceChat.RemovePeer.Confirm.OK"))
 
-func pinnedMenuItems() = [["title": l10n("Chat.Context.Pinned.Hide"), "id": "hide", "icon": "menu_unpin"]]
+func pinnedMenuItems(p) = [["title": l10n(p.unpins ? "Message.Context.Unpin" : "Chat.Context.Pinned.Hide"), "id": "hide", "icon": "menu_unpin"]]
 
 component HeaderBotManager(p, width, ns) {
     ZStack(alignment: .topLeading) {
         let data = headerBotManagerData(p)
-        Picture(name: partImage(ns, data.avatar)).frame(width: 30, height: 30).margin(leading: 25, top: 5).pressOpacity(1).id(ns + "avatar").onPress {}.onTap { emit("botManagerAvatar", ns) }
-        TintedLabel(text: data.title, font: "body", ink: "text", weight: "medium").lineLimit(1).frame(maxWidth: botManagerTextWidth(width, data)).margin(leading: 66, top: 6)
+        Picture(name: partImage(ns, data.avatar)).frame(width: 30, height: 30).margin(leading: 25, top: 5).pressOpacity(1).id(ns + "avatar").onPress {}
+            .accessibility(l10n("VoiceOver.Common.ProfilePhoto"), role: "button").onTap { emit("botManagerAvatar", ns) }
+        TintedLabel(text: data.title, font: "body", ink: "text", weight: "medium").lineLimit(1).frame(maxWidth: botManagerTextWidth(width, data)).margin(leading: 66, top: 6).accessibility(role: "none")
         ZStack(alignment: .bottomLeading) {
             Label(text: data.status, role: .primary, tone: .secondary).lineLimit(1).frame(maxWidth: botManagerTextWidth(width, data))
-        }.padding(leading: 66, bottom: 6).frame(width: width, height: 40)
+        }.padding(leading: 66, bottom: 6).frame(width: width, height: 40).accessibility(role: "none")
         if data.showStop {
             ActionButton(variant: .pinned, title: data.stop, width: data.stopWidth, height: data.stopHeight)
                 .margin(leading: botManagerStopX(width, data), top: round((40 - data.stopHeight) / 2))
@@ -290,13 +295,13 @@ component HeaderBotManager(p, width, ns) {
     }.frame(width: width, height: 40)
         .pressOpacity(1)
         .id(ns + "manage")
-        .accessibility(p.title, role: "button")
+        .accessibility(p.title, role: "buttonWithChildren", value: headerBotManagerData(p).status)
         .onTap { emit("manageBot", ns) }
 }
 
 component HeaderBotAd(p, status, width, ns) {
     ZStack(alignment: .topLeading) {
-        TintedLabel(text: p.ad, font: "body", ink: "text", weight: "medium").lineLimit(1).margin(leading: 20, top: 10)
+        TintedLabel(text: p.ad, font: "body", ink: "text", weight: "medium").lineLimit(1).margin(leading: 20, top: 10).accessibility(role: "none")
         ContentPill(width: p.whatWidth + 8, height: p.whatHeight + 4, variant: .badge) {
             TintedLabel(text: p.what, font: 11, ink: "text").textAlign(.center).lineLimit(1)
         }
@@ -305,8 +310,8 @@ component HeaderBotAd(p, status, width, ns) {
             .id(ns + "what").onPress {}
             .accessibility(p.what, role: "button")
             .onTap { emit("botAdMenu", ns) }
-        TintedLabel(text: p.header, font: "body", ink: "text", weight: "medium").frame(maxWidth: p.headerWidth).margin(leading: 20, top: botAdHeaderY(p))
-        BotAdText(p: p, ns: ns)
+        TintedLabel(text: p.header, font: "body", ink: "text", weight: "medium").frame(maxWidth: p.headerWidth).margin(leading: 20, top: botAdHeaderY(p)).accessibility(role: "none")
+        BotAdText(p: p, ns: ns).accessibility(role: "none")
         if (p.mediaCount ?? 0) > 0 {
             BotAdMedia(p: p, status: status, width: width, ns: ns)
         } else {
@@ -332,7 +337,7 @@ component HeaderBotAd(p, status, width, ns) {
     }.frame(width: width, height: panelBotAdHeight(p))
         .pressOpacity(1)
         .id(ns + "open")
-        .accessibility(p.header, role: "button")
+        .accessibility(p.header, role: "buttonWithChildren", value: botAdSpoken(p))
         .onTap { emit("openBotAd", ns) }
         .onMenu { emit("botAdMenu", ns) }
 }
@@ -549,6 +554,7 @@ component HeaderPinned(p, width, ns, flat = false, textSize = 0, inset = 24) {
         }
         if buttonTitle != "" {
             ActionButton(variant: .pinned, title: buttonTitle, width: p.buttonWidth, height: p.buttonHeight)
+                .padding(h: 2)
                 .margin(leading: width - 10 - p.buttonWidth, top: pinnedCenterY(p.buttonHeight, p.scale))
                 .transition("none|")
                 .keyframes(opacity: p.buttonAppearanceAt != nil ? [0, 1] : [], duration: 0.2, curve: "easeOut", since: p.buttonAppearanceAt)
@@ -562,11 +568,11 @@ component HeaderPinned(p, width, ns, flat = false, textSize = 0, inset = 24) {
         .accessibility(pinnedBannerLabel(p), role: showDismiss || buttonTitle != "" ? "groupWithChildren" : "button")
         .onTap { emit("openPinned", ns) }
         .onMenu {
-            let picked = await ui.menu(pinnedMenuItems())
+            let picked = await ui.menu(pinnedMenuItems(p))
             if picked == "hide" { emit("hidePinned", ns) }
         }
         .onLongPress {
-            let picked = await ui.menu(pinnedMenuItems())
+            let picked = await ui.menu(pinnedMenuItems(p))
             if picked == "hide" { emit("hidePinned", ns) }
         }
 }

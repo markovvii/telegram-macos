@@ -3,7 +3,6 @@ import ChatHistoryModel
 import DocumentXPC
 import LoomUI
 import ChatModeTypes
-import Postbox
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -15,7 +14,7 @@ import LoomCore; import FoundationUtils; import Colors
 import InputDataUI
 
 final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, ChatCompactListRow, ChatReactionsRow, ChatCompactVerifiedRow {
-    var compactVerification: Peer? { chrome.header?.verification }
+    var compactVerification: EngineRawPeer? { chrome.header?.verification }
 
     enum Card {
         case contact(ChatCompactContactCard)
@@ -29,7 +28,7 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         case call(ChatCompactCallCard)
     }
 
-    let firstMessage: Message?
+    let firstMessage: EngineRawMessage?
     let historyChannelCommentButton: Bool?
     private(set) var card: Card
     let date: ChatHostSelectableText?
@@ -59,7 +58,7 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
     private var measuredCache: MeasuredLayoutCache?
     private var contactPreview: DocumentContactPreview?
 
-    var peer: Peer? { listChrome?.peer ?? chrome.peer }
+    var peer: EngineRawPeer? { listChrome?.peer ?? chrome.peer }
     var canHasFloatingPhoto: Bool { !chatInteraction.mode.isSavedMode && (listChrome.map { isIncoming && $0.showsAvatar } ?? (isIncoming && chrome.avatarInset > 0 || chrome.showsWideAvatar(rowWidth: width))) }
 
     override var height: CGFloat { geometry.map { $0.height + bubbleGapDelta } ?? 0 }
@@ -206,7 +205,7 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         } else if let source = ChatCompactGiveawayCard.source(message, interaction: interaction, presentation: presentation, isIncoming: isIncoming, isBubbled: bubbled),
                   let giveaway = ChatCompactGiveawayCard.make(source, blockWidth: blockWidth) {
             card = .giveaway(giveaway)
-        } else if bubbled || message.forwardInfo == nil, chrome.markup == nil, chrome.forward == nil,
+        } else if bubbled || message.shownForward == nil, chrome.markup == nil, chrome.forward == nil,
                   let source = ChatCompactGiftCodeCard.source(EngineMessage(message), interaction: interaction, presentation: presentation, isIncoming: isIncoming, isBubbled: bubbled),
                   let gift = ChatCompactGiftCodeCard.make(source, blockWidth: blockWidth) {
             card = .gift(gift)
@@ -236,7 +235,7 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         return item
     }
 
-    private static func makeAd(_ size: CGSize, entry: ChatHistoryEntry, message: Message, isRead: Bool, itemType: ChatItemType, interaction: ChatInteraction,
+    private static func makeAd(_ size: CGSize, entry: ChatHistoryEntry, message: EngineRawMessage, isRead: Bool, itemType: ChatItemType, interaction: ChatInteraction,
                                presentation: TelegramPresentationTheme, channelCommentButton: Bool?) -> ChatCompactCardItem? {
         let bubbled = entry.renderType == .bubble
         let blockWidth = ChatCompactCardGeometry.adBlockWidth(rowWidth: size.width, isBubbled: bubbled)
@@ -538,7 +537,7 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         case let .giveaway(card):
             let parts = anchor.split(separator: ":").map(String.init)
             if parts.count == 3, parts[0] == "giveaway", parts[1] == "peer", let raw = Int64(parts[2]) {
-                chatInteraction.openInfo(PeerId(raw), true, nil, nil)
+                chatInteraction.openInfo(EnginePeer.Id(raw), true, nil, nil)
                 return true
             }
             guard anchor == "giveaway:action", case let .giveaway(media) = card.source.kind, let message else { return false }
@@ -554,12 +553,6 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
 
     func perform(_ region: ChatLoomTextBubble.Region) -> Bool {
         region == .verification ? openVerification() : performChrome(region, message: firstMessage, isSharable: isSharable, chrome: chrome)
-    }
-
-    func openInfo() {
-        guard let peer = chrome.peer, let message = firstMessage else { return }
-        context.engine.messages.ensureMessagesAreLocallyAvailable(messages: [.init(message)])
-        chatInteraction.openInfoFromMessage(peer.id, !(peer is TelegramUser), nil, nil, message: message)
     }
 
     private var family: ChatLoomBubbleFamilies {
@@ -702,7 +695,7 @@ final class ChatCompactCardItem: ChatCompactBubbleItem, ChatCompactActionRow, Ch
         return ChatHistoryRowActions.shortcutsMenu(for: message, interaction: chatInteraction)
     }
 
-    func allowsForward(_ message: Message) -> Bool {
+    func allowsForward(_ message: EngineRawMessage) -> Bool {
         chatInteraction.presentation.state != .selecting && message.adAttribute == nil
     }
 
@@ -736,7 +729,7 @@ extension ChatCompactCardItem: ChatLoomWebpageHost {
         return nil
     }
 
-    func openAdMedia(_ message: Message) {
+    func openAdMedia(_ message: EngineRawMessage) {
         guard let layout = webpageLayout as? WPMediaLayout else { return }
         chatInteraction.openGallery(message, from: chatHistory, interactions: layout.parameters)
     }

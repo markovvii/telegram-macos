@@ -30,7 +30,7 @@ let shared: [Package.Dependency] = [.package(name: "Loom", path: "../Loom"), .pa
 
 let engine = Context.environment["TELEGRAM_ENGINE"] ?? ""
 let whole = !portableOnly || !engine.isEmpty
-let engineModules: [Target.Dependency] = ["Postbox", "RangeSet", "SwiftSignalKit", "TelegramCore"].map { .product(name: $0, package: "TelegramEngine") }
+let engineModules: [Target.Dependency] = ["RangeSet", "SwiftSignalKit", "TelegramCore"].map { .product(name: $0, package: "TelegramEngine") }
 let engineTests: [Target.Dependency] = [.product(name: "NetworkPrimitives", package: "TelegramEngine")]
 let content: [Target.Dependency] = portableOnly ? [.product(name: "Strings", package: "Strings"), .product(name: "FoundationUtils", package: "FoundationUtils")] + engineModules : [.product(name: "SharedCore", package: "SharedCore")]
 let screenPackages = [
@@ -65,8 +65,8 @@ let screens: [Target] = [
         name: "StoriesUITests",
         dependencies: [
             "StoriesUI", "StoryContent", .product(name: "AccountTestSupport", package: "TelegramContext"), .product(name: "UITestSupport", package: "TelegramUtils"), .product(name: "InputView", package: "InputView"), .product(name: "PlatformServices", package: "PlatformServices"), .product(name: "PlatformTestSupport", package: "PlatformServices"),
-            .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"), .product(name: "LoomTelegram", package: "LoomTelegram"),
-        ] + (["FeatureNavigation", "ChatCore", "SharedCore", "TelegramContext", "ChatModeTypes", "InputDataUI", "TelegramTheme", "InputTextView", "InstantPageRendering", "MediaRecorder"] + (portableOnly ? [] : ["LoomAppKit"]))
+            .product(name: "LoomCompiler", package: "Loom"), .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"), .product(name: "LoomTelegram", package: "LoomTelegram"), .product(name: "TelegramEngineBackend", package: "TelegramCoreBackend"),
+        ] + (["LoomTelegramAPI", "FeatureNavigation", "ChatCore", "SharedCore", "TelegramContext", "ChatModeTypes", "InputDataUI", "TelegramTheme", "InputTextView", "InstantPageRendering", "MediaRecorder"] + (portableOnly ? [] : ["LoomAppKit"]))
             .map { .product(name: $0, package: $0) },
         path: "Tests/StoriesUITests",
         exclude: portableOnly ? macOnlyScreenTests : []),

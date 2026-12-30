@@ -64,7 +64,7 @@ let engineTargets: [Target] = [
     .target(name: "CallEngine", dependencies: ["CCallEngine", .product(name: "CallParts", package: "CallsMediaIsolation"), .product(name: "PlatformServices", package: "PlatformServices")]),
 ]
 let engineModules: [Target.Dependency] = withoutEngine ? [] : portableOnly
-    ? ["Postbox", "SwiftSignalKit", "TelegramCore"].map { .product(name: $0, package: "TelegramEngine") }
+    ? ["SwiftSignalKit", "TelegramCore"].map { .product(name: $0, package: "TelegramEngine") }
     : [.product(name: "SharedCore", package: "SharedCore")]
 
 let wholeProducts: [Product] = withoutEngine ? [] : [
@@ -116,7 +116,7 @@ let linkedTests: [Target] = portableOnly && (withoutEngine || callsLibrary.isEmp
             "TelegramCallsCore",
             .product(name: "SharedCore", package: "SharedCore"), .product(name: "MediaDecodeXPC", package: "MediaDecodeXPC"), .product(name: "MediaPlayerCore", package: "MediaPlayerCore"),
             .product(name: "TelegramContext", package: "TelegramContext"),
-            .product(name: "LoomCore", package: "Loom"), .product(name: "LoomUI", package: "Loom"), .product(name: "PlatformServices", package: "PlatformServices"),
+            .product(name: "PlatformServices", package: "PlatformServices"),
         ] + macOnlyTests,
         path: "Tests/TelegramCallsCoreTests",
         exclude: portableOnly ? ["DefaultAudioCaptureDeviceTests.swift"] : [],

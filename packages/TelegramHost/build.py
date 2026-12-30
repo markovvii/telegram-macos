@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import cache
 from pathlib import Path
 
@@ -32,16 +32,18 @@ CALLS = ROOT / "core-xprojects/calls/calls.py"
 CALL_ENGINE = ROOT / "core-xprojects/calls/build"
 FFMPEG = ROOT / "core-xprojects/ffmpeg/build"
 RUST = [ROOT / "submodules/telegram-ios/third-party" / name for name in ("mtproto-engine/rust-toolchain.toml", "tinyasr/patches")]
-sys.path[:0] = [str(ROOT / "tools/package-app"), str(ROOT / "core-xprojects")]
+sys.path[:0] = [str(ROOT / "tools/package-app"), str(ROOT / "core-xprojects"), str(ROOT / "tools/engine")]
 import stamp
 from linked import LinkedSources
 from package import ARCHITECTURES, PROGRAM, SYSTEM, app_information, copy_data, copy_swift_libraries, load, swift_target, windows_resource
 import requirements
+from swift_environment import swift_environment
 import unchanged
 VISUAL_STUDIO = ["-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH"] if SYSTEM == "Windows" else []
 HELPER_ENVIRONMENT = {"TELEGRAM_RUST_STANDALONE": "1"}
 HELPER_FLAGS = ["--configuration", "release", "--manifest-cache", "none", *(["--disable-build-manifest-caching"] if SYSTEM == "Linux" else []), *VISUAL_STUDIO]
-BRIDGE = ("../rust/app/build.sh", "loom_bridge", "rust packages/Loom/rust")
+EXPORT_TEMPLATES = "packages/ChatExportUI/Sources/ChatExport/Templates"
+BRIDGE = ("../rust/app/build.sh", "loom_bridge", f"rust packages/Loom/rust {EXPORT_TEMPLATES}")
 MEDIA_LIBRARIES = (
     ("loom-media/build.sh", "loom_media", "packages/Loom/Devkit/media", ""),
     ("tlottie/build.sh", "tlottie", "submodules/tlottie", ""),
@@ -60,7 +62,8 @@ def run(*command, cwd=PACKAGE, output=None, **environment):
     env = os.environ | environment
     if SYSTEM == "Windows" and command[0] == "swift" and not env.get("PYTHON") and sys.executable:
         env["PYTHON"] = sys.executable
-    return subprocess.run([str(part) for part in command], cwd=cwd, env=env, check=True, stdout=output, encoding="utf-8").stdout
+    with swift_environment(command[0], env, linux=SYSTEM == "Linux") as effective_environment:
+        return subprocess.run([str(part) for part in command], cwd=cwd, env=effective_environment, check=True, stdout=output, encoding="utf-8").stdout
 
 
 def architecture():
@@ -119,6 +122,16 @@ def bash(script, *arguments):
     run(program, ROOT / "core-xprojects" / script, *arguments)
 
 
+def rust_sources(path):
+    if path == ROOT / EXPORT_TEMPLATES:
+        return {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in path.iterdir() if file.suffix in (".html", ".css", ".js")}
+    files = stamp.contents(path)
+    if path == ROOT / "packages/Loom/rust":
+        for name in ("compiler/FEATURES.md", "tools/resources/library-intro.md"):
+            files[name] = hashlib.sha256((path / name).read_bytes()).hexdigest()
+    return files
+
+
 def rust_library(script, name, sources, *arguments, inside="", build=True, cargo_tree=None):
     folder = arguments[-1] if arguments else (ROOT / "core-xprojects" / script).parent.resolve() / "build" / inside
     library = folder / (f"{name}.lib" if SYSTEM == "Windows" else f"lib{name}.a")
@@ -128,6 +141,7 @@ def rust_library(script, name, sources, *arguments, inside="", build=True, cargo
     ready = all(file.is_file() for file in outputs)
     cargo_ready = cargo_tree is None or all((cargo_tree / path).is_file() for path in (
         "Cargo.toml", "Cargo.lock", "src/lib.rs", "patched/tinyasr/Cargo.toml", "patched/tinyasr/src/lib.rs",
+        "upstream/tinylid/Cargo.toml", "upstream/tinylid/src/lib.rs",
     ))
     if not build and (not ready or not cargo_ready):
         return False
@@ -136,7 +150,7 @@ def rust_library(script, name, sources, *arguments, inside="", build=True, cargo
     scripts = [ROOT / "core-xprojects" / script, ROOT / "core-xprojects/keep-c-functions.sh"]
     if SYSTEM == "Windows" and any(script == entry[0] for entry in HELPER_LIBRARIES):
         scripts.append(ROOT / "core-xprojects/windows-msvc-path.sh")
-    built = stamp.digest([*scripts, *RUST, *(ROOT / source for source in sources.split())], SYSTEM, platform.machine(), flags, *cache_stamp)
+    built = stamp.digest([*scripts, *RUST, *(ROOT / source for source in sources.split())], SYSTEM, platform.machine(), flags, *cache_stamp, read=rust_sources)
     if ready and cargo_ready and built and stamp.saved(folder) == [built]:
         stamped = (folder / stamp.NAME).stat().st_mtime_ns
         if all(file.stat().st_mtime_ns <= stamped for file in outputs):
@@ -284,7 +298,13 @@ def helper_manifest(path, version):
     return path
 
 
-def fingerprint(sources, version, name, linked, ready=None, observations=None, pool=None):
+def helper_flags(name):
+    if SYSTEM == "Windows" and name == "loom-app-host" and "--disable-build-manifest-caching" not in HELPER_FLAGS:
+        return [*HELPER_FLAGS, "--disable-build-manifest-caching"]
+    return HELPER_FLAGS
+
+
+def fingerprint(sources, version, name, linked, ready=None, observations=None, pool=None, bridges=None):
     try:
         manifests, folders, resources, swift_folders = sources.result()
         manifests = [helper_manifest(path, version) for path in manifests]
@@ -313,10 +333,6 @@ def fingerprint(sources, version, name, linked, ready=None, observations=None, p
                 unlisted = {name for name in files if name.lower().endswith(".swift") and name not in required}
                 if all(re.search(r"\bexclude\s*:", manifest_text.get(folder, "")) for folder, _ in swift_folders[path]):
                     evaluated = {}
-                    # Describe lists sources but omits compiler settings. A manifest
-                    # can read an excluded file to choose a define, for example.
-                    # Require an explicit exclusion in the actual build environment
-                    # and include the evaluated manifest when we omit its file.
                     for folder, target_name in swift_folders[path]:
                         manifest = linked.evaluated_manifest(folder, environment)
                         if not manifest or any(t.get("pluginUsages") or t.get("type") in ("plugin", "macro") for t in manifest.get("targets", [])):
@@ -332,23 +348,23 @@ def fingerprint(sources, version, name, linked, ready=None, observations=None, p
                             return files
                         unlisted = {name for name in unlisted if any(not entry.is_absolute() and ".." not in entry.parts and Path(name).is_relative_to(entry) for entry in excluded)}
                         evaluated[folder] = manifest
-                    # A dependent package manifest can also read this file. Keep
-                    # every selected package's evaluated configuration in the
-                    # fingerprint, or retain the original inputs on failure.
                     for folder in sorted(manifest_text):
                         if folder not in evaluated:
                             other = linked.evaluated_manifest(folder, environment)
                             if not other or any(t.get("pluginUsages") or t.get("type") in ("plugin", "macro") for t in other.get("targets", [])):
                                 return files
                             evaluated[folder] = other
-                    # If the optional manifest is evaluated while SwiftPM is
-                    # building, it must not describe a newer excluded input.
                     verified_exclusions.add(path)
                     return {"files": {name: value for name, value in files.items() if name not in unlisted}, "manifests": [evaluated[folder] for folder in sorted(evaluated)]}
             return files
 
         environment = os.environ | HELPER_ENVIRONMENT
-        options = (version, SYSTEM, platform.machine(), HELPER_FLAGS, {key: environment.get(key) for key in sorted(asked)}, native_stamps(manifests, asked))
+        options = (version, SYSTEM, platform.machine(), helper_flags(name), {key: environment.get(key) for key in sorted(asked)}, native_stamps(manifests, asked))
+        if "LOOM_RUST_LIBRARY" in asked and "LOOM_RUST_LIBRARY" in environment:
+            bridge = bridge_inputs() if bridges is None else bridges(name)
+            if bridge is False:
+                raise LookupError("unverified external loom_bridge")
+            options += (bridge,)
         raw = stamp.digest(paths, *options, read=read_raw)
         if not raw or ready is None:
             return raw
@@ -363,9 +379,6 @@ def fingerprint(sources, version, name, linked, ready=None, observations=None, p
             return raw
         if not swift_folders or not any(re.search(r"\bexclude\s*:", text) for text in manifest_text.values()):
             return raw
-        # This cheap digest ignores a superset of the files that could be
-        # excluded. If it differs, the conservative digest cannot match:
-        # rebuild without waiting for the optional manifest evaluations.
         static = stamp.digest(paths, *options, read=read_static)
         def record(built, snapshots=None):
             try:
@@ -383,8 +396,6 @@ def fingerprint(sources, version, name, linked, ready=None, observations=None, p
                 else:
                     observations[name] = record(raw)[0]
             return raw
-        # Only a potential excluded-source-only edit requires the evaluated
-        # configuration before deciding to reuse an executable.
         candidate, _ = record(raw)
         if candidate["filtered"] and candidate["filtered"] == cached["filtered"]:
             candidate["built"] = previous[0]
@@ -397,8 +408,6 @@ def fingerprint(sources, version, name, linked, ready=None, observations=None, p
 
 
 def excluded_snapshot(path, required):
-    # Raw bytes avoid Git subprocesses on the mandatory build path. Include
-    # newly added and Git-ignored Swift files too; a manifest can read them.
     def failed(error):
         raise error
     try:
@@ -460,17 +469,23 @@ def store_helper_fingerprint(folder, record):
         temporary.write_text(json.dumps(record), encoding="utf-8")
         os.replace(temporary, path)
     except OSError:
-        # The optional record must never stop an otherwise valid build.
         pass
 
 
-def fingerprints(sources=None, ready=None, observations=None, deferred=None):
+def fingerprints(sources=None, ready=None, observations=None, deferred=None, bridges=None):
+    bridge = bridge_inputs()
+
+    def for_helper(name):
+        if bridges is not None:
+            bridges[name] = bridge
+        return bridge
+
     UNRECORDED.clear()
     os.environ["CLIENT_CALLS_LIBRARY"] = (CALL_ENGINE / architecture() / "lib").as_posix()
     sources, version = sources or LinkedSources(), run("swift", "--version", output=subprocess.PIPE)
     with ThreadPoolExecutor(max_workers=len(HELPERS)) as pool:
         pending = {(package, name): pool.submit(sources.of, ROOT / "packages" / package, name, fingerprint_sources=True) for package, names in HELPERS.items() for name in names}
-        return {key: fingerprint(result, version, key[1], sources, ready, observations, deferred) for key, result in pending.items()}
+        return {key: fingerprint(result, version, key[1], sources, ready, observations, deferred, for_helper) for key, result in pending.items()}
 
 
 def is_ready(folder, name, known):
@@ -485,14 +500,22 @@ def helpers_can_run(ready, output):
                for folder in (ready / name, output))
 
 
-def build_helper(package, name, ready, jobs):
+def build_helper(package, name, ready, jobs, bridge=None):
     folder, shared = ROOT / "packages" / package, ready.parent.with_name("helpers-build")
     built = products("release", "--scratch-path", shared, cwd=folder, **HELPER_ENVIRONMENT)
     program = built / PROGRAM(name)
-    forget_older(program)
+    record = built / f".{name}-bridge.json"
+    if override_changed(record, bridge):
+        program.unlink(missing_ok=True)
+        built.mkdir(parents=True, exist_ok=True)
+        record_override(record, False)
+    else:
+        forget_older(program)
     with short_folder(shared) as short:
-        run("swift", "build", "--product", name, *short, *HELPER_FLAGS, "--jobs", jobs, cwd=folder, **HELPER_ENVIRONMENT)
+        run("swift", "build", "--product", name, *short, *helper_flags(name), "--jobs", jobs, cwd=folder, **HELPER_ENVIRONMENT)
     check_executable(program)
+    if bridge is not None or record.exists():
+        record_override(record, bridge)
     if ready.exists():
         shutil.rmtree(ready)
     stamp.begin(ready)
@@ -527,13 +550,16 @@ def bundles_ready(ready):
 
 
 def check_helpers(ready):
-    known = fingerprints(ready=ready)
+    window = saved_window_library(ready)
+    with helper_window_library(window):
+        known = fingerprints(ready=ready)
     libraries = [name for script, name, sources, inside in HELPER_LIBRARIES if not rust_library(script, name, sources, inside=inside, build=False)]
     bundles = bundles_ready(ready)
     missing = libraries + [name for (_, name), one in known.items() if not bundles or not is_ready(ready / name, name, one)]
     if missing:
         first = f"Remove {', '.join(map(str, sorted(UNRECORDED)))}, which nothing says what it was built from, and run" if UNRECORDED else "Run"
         sys.exit(f"--only-app needs the helpers of the same sources, and these are missing or older: {', '.join(missing)}. {first} build.py once without it")
+    return window
 
 
 @contextmanager
@@ -571,9 +597,42 @@ def helper_cache_lock(ready):
             yield
 
 
-def build_helpers(output, jobs, ready=PACKAGE / ".build/helpers", *, libraries=HELPER_LIBRARIES):
-    with helper_cache_lock(ready):
-        return build_helpers_locked(output, jobs, ready, libraries)
+@contextmanager
+def helper_window_library(library):
+    if library is None:
+        yield
+        return
+    previous = os.environ.get("LOOM_HOST_LIBRARY")
+    os.environ["LOOM_HOST_LIBRARY"] = library
+    try:
+        yield
+    finally:
+        if previous is None:
+            del os.environ["LOOM_HOST_LIBRARY"]
+        else:
+            os.environ["LOOM_HOST_LIBRARY"] = previous
+
+
+def saved_window_library(ready):
+    if SYSTEM != "Windows" or "LoomApps" not in HELPERS:
+        return None
+    try:
+        library = json.loads((ready / "loom-app-host/window-library.json").read_text(encoding="utf-8"))
+        if isinstance(library, str) and Path(library).is_absolute() and (Path(library) / "loom_gpui.lib").is_file():
+            return library
+    except (OSError, ValueError):
+        pass
+    sys.exit("--only-app needs the window library used by loom-app-host. Run build.py once without --only-app")
+
+
+def build_helpers(output, jobs, ready=PACKAGE / ".build/helpers", *, libraries=HELPER_LIBRARIES, window=None):
+    with helper_cache_lock(ready), helper_window_library(window):
+        built = build_helpers_locked(output, jobs, ready, libraries)
+        if window is not None and "LoomApps" in HELPERS:
+            record = ready / "loom-app-host/window-library.json"
+            if override_changed(record, window):
+                record_override(record, window)
+        return built
 
 
 def build_helpers_locked(output, jobs, ready, libraries):
@@ -588,7 +647,8 @@ def build_helpers_locked(output, jobs, ready, libraries):
 
 def build_helpers_fingerprinted(output, jobs, ready, declared, anyway, deferred):
     observations = {}
-    known, usable, folders = fingerprints(LinkedSources(bundles=declared), ready, observations, deferred), bundles_ready(ready), set()
+    bridges = {}
+    known, usable, folders = fingerprints(LinkedSources(bundles=declared), ready, observations, deferred, bridges), bundles_ready(ready), set()
     bundles = ready / "bundles"
     reused = False
     for (package, name), one in known.items():
@@ -597,7 +657,10 @@ def build_helpers_fingerprinted(output, jobs, ready, declared, anyway, deferred)
             continue
         if not folders:
             stamp.begin(bundles)
-        folders.add(build_helper(package, name, ready / name, jobs))
+        bridge = bridges.get(name)
+        if not one and "LOOM_RUST_LIBRARY" in os.environ:
+            bridge = False
+        folders.add(build_helper(package, name, ready / name, jobs, bridge))
         stamp.finish(ready / name, one)
         anyway += [] if one else [name]
     if folders:
@@ -629,28 +692,58 @@ def place_windows_bundles(output, ready):
         previous = json.loads(record.read_text(encoding="utf-8"))
     except (FileNotFoundError, ValueError):
         previous = {}
+    previous = {Path(name): saved for name, saved in previous.items()} if isinstance(previous, dict) else {}
+    bundles = ready / "bundles"
 
     def signature(file):
         info = file.stat()
         return [info.st_ino, info.st_size, info.st_mtime_ns]
 
+    def unchanged(file):
+        saved = previous.get(file.relative_to(output))
+        return saved is not None and file.is_file() and file.resolve() == file.absolute() and signature(file) == saved
+
+    def prepare_directory(source, names):
+        path = Path(source).relative_to(bundles)
+        if len(path.parts) > 1 and unchanged(output / path):
+            (output / path).unlink()
+        return ()
+
+    def obsolete_tree(folder):
+        if folder.resolve() != folder.absolute():
+            raise IsADirectoryError(folder)
+        children = list(folder.iterdir())
+        if not children:
+            raise IsADirectoryError(folder)
+        for child in children:
+            if child.is_dir():
+                yield from obsolete_tree(child)
+            elif unchanged(child):
+                yield child
+            else:
+                raise IsADirectoryError(f"Cannot replace {folder}: {child} is not an unchanged helper resource")
+        yield folder
+
     current = {}
 
     def copy(source, destination):
         file = Path(destination)
+        if file.is_dir():
+            for entry in list(obsolete_tree(file)):
+                if entry.is_dir():
+                    entry.rmdir()
+                else:
+                    entry.unlink()
         place_helper_file(Path(source), file)
         current[file.relative_to(output)] = signature(file)
 
-    for bundle in resource_bundles(ready / "bundles"):
-        shutil.copytree(bundle, output / bundle.name, dirs_exist_ok=True, copy_function=copy)
-    for name, saved in previous.items() if isinstance(previous, dict) else ():
-        path = Path(name)
+    for bundle in resource_bundles(bundles):
+        shutil.copytree(bundle, output / bundle.name, dirs_exist_ok=True, copy_function=copy, ignore=prepare_directory)
+    for path in previous:
         if path in current or path.anchor or ".." in path.parts or len(path.parts) < 2:
             continue
         file = output / path
-        if Path(path.parts[0]).suffix not in (".bundle", ".resources") or not file.is_file():
-            continue
-        if file.resolve() != file.absolute() or signature(file) != saved:
+        if Path(path.parts[0]).suffix not in (".bundle", ".resources") or not unchanged(file):
             continue
         file.unlink()
         folder = file.parent
@@ -686,15 +779,47 @@ def helper_files():
     return [*resource_bundles(PACKAGE / ".build/helpers/bundles"), GRAMMARS]
 
 
-def place_helpers(output, ready):
+def place_linux_bundles(output, ready):
+    output, ready = output.resolve(), ready.resolve()
     bundles = ready / "bundles"
-    if SYSTEM == "Linux":
-        for link in output.iterdir():
-            if link.suffix in (".bundle", ".resources") and link.is_symlink() and not link.exists() and link.resolve() == (bundles / link.name).resolve():
+    relative = Path(os.path.relpath(bundles, output))
+    current = {bundle.name for bundle in resource_bundles(bundles)}
+    previous, dangling = set(), {}
+    for link in output.iterdir():
+        if link.suffix not in (".bundle", ".resources") or not link.is_symlink():
+            continue
+        target = link.readlink()
+        if target == relative / link.name:
+            if link.name not in current:
                 link.unlink()
-        for bundle in resource_bundles(bundles):
-            if not (output / bundle.name).exists():
-                place(bundle, output)
+        elif target == bundles / link.name:
+            link.unlink()
+        elif target.is_absolute() and target.parts[-3:] == ("helpers", "bundles", link.name) and output.is_relative_to(ready.parent):
+            scratch = target.parents[2]
+            peer = scratch / link.relative_to(ready.parent)
+            try:
+                owned = peer.readlink() in (target, relative / link.name)
+            except OSError:
+                owned = False
+            if owned or (link.name in current and not link.exists()):
+                previous.add(target.parent)
+                link.unlink()
+            elif not link.exists():
+                dangling[link] = target.parent
+    for link, folder in dangling.items():
+        if folder in previous:
+            link.unlink()
+    for name in current:
+        link = output / name
+        if not link.exists():
+            if link.is_symlink():
+                link.unlink()
+            link.symlink_to(relative / name, target_is_directory=True)
+
+
+def place_helpers(output, ready):
+    if SYSTEM == "Linux":
+        place_linux_bundles(output, ready)
     elif SYSTEM == "Windows":
         place_windows_bundles(output, ready)
     for names in HELPERS.values():
@@ -869,6 +994,8 @@ def place(file, output):
                 stale = target / signature.name
                 if not os.path.lexists(signature) and stale.is_file() and not stale.is_symlink() and stale.resolve() == stale.absolute():
                     stale.unlink()
+    elif file.suffix.lower() == ".dll":
+        place_helper_file(file, output / file.name)
     else:
         shutil.copy2(file, output / file.name)
 
@@ -903,18 +1030,28 @@ def native_builds(engine):
     return [LIBRARY.parent, WINDOW.with_name("webkit") / "target", engine / "native/target", ROOT / "rust/app/build", ROOT / "rust/target", *ROOT.glob("core-xprojects/*/build")]
 
 
-def native_override():
-    """The linker search directory can live outside either source tree."""
-    value = os.environ.get("CLIENT_NATIVE_LIBRARY")
+def bridge_inputs():
+    value = os.environ.get("LOOM_RUST_LIBRARY")
     if value is None:
         return None
+    if not Path(value).is_absolute():
+        return False
+    return native_link_inputs(library="loom_bridge", value=value)
+
+
+def native_link_inputs(cargo_folder=None, *, library="client_native", value=None):
+    """The linker search directory can live outside either source tree."""
+    if value is None:
+        value = os.environ.get("CLIENT_NATIVE_LIBRARY")
+    if value is None and cargo_folder is None:
+        return None
     try:
-        folder = (PACKAGE / value).resolve()
+        folder = (PACKAGE / value if value is not None else cargo_folder).resolve()
     except (OSError, RuntimeError):
         return False
-    names = {"Linux": ("libclient_native.so", "libclient_native.a"),
-             "Darwin": ("libclient_native.dylib", "libclient_native.a"),
-             "Windows": ("client_native.lib", "libclient_native.a")}[SYSTEM]
+    names = {"Linux": (f"lib{library}.so", f"lib{library}.a"),
+             "Darwin": (f"lib{library}.dylib", f"lib{library}.a"),
+             "Windows": (f"{library}.lib", f"lib{library}.a")}[SYSTEM]
     def metadata(info):
         return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
@@ -936,7 +1073,7 @@ def native_override():
                 current_metadata = metadata(file.stat())
             if current_metadata != before:
                 return False
-            files.append([str(file.resolve()), before, digest.hexdigest()])
+            files.append([str(file.resolve()), before if value is not None else None, digest.hexdigest()])
         except FileNotFoundError:
             continue
         except OSError:
@@ -969,8 +1106,13 @@ _UNREAD_OVERRIDE = object()
 
 def inputs(options, engine, scratch, override=_UNREAD_OVERRIDE):
     if override is _UNREAD_OVERRIDE:
-        override = native_override()
+        override = native_link_inputs()
     settings = [str(scratch), options.configuration, options.sample_account]
+    bridge = bridge_inputs()
+    if bridge is False:
+        return None
+    if bridge is not None:
+        settings.append(["loom_bridge", bridge])
     if override is not None:
         settings.append(override)
     services = options.services.resolve() if options.services else None
@@ -1027,7 +1169,7 @@ def build_client(options, engine, scratch):
     helpers, last = scratch / "helpers", scratch / "last-build.json"
     if SYSTEM == "Darwin":
         os.environ |= {"MACOSX_DEPLOYMENT_TARGET": mac.DEPLOYMENT, "LOOM_PORTABLE": "1", "CARGO_PROFILE_RELEASE_STRIP": "false"}
-    override = native_override()
+    override = native_link_inputs()
     if not options.test:
         before = inputs(options, engine, scratch, override)
         if ((program := unchanged.program(last, before))
@@ -1040,7 +1182,7 @@ def build_client(options, engine, scratch):
             sys.exit(f"Telegram can't be built here yet:\n- {linker}\n--unchecked builds without this check")
     last.unlink(missing_ok=True)
     if options.only_app and SYSTEM != "Darwin":
-        check_helpers(helpers)
+        checked_window = check_helpers(helpers)
         calls = CALL_ENGINE / architecture()
         checked = stamp.saved(calls)
     native_library = engine_library(engine, options.jobs)
@@ -1050,6 +1192,8 @@ def build_client(options, engine, scratch):
         speech_library()
     folders, information = variables(engine, library, native_library), app_information(PACKAGE, options.configuration.capitalize())
     if options.only_app and SYSTEM != "Darwin":
+        if checked_window is not None and checked_window != folders["LOOM_HOST_LIBRARY"]:
+            sys.exit("--only-app cannot reuse loom-app-host because the window library moved. Run build.py once without --only-app")
         current, unfinished = stamp.saved(calls), (calls / stamp.UNFINISHED).is_file()
         if current != checked or unfinished:
             first = f"Set {calls} aside and run" if not current and not unfinished and (calls / "SHA256SUMS").is_file() else "Run"
@@ -1070,14 +1214,17 @@ def build_client(options, engine, scratch):
         flags += ["-Xswiftc", "-DSAMPLE_ACCOUNT"]
     native_record = scratch / f"client-native-{options.configuration}.json"
     test_record = scratch / f"client-native-tests-{options.configuration}.json"
-    relink = override_changed(native_record, override)
-    relink_tests = options.test and override_changed(test_record, override)
+    linked = native_link_inputs(native_library) if override is None else override
+    relink = override_changed(native_record, linked)
+    relink_tests = options.test and override_changed(test_record, linked)
     with short_folder(scratch) as short:
         if relink or relink_tests:
             target = products(options.configuration, *short, **folders)
             if relink:
+                native_record.unlink(missing_ok=True)
                 (target / PROGRAM("Telegram")).unlink(missing_ok=True)
             if relink_tests:
+                test_record.unlink(missing_ok=True)
                 tests = target / "TelegramHostPackageTests.xctest"
                 if tests.is_dir():
                     tests = tests / "Contents/MacOS/TelegramHostPackageTests"
@@ -1086,24 +1233,26 @@ def build_client(options, engine, scratch):
                     (target / "TelegramHostPackageTests.xctest.exe").unlink(missing_ok=True)
         build_app("swift", "build", *(["--build-tests"] if options.test else ["--product", "Telegram"]), *short, *flags, **folders)
     output = products(options.configuration, "--scratch-path", scratch, **folders)
-    if override is not None and native_override() != override:
+    if linked is False or native_link_inputs(native_library) != linked:
         # A concurrent replacement must not certify this build's link inputs.
-        override = False
+        linked = False
         before = None
     if (output / PROGRAM("Telegram")).is_file():
-        record_override(native_record, override)
+        record_override(native_record, linked)
     if options.test:
-        record_override(test_record, override)
+        record_override(test_record, linked)
     if SYSTEM != "Darwin":
         if options.only_app:
             place_helpers(output, helpers)
-        elif not build_helpers(output, options.jobs, helpers, libraries=MEDIA_LIBRARIES):
+        elif not build_helpers(output, options.jobs, helpers, libraries=MEDIA_LIBRARIES,
+                               window=folders["LOOM_HOST_LIBRARY"] if SYSTEM == "Windows" else None):
             before = None
     run(sys.executable, "-I", OFFICIAL_SKINS.with_name("pack.py"), "--official", cwd=ROOT)
     copy_data(ROOT, "Telegram-Mac/en.lproj/*", output)
     place_resources(library, native_library, output)
     if SYSTEM == "Linux":
         build_webkit(output, options.jobs)
+    if SYSTEM in ("Linux", "Windows"):
         copy_zoneinfo(output)
     copy_plane(output)
     (output / "Info.plist").write_bytes(plistlib.dumps(information))

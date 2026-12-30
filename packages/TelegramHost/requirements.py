@@ -276,7 +276,16 @@ def interrupted_builds(folders, system):
     arch = windows_arch()
     def remove(path):
         return f'rmdir /s /q "{path}"' if system == "Windows" else f"rm -r {shlex.quote(path)}"
-    return [f"{folder / arch} is left from a build that stopped before its end, remove it: {remove(str(folder / arch))}" for folder in folders if (folder / arch).exists()]
+    problems = []
+    for folder in folders:
+        output = folder / arch
+        if not output.exists():
+            continue
+        if system == "Linux" and (output / "stamp").is_file() and not (output / "unfinished").exists():
+            problems.append(f"{output} has a completed build stamp but is missing required outputs; inspect the cache before rebuilding")
+        else:
+            problems.append(f"{output} is left from a build that stopped before its end, remove it: {remove(str(output))}")
+    return problems
 
 
 def windows_sdk_problems():
@@ -340,7 +349,7 @@ def check(root, system, engine, unbuilt_calls, unbuilt_ffmpeg, *, needs_patch=Fa
         if unbuilt := [path for path in mac_libraries() if not (root / path).exists()]:
             problems.append(f"the native libraries for macOS are not built, such as {unbuilt[0]}: follow steps 1 to 3 of INSTALL.md")
     if system in ("Linux", "Windows"):
-        problems += [f"{folder} has a space in it, where FFmpeg and the call library don't build: move the checkout to a path without spaces" for folder in [*unbuilt_ffmpeg, *unbuilt_calls][:1] if " " in str(folder)]
+        problems += [f"{folder} has a space in it, where FFmpeg and the call library don't build: move the checkout to a path without spaces" for folder in [*unbuilt_ffmpeg, *unbuilt_calls] if " " in str(folder)][:1]
     problems += interrupted_builds([*unbuilt_calls, *(unbuilt_ffmpeg if system != "Windows" else ())], system)
     if unfinished:
         python, folder = ("python", f'"{engine}"') if system == "Windows" else ("python3", shlex.quote(str(engine)))

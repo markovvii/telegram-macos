@@ -222,5 +222,37 @@ class WindowsSDKTests(unittest.TestCase):
         self.assertEqual(self.probe(0, swift=None), ([], 0))
 
 
+class InterruptedLinuxCacheTests(unittest.TestCase):
+    def test_completed_and_interrupted_cache_diagnostics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            output = folder / requirements.windows_arch()
+            output.mkdir()
+            (output / "stamp").write_text("complete")
+            completed = requirements.interrupted_builds([folder], "Linux")[0]
+            self.assertIn("completed build stamp", completed)
+            self.assertNotIn("remove it", completed)
+            (output / "unfinished").touch()
+            interrupted = requirements.interrupted_builds([folder], "Linux")[0]
+            self.assertIn("stopped before its end", interrupted)
+            self.assertIn("remove it", interrupted)
+            self.assertEqual(requirements.interrupted_builds([folder / "absent"], "Linux"), [])
+
+
+class PathSpaceCheckTests(unittest.TestCase):
+    def test_check_reports_space_in_calls_when_ffmpeg_path_has_no_space(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ffmpeg = root / "ffmpeg"
+            calls = root / "my calls"
+            with patch.object(requirements, "check_version"), \
+                    patch.object(requirements, "linux_problems", return_value=[]), \
+                    patch.object(requirements, "checkout_problems", return_value=[]), \
+                    patch.object(requirements, "interrupted_builds", return_value=[]):
+                with self.assertRaises(SystemExit) as stopped:
+                    requirements.check(root, "Linux", None, [calls], [ffmpeg])
+            self.assertIn(f"{calls} has a space in it", stopped.exception.code)
+
+
 if __name__ == "__main__":
     unittest.main()

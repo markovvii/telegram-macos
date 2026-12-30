@@ -14,6 +14,7 @@ requires account
 import calls
 import dates from "telegram:dates"
 import nameMark from "telegram:peerStatus"
+import people from "telegram:people"
 import scroll
 import account
 import ui
@@ -24,6 +25,7 @@ state data = ["ready": false, "calls": []] from calls.recent(limit)
 state conferenceLimit = nil from account.config("conference_call_size_limit")
 state width = 380
 state pending = ""
+state clearing = false
 state now = 0 from time.now(60000)
 state boxMenu = ["image": "icon.chatActions", "label": "VoiceOver.Common.More"]
 
@@ -49,13 +51,32 @@ func conferenceEnded(c) = conference(c) && c.action.duration != nil
 
 func missed(c) = conference(c) ? c.action.isMissed : c.action.kind == "phone" && (c.action.discardReason == phoneMissed || c.action.discardReason == phoneBusy)
 
-func callPresentation(c) = [
-    ...c,
-    "conference": conference(c),
-    "missed": missed(c),
-    "outgoing": c.action.kind == "phone" ? c.incoming == false : c.firstIncoming == false,
-    "durationSeconds": c.firstPhoneDuration ?? 0,
-]
+func peerTitle(peer) {
+    let user = peer.user
+    if user == nil { return (peer.title ?? "") != "" ? peer.title : " " }
+    return people.noNames(user) || ((user.firstName ?? "") != "" && (user.lastName ?? "") != "")
+        ? people.longName(user) : people.shortName(user)
+}
+
+func callPresentation(c) {
+    let first = c.first ?? []
+    let last = c.last ?? []
+    let peer = c.peer ?? []
+    let title = peerTitle(peer)
+    let incoming = last.incoming ?? c.incoming
+    let firstIncoming = first.incoming ?? c.firstIncoming
+    return [
+        ...c,
+        "title": c.title ?? title,
+        "peerName": c.peerName ?? (peer.user == nil ? title : people.shortName(peer.user)),
+        "incoming": incoming,
+        "timestamp": last.timestamp ?? c.timestamp,
+        "conference": conference(c),
+        "missed": missed(c),
+        "outgoing": (c.action.kind == "phone" ? incoming : firstIncoming) == false,
+        "durationSeconds": (conference(c) ? c.action.duration : first.duration ?? c.firstPhoneDuration) ?? 0,
+    ]
+}
 
 func call(id) = first(data.calls, c => c.id == id)
 
@@ -63,7 +84,7 @@ func callFailed(c) = c.incoming && c.missed
 
 func callTitle(c) = c.title + (count(c.messageIds) > 1 ? " (\(count(c.messageIds)))" : "")
 
-func callDurationSeconds(c) = !callFailed(c) && !c.conference && count(c.messageIds) == 1 ? c.durationSeconds : 0
+func callDurationSeconds(c) = !callFailed(c) && count(c.messageIds) == 1 ? c.durationSeconds : 0
 
 func callDisplay(c) = [
     "title": callTitle(c),
@@ -74,9 +95,8 @@ func callDisplay(c) = [
 func callDuration(seconds) = seconds < 60 ? l10nPlural("Call.ShortSeconds", seconds) : l10nPlural("Call.ShortMinutes", floor(seconds / 60))
 
 func callStatus(c, failed, duration, groupLabel, missedLabel, outgoingLabel, incomingLabel) =
-    c.conference ? groupLabel :
     failed ? missedLabel :
-    (c.outgoing ? outgoingLabel : incomingLabel) + (duration > 0 ? " (\(callDuration(duration)))" : "")
+    (c.conference ? groupLabel : c.outgoing ? outgoingLabel : incomingLabel) + (duration > 0 ? " (\(callDuration(duration)))" : "")
 
 func callIcon(c) = c.outgoing ? "icon.callOutgoing" : ""
 
@@ -93,9 +113,10 @@ on open(id) {
 on menu(c) {
     if count(c.messageIds) > 0 {
         let group = ["messageIds": c.messageIds, "peerName": c.peerName]
-        ui.menu("deleteGroup", [["title": l10n("RecentCalls.Delete"), "id": group, "destructive": true, "icon": "menu_delete"]])
+        ui.menu("menuAction", [["title": l10n("RecentCalls.Delete"), "id": group, "destructive": true, "icon": "menu_delete"]] + clearItem())
     }
 }
+on menuAction(id) { if id == "clear" { emit("clear", id) } else { emit("deleteGroup", id) } }
 on deleteGroup(group) {
     let callCount = count(group.messageIds)
     if callCount > 0 {
@@ -113,9 +134,31 @@ on deleteGroup(group) {
     }
 }
 on newCall() { if data.ready { calls.newConference() } }
-on boxMenu() { ui.menu("boxMenuAction", [["title": l10n("CallSettings.Title"), "id": "settings", "icon": "menu_gear"]]) }
-on boxMenuAction(id) { if id == "settings" { ui.open("calls.settings") } }
-on willDisappear() { pending = ""; time.cancelAwaits() }
+
+func canClear() = data.ready && !clearing && (count(data.calls) > 0 || hasOlderCalls())
+
+func clearItem() = canClear() ? [["title": l10n("RecentCalls.DeleteAll"), "id": "clear", "destructive": true, "icon": "menu_delete"]] : []
+
+on boxMenu() { ui.menu("boxMenuAction", [["title": l10n("CallSettings.Title"), "id": "settings", "icon": "menu_gear"]] + clearItem()) }
+on boxMenuAction(id) { if id == "settings" { ui.open("calls.settings") } else { emit("clear", id) } }
+on clear(id) {
+    if canClear() {
+        let answer = await ui.ask([
+            "title": l10n("RecentCalls.DeleteAll"),
+            "text": l10n("RecentCalls.DeleteAll.Confirm"),
+            "ok": l10n("RecentCalls.Delete"),
+            "cancel": l10n("Modal.Cancel"),
+            "option": l10n("Chat.Confirm.DeleteMessagesForEveryone"),
+            "checked": false,
+        ])
+        if answer.ok && canClear() {
+            clearing = true
+            try { await calls.clearRecent(answer.checked) } catch err { ui.toast(l10n("UnknownError")) }
+            clearing = false
+        }
+    }
+}
+on willDisappear() { pending = ""; clearing = false; time.cancelAwaits() }
 on callFailed(code) {
     if code == "flood" {
         ui.toast(l10n("Login.FloodWait"))

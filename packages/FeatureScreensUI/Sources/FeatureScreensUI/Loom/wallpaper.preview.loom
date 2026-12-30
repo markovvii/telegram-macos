@@ -169,7 +169,7 @@ on rotate() {
 }
 
 on select(id, i) {
-    if i >= 0 && i < count(data.argb) {
+    if i >= 0 && i < count(data.argb) && i != selectedIndex(data) {
         selectedColor = i
         syncHex(i, true)
     }
@@ -232,6 +232,7 @@ on setIntensity(value) {
 }
 
 on apply() {
+    if mode == "color" && count(data.argb) > 0 && parseHex(hexText) == nil { ui.shake("colors.hex"); return }
     if forBoth && !data.premium {
         navigate.premium("settings", true)
     } else {
@@ -385,12 +386,11 @@ ZStack(alignment: .topLeading) {
                         VStack(spacing: 3) {
                             Label(text: l10n("Chat.WP.Intensity"), role: .secondary)
                                 .accessibility(role: "none")
-                            LineSlider(id: "intensity-slider", value: data.intensity, step: 5, role: "preview")
+                            LineSlider(id: "intensity-slider", value: data.intensity, step: 5, role: "preview", label: l10n("Chat.WP.Intensity"), spoken: "\(data.intensity)%")
                                 .id("intensity-slider")
                                 .frame(height: 12)
                                 .fillWidth()
                                 .margin(h: 4)
-                                .accessibility(l10n("Chat.WP.Intensity"), value: "\(data.intensity)%")
                         }
                             .padding(h: 10, top: 10)
                             .fillWidth()

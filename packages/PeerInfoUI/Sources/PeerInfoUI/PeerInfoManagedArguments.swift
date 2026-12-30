@@ -3,7 +3,6 @@ import LoomCore
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
-import TelegramUtils
 
 struct PeerInfoManagedEditingState: Equatable {
     var editingName: String? = nil
@@ -14,17 +13,16 @@ struct PeerInfoManagedEditingState: Equatable {
     var texts: LoomRecord { ["title": editingName.map(Value.string) ?? .null, "about": .string(editingDescriptionText)] }
 }
 
-struct PeerInfoManagedState: PeerInfoState {
+struct PeerInfoManagedState: PeerInfoPhotoState {
     var editingState: PeerInfoManagedEditingState?
     var savingData = false
     var updatingPhotoState: PeerInfoUpdatingPhotoState?
 }
 
 class PeerInfoManagedArguments<Context: AccountContextProtocol>: PeerInfoArguments<Context> {
-    let updatePhotoDisposable = MetaDisposable()
     private let welcome = MetaDisposable()
     let visibilitySetupDisposable = MetaDisposable()
-    deinit { [updatePhotoDisposable, welcome, visibilitySetupDisposable].forEach { $0.dispose() } }
+    deinit { [welcome, visibilitySetupDisposable].forEach { $0.dispose() } }
 
     var isBroadcastInfo: Bool { false }
 
@@ -107,8 +105,6 @@ class PeerInfoManagedArguments<Context: AccountContextProtocol>: PeerInfoArgumen
 
     func updateState(refreshRows: Bool = true, _ update: (inout PeerInfoManagedState) -> Void) { mutateInfoState(refreshRows: refreshRows, update) }
 
-    func updateAvatarPreview(_ update: (PeerInfoUpdatingPhotoState?) -> PeerInfoUpdatingPhotoState?) { updateState { $0.updatingPhotoState = update($0.updatingPhotoState) } }
-
     override func hasEdits(mainPeer: EngineRawPeer?, cachedData: EngineCachedPeerData?) -> Bool {
         peerInfoManagedChanges((state as? PeerInfoManagedState)?.editingState, opened: opened, peer: mainPeer, cachedData: cachedData, includesBasicGroups: !isBroadcastInfo).changed
     }
@@ -166,15 +162,16 @@ class PeerInfoManagedArguments<Context: AccountContextProtocol>: PeerInfoArgumen
         if let flags = draft?.signatureFlags {
             requests.append(engine.toggleShouldChannelMessagesSignatures(peerId: peerId, signaturesEnabled: flags.contains(.messagesShouldHaveSignatures), profilesEnabled: flags.contains(.messagesShouldHaveProfiles)) |> castError(UpdateError.self) |> ignoreValues)
         }
-        if let enabled = draft?.autoTranslate {
-            let request = context.engine.confirmed(engine.toggleAutoTranslation(peerId: peerId, enabled: enabled), in: peerId) { peer, _ in
-                (peer as? TelegramChannel)?.flags.contains(.autoTranslateEnabled) == enabled
-            }
-            requests.append(request |> castError(UpdateError.self) |> mapToSignal { $0 ? .complete() : .fail(.generic) })
-        }
+        if let enabled = draft?.autoTranslate { requests.append(autoTranslation(enabled)) }
         updateState { $0.savingData = true }
         submitEdits(requests, of: draft?.texts ?? [:], controller: controller) { [weak self] in self?.updateState { $0.savingData = false } }
         return true
+    }
+
+    func autoTranslation(_ enabled: Bool) -> Signal<Never, UpdateError> {
+        context.engine.confirmed(context.engine.peers.toggleAutoTranslation(peerId: peerId, enabled: enabled), in: peerId) { peer, _ in
+            (peer as? TelegramChannel)?.flags.contains(.autoTranslateEnabled) == enabled
+        } |> castError(UpdateError.self) |> mapToSignal { $0 ? .complete() : .fail(.generic) }
     }
 }
 

@@ -1,5 +1,5 @@
 import Foundation
-import InputDataUI; import LoomCore; import LoomUI; import LoomSignalBridge; import PlatformServices
+import InputDataUI; import LoomSignalBridge; import PlatformServices
 import SwiftSignalKit
 import TelegramCore
 import Colors
@@ -54,15 +54,9 @@ public final class EditImageDrawTouch: Equatable {
     }
 }
 
-public enum EditImageCanvasInitialTool {
-    case text
-    case stickers
-    case link
-    case storyPreview(CGPoint)
-}
-
 public struct EditImageCanvasOptions {
-    public var initialTool: EditImageCanvasInitialTool?
+    public var initialTool: String?
+    public var storyPreviewPoint: CGPoint?
     public var embeddedInStory: Bool
     public var storyPreviewFrame: ((CGSize) -> CGRect)?
     public var pickStoryLocation: ((HandlerWindow, EditImageCanvasLocation?, @escaping (EditImageCanvasLocation) -> Void) -> Void)?
@@ -76,7 +70,7 @@ public struct EditImageCanvasOptions {
     public var analyticsContext: AnalyticsContext?
 
     public init(
-        initialTool: EditImageCanvasInitialTool? = nil,
+        initialTool: String? = nil,
         embeddedInStory: Bool = false,
         storyPreviewFrame: ((CGSize) -> CGRect)? = nil,
         pickStoryLocation: ((HandlerWindow, EditImageCanvasLocation?, @escaping (EditImageCanvasLocation) -> Void) -> Void)? = nil,

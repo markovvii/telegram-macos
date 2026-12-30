@@ -75,9 +75,9 @@ private final class PictureInPictureSession {
         eventGlobalMonitor = Platform.current.input.monitorGlobal(mask: mask, handler: forward)
 
         if let message = item.entry.message {
-            let messageView = item.context.account.postbox.messageView(message.id) |> deliverOnMainQueue
-            lookAtMessageDisposable.set(messageView.start(next: { [weak self] view in
-                if view.message == nil {
+            let stored = item.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Messages.Message(id: message.id)) |> deliverOnMainQueue
+            lookAtMessageDisposable.set(stored.start(next: { [weak self] message in
+                if message == nil {
                     self?.hide()
                 }
             }))
@@ -126,6 +126,7 @@ private final class PictureInPictureSession {
     }
 
     func openGallery() {
+        (item as? MGalleryVideoItem)?.pausedOnPipReturn = !forcePaused && !control.isPlaying()
         viewer.isReached.set(false)
         panel.makeWay(for: viewer.window, landing: restoreRect, while: { [viewer] in GalleryUI.viewer === viewer }) { [viewer] in viewer.isReached.set(true) }
         if GalleryUI.viewer?.window.isPutAway == true { closeGalleryViewer(false) }

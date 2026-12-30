@@ -1,5 +1,6 @@
 import Foundation
 import InputDataUI
+import InAppSettings
 import AppAnalytics
 import ChatCore
 import ChatHistoryModel
@@ -10,7 +11,7 @@ import OnDeviceSpeech
 import MediaRecorder
 import TelegramCore
 import TelegramContext
-import LoomCore; import LoomUI; import PlatformServices
+import LoomCore; import PlatformServices
 import Localization
 
 private func logComposer(_ text: @autoclosure () -> String) {
@@ -511,7 +512,7 @@ public final class ChatVoiceTranscription: ChatVoiceDictation {
         guard recordedAudio else {
             return ["live": .bool(Self.isLiveDictationEnabled), "active": .bool(isActive),
                     "recording": .bool(chatInteraction?.presentation.recordingState != nil),
-                    "shortcut": .string(ChatDictationShortcut.current.rawValue)]
+                    "shortcut": .string(ChatDictationShortcut.current.rawValue), "shortcutKey": .string(Shortcuts.shared.shortcuts(for: "edit_media").first?.text ?? "")]
         }
         guard Self.hasSystemSpeech else { return ["recorded": true] }
         typealias Factory = ChatDictationEngineFactory

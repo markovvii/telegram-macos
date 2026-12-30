@@ -115,6 +115,8 @@ TELEGRAM_RUST_FILL(telegram_images_icns_pixels);
 TELEGRAM_RUST_FILL(telegram_images_pdf_image_header);
 TELEGRAM_RUST_ANSWER(telegram_images_pdf_stream_scan);
 TELEGRAM_RUST_FILL(telegram_images_pdf_hides_filter);
+TELEGRAM_RUST_ANSWER(telegram_images_pdf_budget_open);
+TELEGRAM_RUST_FILL(telegram_images_pdf_budget_step);
 TELEGRAM_RUST_FILL(telegram_images_heif_has_header);
 TELEGRAM_RUST_ANSWER(telegram_images_heif_parse);
 TELEGRAM_RUST_FILL(telegram_images_heif_bitstream);
@@ -452,7 +454,6 @@ TELEGRAM_RUST_ANSWER(telegram_subject_cutout_cut);
 TELEGRAM_RUST_FILL(telegram_subject_cutout_cancel);
 
 TELEGRAM_RUST_RAW_ANSWER(telegram_news_avatars_open);
-TELEGRAM_RUST_RAW_FILL(telegram_news_avatars_place);
 TELEGRAM_RUST_RAW_FILL(telegram_news_avatars_rebuild);
 TELEGRAM_RUST_RAW_FILL(telegram_news_avatars_scroll);
 TELEGRAM_RUST_RAW_FILL(telegram_news_avatars_suspend);
@@ -465,6 +466,7 @@ TELEGRAM_RUST_FILL(telegram_gift_background_render);
 TELEGRAM_RUST_ANSWER(telegram_formula_font);
 TELEGRAM_RUST_ANSWER(telegram_formula_draw);
 TELEGRAM_RUST_FILL(telegram_formula_raster);
+TELEGRAM_RUST_ANSWER(telegram_clipboard_links);
 TELEGRAM_RUST_ANSWER(telegram_clipboard_latin1);
 TELEGRAM_RUST_ANSWER(telegram_clipboard_utf16);
 TELEGRAM_RUST_ANSWER(telegram_design_review);
@@ -516,6 +518,8 @@ TELEGRAM_RUST_RAW_FILL(telegram_page_table_cells);
 TELEGRAM_RUST_RAW_FILL(telegram_page_table_column_widths);
 TELEGRAM_RUST_RAW_FILL(telegram_page_table_layout);
 
+TELEGRAM_RUST_RAW_FILL(telegram_language_code_hash);
+TELEGRAM_RUST_FILL(telegram_plural_form);
 TELEGRAM_RUST_FILL(telegram_currency_digits);
 TELEGRAM_RUST_FILL(telegram_currency_price);
 TELEGRAM_RUST_FILL(telegram_currency_short_price);
@@ -537,6 +541,11 @@ TELEGRAM_RUST_RAW_FILL(telegram_music_beats_sample);
 
 TELEGRAM_RUST_RAW_FILL(telegram_passcode_strength);
 TELEGRAM_RUST_FILL(telegram_password_key_argon2id);
+TELEGRAM_RUST_ANSWER(telegram_signature_open);
+TELEGRAM_RUST_FILL(telegram_signature_update);
+TELEGRAM_RUST_FILL(telegram_signature_check);
+TELEGRAM_RUST_FILL(telegram_hmac_sha512);
+TELEGRAM_RUST_FILL(telegram_digests_compute);
 
 TELEGRAM_RUST_ANSWER(telegram_animation_catalog_read);
 
@@ -585,6 +594,14 @@ TELEGRAM_RUST_ANSWER(telegram_notification_store_step);
 
 TELEGRAM_RUST_ANSWER(telegram_language_codes);
 TELEGRAM_RUST_ANSWER(telegram_sticker_key_paths);
+TELEGRAM_RUST_ANSWER(telegram_frame_source_open);
+TELEGRAM_RUST_ANSWER(telegram_frame_source_step);
+TELEGRAM_RUST_ANSWER(telegram_render_policy_open);
+TELEGRAM_RUST_ANSWER(telegram_render_policy_step);
+TELEGRAM_RUST_FILL(telegram_frame_source_kind);
+TELEGRAM_RUST_FILL(telegram_frame_source_mirror);
+TELEGRAM_RUST_FILL(telegram_frame_source_cache_read);
+TELEGRAM_RUST_FILL(telegram_frame_source_cache_store);
 TelegramRustAnswer telegram_language_sentences(uint64_t id, const char *_Nonnull input, size_t count);
 uint32_t telegram_storage_rows_order(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
 TELEGRAM_RUST_ANSWER(telegram_wav_pcm_decode);
@@ -653,18 +670,6 @@ typedef struct { double omega, damping, a, b, c; } TelegramMorphSpringInput;
 typedef struct { double x, v; } TelegramMorphSpringState;
 
 TELEGRAM_RUST_RAW_FILL(telegram_morph_plan);
-
-typedef struct { double duration, start, end, cover; } TelegramAvatarTrim;
-typedef struct { int64_t start, end, thumbnail; double key_frame; } TelegramAvatarRange;
-typedef struct { double width, height, m11, m12, m21, m22, tx, ty; } TelegramAvatarGeometry;
-typedef struct { TelegramAvatarGeometry video; double x, y, width, height, view_width, view_height; } TelegramAvatarCrop;
-typedef struct { int64_t start, end, fps; } TelegramAvatarFrames;
-typedef struct { int64_t source, ticks, timescale; double progress; } TelegramAvatarFrame;
-
-TELEGRAM_RUST_RAW_FILL(telegram_avatar_video_range);
-TELEGRAM_RUST_RAW_FILL(telegram_avatar_video_geometry);
-TELEGRAM_RUST_RAW_FILL(telegram_avatar_video_crop);
-TELEGRAM_RUST_RAW_FILL(telegram_avatar_video_frame);
 
 typedef struct {
     uint32_t a;

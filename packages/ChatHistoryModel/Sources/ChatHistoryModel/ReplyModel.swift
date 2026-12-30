@@ -70,9 +70,9 @@ public struct ChatReplyThumbnail {
                     ? chatSecretMessageVideo(account: account, fileReference: ref, scale: scale)
                     : chatMessageVideoThumbnail(account: account, fileReference: ref, scale: scale, synchronousLoad: false)
             } else if supportsStickers && file.isAnimatedSticker {
-                signal = chatMessageAnimatedSticker(postbox: account.postbox, file: ref, small: true, scale: scale, size: dimensions.aspectFitted(size), fetched: true, isVideo: file.isVideoSticker)
+                signal = chatMessageAnimatedSticker(engine: TelegramEngine(account: account), file: ref, small: true, scale: scale, size: dimensions.aspectFitted(size), fetched: true, isVideo: file.isVideoSticker)
             } else if supportsStickers && file.isSticker {
-                signal = chatMessageSticker(postbox: account.postbox, file: ref, small: true, scale: scale, fetched: true)
+                signal = chatMessageSticker(engine: TelegramEngine(account: account), file: ref, small: true, scale: scale, fetched: true)
             } else if let representation = firstImageRepresentation(file.previewRepresentations) {
                 let ref = imageRef(TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: 0), representations: [representation], immediateThumbnailData: nil, reference: nil, partialReference: nil, flags: []))
                 signal = isSpoilered
@@ -190,7 +190,7 @@ public class ReplyModel: ChatAccessoryModel {
 
         if let message {
             var title = message.effectiveAuthor?.displayTitle
-            if let info = message.forwardInfo, quote == nil || message.attributes.contains(where: { $0 is SourceReferenceMessageAttribute }) {
+            if let info = message.forwardInfo, quote == nil || message.isImported || message.attributes.contains(where: { $0 is SourceReferenceMessageAttribute }) {
                 title = info.authorTitle
             }
             if parent?.id == message.id {

@@ -45,7 +45,7 @@ let media: Target = .target(
     path: "Sources")
 let mediaPackages: [Package.Dependency] = ["ApiCredentials", "ChatModeTypes", "DocumentXPC", "FeatureNavigation", "HLSPlayback", "InputDataUI", "LockdownMode", "Loom", "LottiePlayer", "MediaDecodeXPC", "MediaPlayerCore", "PlatformServices", "SharedCore", "TelegramContext", "TelegramHelpers", "TelegramMediaImages", "TelegramRust", "TelegramTheme", "TelegramUtils"].map { .package(name: $0, path: "../" + $0) }
 
-let inlineRules: [Target.Dependency] = [.product(name: "SharedCore", package: "SharedCore")] + loom
+let inlineRules: [Target.Dependency] = [.product(name: "SharedCore", package: "SharedCore")]
 let package: Package
 if !portableOnly {
 package = Package(
@@ -79,7 +79,7 @@ package = Package(
 } else {
 let platform: Target.Dependency = .product(name: "PlatformServices", package: "PlatformServices")
 let engine = Context.environment["TELEGRAM_ENGINE"] ?? ""
-let engineModules: [Target.Dependency] = ["Postbox", "TelegramCore", "SwiftSignalKit", "RangeSet"].map { .product(name: $0, package: "TelegramEngine") }
+let engineModules: [Target.Dependency] = ["TelegramCore", "SwiftSignalKit", "RangeSet"].map { .product(name: $0, package: "TelegramEngine") }
 let signals: Target.Dependency = .product(name: "SwiftSignalKit", package: "TelegramEngine")
 let portableTargets: [Target] = [
     .target(name: "MediaPlaybackControls", dependencies: [platform],
@@ -95,7 +95,7 @@ let resultRules: [Target.Dependency] = engineModules + [.product(name: "Identifi
 let trimming: [Target.Dependency] = [signals, .product(name: "Colors", package: "Strings")] + loom
 let streaming: [Target.Dependency] = [.byName(name: "HLSPlayback")] + engineModules
 let engineTargets: [Target] = [
-    .target(name: "InlineResultRules", dependencies: resultRules + loom, path: "InlineResultRules"),
+    .target(name: "InlineResultRules", dependencies: resultRules, path: "InlineResultRules"),
     .testTarget(name: "InlineResultRulesTests", dependencies: ["InlineResultRules"] + engineModules),
     .target(name: "VideoTrimming", dependencies: ["VideoTrimCore", platform] + trimming, path: "VideoTrimming"),
     .testTarget(name: "VideoTrimmingTests", dependencies: ["VideoTrimming", platform] + trimming),

@@ -4,12 +4,10 @@ import TelegramCore
 import LoomUI
 import SwiftSignalKit
 import InAppSettings
-import FeatureNavigation
 import HiddenChats
 import InputDataUI
 import LoomCore
 import TelegramContext
-import TelegramUtils
 import AppAnalytics
 
 class ChannelInfoArguments<Context: AccountContextProtocol>: PeerInfoManagedArguments<Context> {
@@ -41,14 +39,12 @@ class ChannelInfoArguments<Context: AccountContextProtocol>: PeerInfoManagedArgu
             let value = role["on"] != .bool(true)
             if role["enabled"] == .bool(false) { openBoostInfo() }
             else if role["draft"] == .bool(true) { updateDraft { $0.autoTranslate = $0.autoTranslate == nil ? value : nil } }
-            else { toggleAutoTranslate(value: value) }
+            else { _ = context.sayIfRefused(autoTranslation(value)) }
         default: super.perform(key, role)
         }
     }
 
     override func shareAddress(_ link: String) { share() }
-
-    func toggleAutoTranslate(value: Bool) { _ = context.engine.peers.toggleAutoTranslation(peerId: peerId, enabled: value).start() }
 
     func openBoostInfo() { showBoostModal(infoOnly: true, autotranslationLevel: context.appConfiguration.channelAutotranslationLevel) }
 
@@ -85,10 +81,8 @@ class ChannelInfoArguments<Context: AccountContextProtocol>: PeerInfoManagedArgu
         ) |> deliverOnMainQueue
         _ = peerData.start(next: { peer, invitation in
             guard let peer = peer?._asPeer() else { return }
-            var exportedLink: String?
-            if case let .link(link, _, _, _, _, _, _, _, _, _, _, _, _)? = invitation { exportedLink = link }
             let link = PeerInfoRowPolicy.shareLink(prefix: context.meUrlPrefix, address: peer.addressName,
-                                                   peer: "\(peer.id.id)", invitation: exportedLink)
+                                                   peer: "\(peer.id.id)", invitation: invitation?.link)
             LoomScreens.present("share.modal", context: context, state: ["link": .string(link)])
         })
     }
@@ -169,7 +163,7 @@ func channelInfoEntries<Context: AccountContextProtocol>(
         "welcome": .bool(channel?.hasPermission(.manageWelcomeMessages) == true),
         "scam": .bool(channel?.isScam == true), "fake": .bool(channel?.isFake == true),
         "about": cached?.about.map(Value.string) ?? .null, "usernames": .bool(channel.map { !peerInfoProfileUsernames($0).isEmpty } == true),
-        "showId": .bool(FastSettings.canViewPeerId), "verified": .bool(channel != nil && (channel?.isVerified == true || cached?.verification != nil)),
+        "showId": .bool(DeviceSettings.canViewPeerId), "verified": .bool(channel != nil && (channel?.isVerified == true || cached?.verification != nil)),
         "stats": .bool(cached?.flags.contains(.canViewStats) == true),
         "tonAllowed": .bool(canSeeTon), "starsAllowed": .bool(canSeeStars), "hasRevenue": .bool(stars != nil || ton != nil),
         "loaded": .bool(mediaTabsData.loaded && arguments.mediaController() != nil), "collections": .int(mediaTabsData.collections.count)

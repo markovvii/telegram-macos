@@ -183,6 +183,8 @@ move_autostart() {
         desktop_seen=
         found_exec=
         found_try=
+        found_name=
+        found_type=
         while IFS= read -r line || [ -n "$line" ]; do
             key=${line%"$cr"}
             ending=${line#"$key"}
@@ -193,11 +195,14 @@ move_autostart() {
             if [ "$section" = '[Desktop Entry]' ]; then
                 normalized=$key
                 case $key in
-                    Exec*|TryExec*|Hidden*|X-GNOME-Autostart-enabled*)
+                    Exec*|TryExec*|Hidden*|X-GNOME-Autostart-enabled*|Name*|Type*)
                         normalized=$(printf '%s\n' "$key" | LC_ALL=C sed 's/[[:blank:]]*=[[:blank:]]*/=/; s/[[:blank:]]*$//') ;;
                 esac
                 case $normalized in
                     Hidden=true|X-GNOME-Autostart-enabled=false) exit 1 ;;
+                    Name=Telegram) found_name=yes ;;
+                    Type=Application) found_type=yes ;;
+                    Name=*|Type=*) [ "$previous" != "$autostart" ] || exit 1 ;;
                     Exec=*)
                         [ -z "$found_exec" ] && [ "$normalized" = "$old_exec" ] || exit 1
                         found_exec=yes
@@ -210,6 +215,9 @@ move_autostart() {
             fi
             printf '%s%s\n' "$key" "$ending"
         done < "$autostart"
+        if [ "$previous" = "$autostart" ]; then
+            [ "$found_name:$found_type" = yes:yes ] || exit 1
+        fi
         [ "$found_exec:$found_try" = yes:yes ]
     ) || return 0
     temporary=$(mktemp "$autostart.XXXXXX")
@@ -226,9 +234,22 @@ case ${1-} in
         [ "$autostart_try" != "$icon/Telegram" ] || rm -f "$autostart"
         exit 0 ;;
     --moved)
-        old_try=$(desktop_try_exec "$entry") || exit 0
+        previous=$entry
+        if [ ! -e "$entry" ] && [ ! -L "$entry" ]; then
+            [ -f "$autostart" ] && [ ! -L "$autostart" ] || exit 0
+            previous=$autostart
+        fi
+        old_try=$(desktop_try_exec "$previous") || exit 0
         listed=$(printf '%b' "$old_try")
         [ -n "$listed" ] || exit 0
+        if [ "$previous" = "$autostart" ]; then
+            case $here in *=*) exit 0 ;; esac
+            old_folder=${listed%/*}
+            [ ! -e "$old_folder" ] && [ ! -L "$old_folder" ] || exit 0
+            cr=$(printf '\r')
+            move_autostart
+            exit 0
+        fi
         if runnable "$listed"; then
             # Узнаём только такую же оболочку пакета и сохраняем чужие программы.
             runnable "$here/Telegram.bin" && cmp -s -- "$listed" "$here/Telegram" || exit 0
@@ -330,6 +351,14 @@ if [ -e "$here" ]; then echo "Removed Telegram. $here holds other files and stay
 
 def run(*command, cwd=None, **options):
     return subprocess.run([str(part) for part in command], cwd=cwd, check=True, **options)
+
+
+def run_ldd(program: Path, environment: dict[str, str], *arguments: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return run("ldd", *arguments, program, capture_output=True, text=True, env=environment)
+    except subprocess.CalledProcessError as error:
+        reason = error.stderr.strip() or error.stdout.strip() or f"exit status {error.returncode}"
+        sys.exit(f"cannot inspect libraries of {program}: ldd: {reason}")
 
 
 def packed(program):
@@ -496,16 +525,22 @@ def check_package(output, programs):
     environment = linux_package_environment()
     environment["LC_ALL"] = "C"
     for program in programs:
-        checked = run("ldd", "-r", output / program, capture_output=True, text=True, env=environment)
+        checked = run_ldd(output / program, environment, "-r")
         lines = checked.stdout.splitlines()
-        for line in (*lines, *checked.stderr.splitlines()):
-            if re.fullmatch(r"(?:undefined symbol: .+\s+\(.+\)|.+: version [`'][^']+' not found \(required by .+\))", line.strip()):
-                sys.exit(f"{program} has unresolved library symbols: {line.strip()}")
+        resolved = []
         for line in lines:
             name, arrow, found = re.sub(r"\s+\(0x[0-9a-fA-F]+\)$", "", line.strip()).partition(" => ")
             if not arrow:
                 found = name
-            if found == "not found" or found.startswith("/") and not Path(found).resolve().is_relative_to(output) and not system_library(name):
+            if found == "not found":
+                sys.exit(f"{program} needs {name}, which was not found")
+            if found.startswith("/"):
+                resolved.append((name, found))
+        for line in (*lines, *checked.stderr.splitlines()):
+            if re.fullmatch(r"(?:undefined symbol: .+\s+\(.+\)|.+: version [`'][^']+' not found \(required by .+\))", line.strip()):
+                sys.exit(f"{program} has unresolved library symbols: {line.strip()}")
+        for name, found in resolved:
+            if not Path(found).resolve().is_relative_to(output) and not system_library(name):
                 sys.exit(f"{program} would load {name} from {found}, which is outside the package")
 
 
@@ -516,11 +551,13 @@ def copy_file(source, output):
         shutil.copy2(source, output / source.name)
 
 
-def copy_links(products, build, output):
-    for link in sorted(products.iterdir()):
-        if not link.is_symlink() or link.resolve().is_relative_to(build.resolve()):
+def copy_links(products, build, output, resources=()):
+    declared = {file.name: file for file in resources}
+    for path in sorted(products.iterdir()):
+        source = path if path.is_symlink() else declared.get(path.name)
+        if source is None or source.resolve().is_relative_to(build.resolve()):
             continue
-        copy_file(link, output)
+        copy_file(source, output)
 
 
 def named_files(tree, pattern):
@@ -532,7 +569,11 @@ def named_files(tree, pattern):
 
 def licence_text(tree, source):
     pattern, _, marker = source.partition("#")
-    data = named_files(tree, pattern)[0].read_bytes()
+    path = named_files(tree, pattern)[0]
+    try:
+        data = path.read_bytes()
+    except OSError as error:
+        sys.exit(f"cannot read licence {path}: {error.strerror}")
     if not marker:
         return data
     place = data.find(marker.encode())
@@ -561,6 +602,8 @@ def data_files(tree, pattern):
     for source in sources:
         if not source.exists():
             sys.exit(f"{pattern} in package.json points to a missing resource: {source}")
+        if source.parent.suffix == ".lproj" and source.name == "Localizable.strings" and not source.is_file():
+            sys.exit(f"{pattern} in package.json needs a regular localization file: {source}")
     return sources
 
 
@@ -655,17 +698,31 @@ def pacman_spdx_files(identifier: str, common: Path) -> list[Path]:
     return files if all(file.is_file() for file in files) else []
 
 
-def copy_pacman_licences(path: str, folder: Path, copied: set[str]) -> bool:
-    pacman = shutil.which("pacman")
-    if not pacman:
-        return False
+def pacman_query(*arguments):
+    return subprocess.run(["pacman", "--color", "never", *arguments], capture_output=True, text=True,
+                          env=os.environ | {"LC_ALL": "C", "COLUMNS": "0"})
 
+
+def pacman_owners(paths):
+    resolved = {path: str(Path(path).resolve()) for path in paths}
+    if not resolved or not shutil.which("pacman"):
+        return {}
+    result = pacman_query("-Qo", "--", *dict.fromkeys(resolved.values()))
+    if result.returncode not in (0, 1):
+        return {}
+    owners = {}
+    for line in result.stdout.splitlines():
+        path, marker, package = line.rpartition(" is owned by ")
+        if marker:
+            owners[path] = package.partition(" ")[0]
+    return {path: owners[real] for path, real in resolved.items() if real in owners}
+
+
+def copy_pacman_licences(owner: str, folder: Path, copied: set[str]) -> bool:
     def query(*arguments: str) -> str | None:
-        done = subprocess.run([pacman, *arguments], capture_output=True, text=True,
-                              env=os.environ | {"LC_ALL": "C", "COLUMNS": "0"})
+        done = pacman_query(*arguments)
         return done.stdout if done.returncode == 0 else None
 
-    owner = (query("-Qoq", "--", str(Path(path).resolve())) or "").strip()
     if not re.fullmatch(r"[a-zA-Z0-9@._+-]+", owner) or owner in (".", ".."):
         return False
     if owner in copied:
@@ -701,6 +758,7 @@ def library_licences(output, found, own):
     missing = []
     copied = set()
     licences = system_licences(path for name, path in found.items() if name not in own)
+    owners = pacman_owners(path for name, path in found.items() if name not in own and path not in licences)
     for name, path in found.items():
         if name in own:
             absent = [file for file in own[name] if not (output / file).is_file()]
@@ -709,7 +767,7 @@ def library_licences(output, found, own):
             continue
         target, source = licences.get(path, (None, None))
         if not source or not source.is_file():
-            if source or not copy_pacman_licences(path, folder, copied):
+            if path not in owners or not copy_pacman_licences(owners[path], folder, copied):
                 missing.append(f"no licence for {name} from {path}: name its files under libraries in package.json")
             continue
         shutil.copy2(source, folder / target)
@@ -761,7 +819,7 @@ def collect_libraries(output, programs, own):
     environment = {name: value for name, value in os.environ.items() if name != "LD_PRELOAD"}
     for program in (*programs, *own):
         interpreter = ""
-        for line in run("ldd", output / program, capture_output=True, text=True, env=environment).stdout.splitlines():
+        for line in run_ldd(output / program, environment).stdout.splitlines():
             name, _, path = line.strip().partition(" => ")
             if name.startswith("/"):
                 candidate = name.partition(" (")[0]
@@ -1128,12 +1186,14 @@ def said(run):
 def smoke(package, program, arguments):
     with tempfile.TemporaryDirectory(prefix="Telegram package ", ignore_cleanup_errors=True) as scratch:
         folder = Path(scratch)
+        unpacked = folder / "unpacked"
+        unpacked.mkdir()
         if package.is_dir():
-            shutil.copytree(package, folder / package.name)
+            shutil.copytree(package, unpacked / package.name)
         else:
-            shutil.unpack_archive(package, folder)
+            shutil.unpack_archive(package, unpacked)
         try:
-            program = next(folder.iterdir()) / program
+            program = next(unpacked.iterdir()) / program
         except StopIteration:
             sys.exit(f"{package.name} has no package folder")
         environment = linux_package_environment() if SYSTEM == "Linux" else dict(os.environ)
@@ -1159,7 +1219,15 @@ def smoke(package, program, arguments):
 
 class App:
     def __init__(self, tree, jobs=None):
-        description = json.loads((tree / "package.json").read_text("utf-8"))
+        manifest = tree / "package.json"
+        try:
+            description = json.loads(manifest.read_text("utf-8"))
+        except FileNotFoundError:
+            sys.exit(f"package manifest not found: {manifest}")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+            sys.exit(f"cannot read package manifest {manifest}: {error}")
+        if not isinstance(description, dict):
+            sys.exit(f"cannot read package manifest {manifest}: expected a JSON object")
         self.tree = tree
         self.jobs = jobs
         self.script = tree / description["script"] if "script" in description else None
@@ -1264,6 +1332,11 @@ class App:
     def check_source_data(self):
         for pattern in self.source_data:
             data_files(self.tree, pattern)
+        if SYSTEM == "Linux" and self.desktop:
+            for kind in ("entry", "icon"):
+                path = self.tree / self.desktop[kind]
+                if not path.is_file():
+                    sys.exit(f"desktop {kind} is not a file: {path}")
 
     def collect(self, output, products, window):
         symbols = output.with_name(f"{output.name}-symbols")
@@ -1289,7 +1362,8 @@ class App:
                     shutil.copytree(bundle, output / bundle.name)
         if self.script:
             self.copy_helper_files(output)
-            copy_links(products, self.tree / ".build", output)
+            resources = getattr(load(self.script), "resources", None) if SYSTEM == "Linux" else None
+            copy_links(products, self.tree / ".build", output, resources() if callable(resources) else ())
         for file in self.files:
             copy_file(file, output)
         for pattern in self.data:
@@ -1408,19 +1482,22 @@ def main():
             check_rust(architecture, app.tree / folder, app.rust)
     os.environ.pop("CARGO_BUILD_TARGET", None)
     output = options.output.parent.resolve() / options.output.name
+    if os.path.lexists(output):
+        sys.exit(f"{output.name or output} is already there: move it away or name a new folder")
     kind, ending = {"Windows": ("zip", "zip"), "Linux": ("gztar", "tar.gz")}.get(SYSTEM, (None, None))
     symbols = output.with_name(f"{output.name}-symbols") if kind and app.programs else None
     setup = output.with_name(f"{output.name}-setup.exe") if options.setup else None
     related = [path for path in (Path(f"{output}.{ending}") if kind else None, setup) if path is not None]
-    if os.path.lexists(output):
-        sys.exit(f"{output.name} is already there: move it away or name a new folder")
     if symbols is not None and os.path.lexists(symbols):
         sys.exit(f"{symbols.name} is already beside the new folder: move it away, it belongs to an older package")
     for older in related:
         if os.path.lexists(older):
             sys.exit(f"{older.name} is already there: move it away, it belongs to an older package")
     check_output_name_lengths(output.parent, [path for path in (output, symbols, *related) if path is not None])
-    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        output.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        sys.exit(f"cannot prepare output directory {output.parent}: {error.strerror}")
     if sys.platform == "linux":
         try:
             with tempfile.TemporaryDirectory(prefix="package-publish-", dir=output.parent) as scratch:

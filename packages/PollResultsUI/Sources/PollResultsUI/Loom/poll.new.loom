@@ -81,7 +81,7 @@ func settingsChanged() = !isAddOption() && (
     || (preset.isChannel && (restrictToSubscribers || limitByCountry))
     || (mode == "quiz" && hasSelectedQuizOption())
 )
-func hasDraft() = settingsChanged() || question != "" || description != "" || (mode == "quiz" && explanation != "")
+func hasDraft() = settingsChanged() || trim(question) != "" || trim(description) != "" || (mode == "quiz" && trim(explanation) != "")
     || any(options, o => o.text != "") || any(attachments, entry => entry.key != "solution" || mode == "quiz")
 
 func canSubmit() = count(longFields()) == 0 && (isAddOption()
@@ -112,13 +112,13 @@ func rewriteMedia() = [attachments.description.image, mode == "quiz" ? attachmen
 func pollDraft() = [
     "question": question,
     "questionEntities": questionEntities,
-    "description": description,
-    "descriptionEntities": descriptionEntities,
+    "description": trimmedInput(description, descriptionEntities).text,
+    "descriptionEntities": trimmedInput(description, descriptionEntities).entities,
     "options": mode == "quiz" ? options : map(options, o => mergeRecord(o, ["selected": false])),
     "mode": mode,
     "isAnonymous": isAnonymous,
-    "explanation": mode == "quiz" ? explanation : "",
-    "explanationEntities": mode == "quiz" ? explanationEntities : [],
+    "explanation": mode == "quiz" ? trimmedInput(explanation, explanationEntities).text : "",
+    "explanationEntities": mode == "quiz" ? trimmedInput(explanation, explanationEntities).entities : [],
     "allowAddingOptions": allowAddingOptions,
     "allowRevoting": allowRevoting,
     "shuffleOptions": shuffleOptions,
@@ -308,16 +308,16 @@ on toggleLimitDuration() {
     }
 }
 
-on openDeadlineMenu() {
-    ui.menu("deadlinePicked", [
-        ["id": 3600, "title": l10n("NewPoll.Duration.1Hour")],
-        ["id": 10800, "title": l10n("NewPoll.Duration.3Hours")],
-        ["id": 28800, "title": l10n("NewPoll.Duration.8Hours")],
-        ["id": 86400, "title": l10n("NewPoll.Duration.24Hours")],
-        ["id": 259200, "title": l10n("NewPoll.Duration.72Hours")],
-        ["id": "custom", "title": l10n("NewPoll.Custom")]
-    ])
-}
+func deadlineMenu() = map([
+    ["id": 3600, "title": l10n("NewPoll.Duration.1Hour")],
+    ["id": 10800, "title": l10n("NewPoll.Duration.3Hours")],
+    ["id": 28800, "title": l10n("NewPoll.Duration.8Hours")],
+    ["id": 86400, "title": l10n("NewPoll.Duration.24Hours")],
+    ["id": 259200, "title": l10n("NewPoll.Duration.72Hours")],
+    ["id": "custom", "title": l10n("NewPoll.Custom")]
+], item => [...item, "checked": item.id == (deadlineDate != nil ? "custom" : deadlineTimeout ?? 86400)])
+
+on openDeadlineMenu() { ui.menu("deadlinePicked", deadlineMenu()) }
 
 on deadlinePicked(choice) {
     if choice == "custom" {
@@ -707,13 +707,11 @@ FormPage(sections: [
                 }
             }
             Footer(
-                text: count(options) < 2
-                    ? l10n("NewPoll.OptionsDescriptionMinimum_other", 2)
-                    : (count(options) >= optionsLimit()
-                        ? l10n("NewPoll.OptionsDescriptionLimitReached")
-                        : l10n("NewPoll.OptionsDescription_other", optionsLimit() - count(options))),
+                text: count(options) >= optionsLimit()
+                    ? l10n("NewPoll.OptionsDescriptionLimitReached")
+                    : l10n("NewPoll.OptionsDescription_other", optionsLimit() - count(options)),
                 bold: false
-            )
+            ).id("optionsHint")
         } else {
             Card(trailing: 0) {
                 PollInputRow(

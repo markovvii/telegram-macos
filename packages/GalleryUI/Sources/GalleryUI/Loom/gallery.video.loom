@@ -149,6 +149,7 @@ on playerSample(sample, options) {
 
 state reduceMotion = false from motion.reduced()
 state reportingAd = false
+state disablingAds = false
 state scrubbing = false
 state scrubTime = nil
 state panelDragBaseX = 0
@@ -205,8 +206,10 @@ on rewindForward() {
 }
 
 on adMenu() {
-    menuAd = data.ad.generation
-    ui.menu("adMenuPick", adMenuItems(), "", ["open": "adMenuOpen", "close": "adMenuClose"])
+    if hasAd() {
+        menuAd = data.ad.generation
+        ui.menu("adMenuPick", adMenuItems(), "", ["open": "adMenuOpen", "close": "adMenuClose"])
+    }
 }
 
 on adMenuOpen() {
@@ -318,12 +321,22 @@ func speedBadge(rate) {
     let hundredths = round(rate * 100)
     return hundredths == 100 ? "" : (hundredths % 100 == 0 ? str(round(rate)) : hundredths % 10 == 0 ? fixed(rate, 1) : fixed(rate, 2)) + "x"
 }
-func qualityBadge(size) = size == nil ? ""
-    : size <= 360 ? l10n("Gallery.VideoSettings.IconQualityLow")
-    : size <= 480 ? l10n("Gallery.VideoSettings.IconQualityMedium")
-    : size <= 720 ? l10n("Gallery.VideoSettings.IconQualityHD")
-    : size <= 1080 ? l10n("Gallery.VideoSettings.IconQualityFHD")
-    : l10n("Gallery.VideoSettings.IconQualityQHD")
+func videoQualityHeight(size) = first([
+    ["limit": 420, "height": 360],
+    ["limit": 600, "height": 480],
+    ["limit": 900, "height": 720],
+    ["limit": 1260, "height": 1080],
+    ["limit": 1800, "height": 1440],
+], item => size <= item.limit).height ?? 2160
+func qualityBadge(size) {
+    let height = size == nil ? 0 : videoQualityHeight(size)
+    return height == 0 ? ""
+        : height == 360 ? l10n("Gallery.VideoSettings.IconQualityLow")
+        : height == 480 ? l10n("Gallery.VideoSettings.IconQualityMedium")
+        : height == 720 ? l10n("Gallery.VideoSettings.IconQualityHD")
+        : height == 1080 ? l10n("Gallery.VideoSettings.IconQualityFHD")
+        : l10n("Gallery.VideoSettings.IconQualityQHD")
+}
 
 component VideoSettingsIcon(rate, quality) {
     ZStack {
@@ -345,16 +358,7 @@ component VideoSettingsIcon(rate, quality) {
     }.frame(width: 40, height: 34)
 }
 
-func videoQualityLabel(size) {
-    let quality = first([
-        ["limit": 420, "height": 360],
-        ["limit": 600, "height": 480],
-        ["limit": 900, "height": 720],
-        ["limit": 1260, "height": 1080],
-        ["limit": 1800, "height": 1440],
-    ], item => size <= item.limit)
-    return "\(quality.height ?? 2160)p"
-}
+func videoQualityLabel(size) = "\(videoQualityHeight(size))p"
 func videoOptionsItems(options) {
     let separator = ["separator": true]
     let speed = [
@@ -395,19 +399,25 @@ func adMenuItems() = ((data.ad.sponsorInfo ?? "") != "" ? [
     ["id": "remove", "title": l10n("Search.Ad.RemoveAd"), "icon": "menu_clear_history"]
 ] : [])
 
-func toggleVolume() {
+func rememberVolume() {
     if data.volume > 0 {
         lastVolume = data.volume
         store.set("lastVolume", lastVolume)
     }
-    ui.publish(["setVolume", data.volume == 0 ? lastVolume : 0])
 }
 
+func toggleVolume() {
+    rememberVolume()
+    ui.publish(["setVolume", data.volume == 0 ? (lastVolume > 0 ? lastVolume : 0.8) : 0])
+}
+
+func isVolumeSlider(id) = id == "volumeSlider" || id == "pipVolumeSlider"
+
 on sliderChange(id, value) {
-    if id == "volumeSlider" || id == "pipVolumeSlider" {
-        ui.publish(["setVolume", value])
-    } else {
-        seekTo(data.duration * value)
+    if isVolumeSlider(id) {
+        ui.publish(["setVolume", fraction(value)])
+    } else if canPlay() {
+        seekTo(data.duration * fraction(value))
     }
 }
 
@@ -435,6 +445,11 @@ on sliderScrub(id, phase, value) {
                 }
             }
         }
+    } else if id == "pipProgress" {
+        if phase == "move" && value != nil { scrubTime = data.duration * fraction(value) }
+        if phase == "end" { scrubTime = nil }
+    } else if phase == "start" && isVolumeSlider(id) {
+        rememberVolume()
     }
 }
 
@@ -514,11 +529,18 @@ ZStack(alignment: .topLeading) {
             .onTap(exclusive: true) {
                 if adCountdownActive() {
                     if data.isPremium {
-                        try {
-                            await messages.setSponsoredEnabled(false)
-                            ui.publish(["hideAd"])
-                            ui.toast(l10n("Chat.DisableAd.Tooltip"))
-                        } catch err { if err != "cancelled" { ui.info(l10n("UnknownError")) } }
+                        if !disablingAds {
+                            disablingAds = true
+                            try {
+                                await messages.setSponsoredEnabled(false)
+                                disablingAds = false
+                                ui.publish(["hideAd"])
+                                ui.toast(l10n("Chat.DisableAd.Tooltip"))
+                            } catch err {
+                                disablingAds = false
+                                if err != "cancelled" { ui.info(l10n("UnknownError")) }
+                            }
+                        }
                     } else {
                         ui.publish(["showPremiumNoAds"])
                     }
@@ -554,7 +576,7 @@ ZStack(alignment: .topLeading) {
         if data.previewFrame != nil {
             let preview = previewSize(data.previewFrame)
             if preview.w > 0 && preview.h > 0 {
-                SeekPreview(image: "galleryVideo:preview:\(data.previewFrame.sequence)", time: formatTime(round(data.duration * data.previewFraction)), width: preview.w, height: preview.h)
+                SeekPreview(image: "galleryVideo:preview:\(data.previewFrame.sequence)", time: formatTime(data.duration * data.previewFraction), width: preview.w, height: preview.h)
                     .margin(leading: previewX(progressX, progressWidth, preview.w), top: previewY(preview.h))
                     .id("previewCard")
             }

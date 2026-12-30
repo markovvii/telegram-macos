@@ -5,7 +5,6 @@ import AssistantStudio
 import ColorPalette
 import ImageDecodeXPC
 import InputDataUI
-import LoomCore
 import LoomPlugins
 import LoomTelegram
 import LoomTelegramAPI
@@ -19,7 +18,6 @@ enum LoomEditorTools {
     private static let images = DispatchQueue(label: "loom-editor-images", qos: .userInitiated)
 
     static func install() {
-        LoomEditorView.decodeExternalImage = decodeImage
         TelegramLoomPlugins.installDeveloperHooks()
         #if !APP_STORE
         DeveloperLoomTools.showsInGeneralSettings = true
@@ -29,7 +27,7 @@ enum LoomEditorTools {
         LoomDeveloperHooks.fetchScreens = { done in fetchScreens(done) }
         LoomDeveloperHooks.previewConfiguration = { target in previewConfiguration(target) }
         LoomDemoBrowser.install()
-        DeveloperLoomTools.installPermissions(present: LoomEditorPermissions.review, recheck: LoomEditorView.recheckConsent)
+        DeveloperLoomTools.installPermissions(present: LoomEditorPermissions.review)
         #if DEBUG
         bundledSourcesQueue.async {
             let empty = LoomScreenCatalog.bundledSources.isEmpty
@@ -85,6 +83,12 @@ enum LoomEditorTools {
         switch target {
         case let .demo(page):
             return LoomDemoBrowser.previewConfiguration(page)
+        case let .file(name, source):
+            #if DEBUG
+            return LoomEditorConfiguration.chatFile(name: name, source: source, bundledScreens: [:], resolver: telegramLoomUI.resolver, context: telegramLoomUI.refresh(), completion: completion)
+            #else
+            return nil
+            #endif
         case let .screen(id, source):
             telegramLoomUI.refresh()
             let account = appDelegate?.activeContext(for: nil)
@@ -253,7 +257,7 @@ enum LoomEditorTools {
 }
 
 extension LoomScreenCatalog {
-    static func editorConfiguration(id: String, bundledURL: URL, binaryURL: URL? = nil, environment: LoomUIEnvironment, completion: LoomCompletionData, themes: [(name: String, theme: LoomTheme)] = [], state: [String: Value] = [:], account: AccountContext? = nil) -> LoomEditorConfiguration? {
+    static func editorConfiguration(id: String, bundledURL: URL, environment: LoomUIEnvironment, completion: LoomCompletionData, themes: [(name: String, theme: LoomTheme)] = [], account: AccountContext? = nil) -> LoomEditorConfiguration? {
         var context = environment.context
         var resolver = environment.resolver
         if let account {
@@ -261,7 +265,7 @@ extension LoomScreenCatalog {
             context.libraries = context.libraries.merged(with: libraries)
             resolver.libraries = resolver.libraries.merged(with: libraries)
         }
-        guard var config = LoomEditorConfiguration.bundledScreen(id: id, bundledURL: bundledURL, binaryURL: binaryURL, resolver: resolver, context: context, completion: completion, themes: themes, state: state) else { return nil }
+        guard var config = LoomEditorConfiguration.bundledScreen(id: id, bundledURL: bundledURL, resolver: resolver, context: context, completion: completion, themes: themes) else { return nil }
         if config.trust == .app {
             let source = config.source
             config.trustedSource = source

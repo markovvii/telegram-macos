@@ -1,16 +1,14 @@
 import Foundation
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import InputView
 import FeatureNavigation
 import InputDataUI
+import ChatModeTypes
 import TelegramContext
 import TelegramTheme
-import TelegramUtils
 import TelegramMediaImages
 import ChatHistoryModel
-import ChatModeTypes
 import FoundationUtils
 import Strings
 import LoomCore
@@ -173,13 +171,13 @@ public final class PollScreen: LoomBoundLibrary, LoomPageBackend {
     private func upload(_ slot: String) {
         guard case let .file(_, media) = mediaBySlot[slot] else { return replaceMedia(slot, with: nil) }
         progress(slot, 0)
-        guard let upload = context.engine.uploadPollMedia(media, peerId: chatInteraction.peerId) else { return replaceMedia(slot, with: nil) }
-        uploadDisposables.set((upload |> deliverOnMainQueue).start(next: { [weak self] event in
+        let upload = context.engine.uploadPollMedia(media, peerId: chatInteraction.peerId)
+        uploadDisposables.set(context.sayIfRefused(upload |> deliverOnMainQueue |> afterNext { [weak self] event in
             switch event {
             case let .progress(value): self?.progress(slot, value)
             case let .result(.media(reference)): self?.replaceMedia(slot, with: .cloud(reference.media))
             }
-        }, error: { [weak self] _ in self?.replaceMedia(slot, with: nil) }), forKey: slot)
+        }, answered: { [weak self] accepted in if !accepted { self?.replaceMedia(slot, with: nil) } }), forKey: slot)
     }
 
     private func progress(_ slot: String, _ value: Float) {
@@ -198,7 +196,7 @@ public final class PollScreen: LoomBoundLibrary, LoomPageBackend {
             preparedPath = .single(path)
         }
         let account = context.account
-        let signal = preparedPath |> mapToSignal { path -> Signal<(Media, String), NoError> in
+        let signal = preparedPath |> mapToSignal { path -> Signal<(EngineRawMedia, String), NoError> in
             let container = MediaSenderContainer(path: path, isFile: isFile)
             return Sender.generateMedia(for: container, account: account, isSecretRelated: false) |> map { media, _ in
                 return (media, path)
@@ -336,19 +334,19 @@ public final class PollScreen: LoomBoundLibrary, LoomPageBackend {
 }
 
 private extension TelegramEngine {
-    func uploadPollMedia(_ media: Media, peerId: PeerId) -> Signal<StandaloneUploadMediaEvent, StandaloneUploadMediaError>? {
+    func uploadPollMedia(_ media: EngineRawMedia, peerId: EnginePeer.Id) -> Signal<StandaloneUploadMediaEvent, StandaloneUploadMediaError> {
         func thumbnail(_ representations: [TelegramMediaImageRepresentation]) -> Data? {
             guard let small = representations.first else { return nil }
-            return MediaBoxContent.read(path: resources.resourceStoragePath(resource: EngineMediaResource(small.resource)))
+            return EngineMediaBoxContent.read(path: resources.resourceStoragePath(resource: EngineMediaResource(small.resource)))
         }
         if let image = media as? TelegramMediaImage, let rep = largestImageRepresentation(image.representations),
            let resource = rep.resource as? LocalFileReferenceMediaResource, let data = try? Data(contentsOf: URL(fileURLWithPath: resource.localFilePath)) {
-            return standaloneUploadedImage(postbox: account.postbox, network: account.network, peerId: peerId, text: "",
-                                           source: .data(data), thumbnailData: thumbnail(image.representations), dimensions: rep.dimensions)
+            return resources.standaloneUploadedImage(peerId: peerId, text: "", source: .data(data),
+                                                     thumbnailData: thumbnail(image.representations), dimensions: rep.dimensions)
         }
-        guard let file = media as? TelegramMediaFile else { return nil }
-        return standaloneUploadedFile(postbox: account.postbox, network: account.network, peerId: peerId, text: "", source: .resource(.standalone(resource: file.resource)),
-                                      thumbnailData: thumbnail(file.previewRepresentations) ?? file.immediateThumbnailData,
-                                      mimeType: file.mimeType, attributes: file.attributes, hintFileIsLarge: (file.size ?? 0) > 10 * 1024 * 1024)
+        guard let file = media as? TelegramMediaFile else { return .fail(.generic) }
+        return resources.standaloneUploadedFile(peerId: peerId, text: "", source: .resource(.standalone(resource: file.resource)),
+                                                thumbnailData: thumbnail(file.previewRepresentations) ?? file.immediateThumbnailData,
+                                                mimeType: file.mimeType, attributes: file.attributes, hintFileIsLarge: (file.size ?? 0) > 10 * 1024 * 1024)
     }
 }
