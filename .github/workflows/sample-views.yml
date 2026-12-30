@@ -1,0 +1,76 @@
+name: Compare two offline Windows builds with the same synthetic chat list
+on:
+  push:
+    branches: [codex/qa28-sample-views]
+permissions:
+  actions: read
+  contents: read
+env:
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+  PYTHONUTF8: '1'
+jobs:
+  compare:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate the probe before downloading either package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((Get-FileHash PairHistory.py -Algorithm SHA256).Hash.ToLowerInvariant() -cne '4f6ce6ea87840e87a5b7d38818a6d9bcdb3e600f84a771c862bc04bbd9d50d6c') { throw 'Unexpected probe' }
+          python -IBu -c "import ast,pathlib,sys; assert sys.version_info >= (3,11); ast.parse(pathlib.Path('PairHistory.py').read_text('utf-8'))"
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Download only the two pinned sample artifacts and verify GitHub digests
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -IBu PairHistory.py fetch
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Check manifests and binaries, block outbound traffic, exercise each sample in its own new profile
+        shell: pwsh
+        run: |
+          python -IBu PairHistory.py run
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Preserve numeric evidence and explicit coverage gaps
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: sample-views
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/pair-report/earlier.json
+            ${{ runner.temp }}/pair-report/later.json
+            ${{ runner.temp }}/pair-report/comparison.json
+      - name: Fetch the portable file catalog and verify the source-only sample switch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -IBu DemoStudy.py fetch
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Compare release dependencies and rebuild the offline file manifest
+        shell: pwsh
+        run: |
+          python -IBu DemoStudy.py pack
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: proof-of-sample
+          path: ${{ runner.temp }}/demo30-output/summary.json
+          retention-days: 2
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: drop-in-sample
+          path: ${{ runner.temp }}/demo30-output/delta.zip
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
