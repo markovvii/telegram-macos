@@ -16,7 +16,7 @@ import LoomUI
 final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
     override class var screenId: String { "chat.header.title" }
     private let left = HeaderMediaSlot(), right = HeaderMediaSlot()
-    private var topic: LoomAnimatedEmoji?
+    private var topic: EmojiFrameRegistration?
     private var topicId: Int64?
     private var topicFades = 0
     private var ringShown: Bool?, videoPeer: EnginePeer?
@@ -55,7 +55,6 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
         case let name where name.hasPrefix("title:video:"): return videoPeer.map { LoomMediaPlayerLayer(context: chatInteraction.interactionContext, peer: $0._asPeer()) }
         case "title:left": return left
         case "title:right": return right
-        case let name where name.hasPrefix("title:topic:"): return topic
         default: return nil
         }
     }
@@ -74,15 +73,10 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
     }
 
     func updateTopicIcon(_ id: Int64?, animated: Bool) {
-        guard topicId != id else { return }
-        topicFades += animated && topicId != nil && id != nil ? 1 : 0
+        guard topicId != id || (id != nil && topic == nil) else { return }
+        topicFades += animated && topicId != nil && id != nil && id != topicId ? 1 : 0
         topicId = id
-        let context = chatInteraction.interactionContext
-        topic?.setPlayable(false)
-        topic = id.map {
-            LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext,
-                emoji: .init(fileId: $0, file: nil, emoji: ""), size: NSMakeSize(30, 30), playPolicy: .playCount(2)), respectsLiteMode: false)
-        }
+        topic = id.flatMap { EmojiFrames.register(fileId: $0, context: chatInteraction.interactionContext) }
     }
 }
 
@@ -313,7 +307,7 @@ extension ChatHeaderTitleLoomView {
         }
         state["topicIcon"] = .record([
             "on": .bool(input.topicFile != nil), "image": .string(input.topicFile.map(parts.topic) ?? ""),
-            "emoji": .string(topicId.map(String.init) ?? ""), "fades": .int(topicFades),
+            "emoji": .string(topic?.key ?? ""), "fades": .int(topicFades),
         ])
         state["av"] = avatarValue(input, parts: parts)
     }

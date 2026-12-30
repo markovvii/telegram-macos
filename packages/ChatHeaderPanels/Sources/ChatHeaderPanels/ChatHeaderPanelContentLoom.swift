@@ -33,14 +33,10 @@ final class ChatHeaderPanelContentImages: LoomLayeredImageSource {
 
     var inline: [String: (CGSize, LoomColor) -> LoomInlineMedia?] = [:]
 
-    func topic(id: Int64, file: TelegramMediaFile?, icon: Int64 = 0, context: any AccountContextProtocol) -> String {
-        let key = file.map { "monoforum.topic.\(id).\($0.fileId.id)" } ?? "monoforum.emoji.\(icon)"
-        inline[key] = { [weak context] size, tint in
-            guard let context else { return nil }
-            if let file { return LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, file: file, size: size, playPolicy: .framesCount(1), tint: tint)) }
-            return LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: icon, file: nil, emoji: clown), size: size, playPolicy: .framesCount(1), tint: tint))
-        }
-        return key
+    var topics: [String: TelegramMediaFile] = [:]
+    func owns(_ name: String) -> Bool { topics[name] != nil }
+    func loadOwn(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
+        topics[name].flatMap { ChatHeaderTitlePartsImages.topicImage($0, side: min(size.width, size.height), scale: scale, update: update) }
     }
 
     func inlineMedia(_ id: String, size: CGSize, tint: LoomColor) -> LoomInlineMedia? {
@@ -186,22 +182,36 @@ final class ChatPinnedLoomView: ChatMediaPanel {
 
 final class ChatTopicTabs: ChatMediaPanel {
     override class var screenId: String { "chat.header.monoforum" }
+    private var frames: [Int64: EmojiFrameRegistration] = [:]
+
+    override func prepare(_ state: ChatHeaderState, animated: Bool) {
+        document?.view.set("pinnedOrder", .null)
+    }
+
     override func stateRecord() -> Value {
         guard let data = headerState.monoforumHorizontal, let images = images as? ChatHeaderPanelContentImages else { return .record(["items": .list([])]) }
-        document?.view.set("pinnedOrder", .null)
         let context = chatInteraction.interactionContext
         images.inline.removeAll(keepingCapacity: true)
-        return .record(data.records(chatInteraction) { item, id in
+        images.topics.removeAll(keepingCapacity: true)
+        var icons: [Int64: EmojiFrameRegistration] = [:]
+        let records = data.records(chatInteraction) { item, id in
             if let info = item.threadData?.info {
-                let icon = info.icon ?? 0
-                let file = icon == 0 ? TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1) : nil
-                return images.topic(id: id, file: file, icon: icon, context: context)
+                if let icon = info.icon, icon != 0 {
+                    icons[icon] = icons[icon] ?? frames[icon] ?? EmojiFrames.register(fileId: icon, context: context)
+                    return icons[icon]?.source(mode: "still:tint")
+                }
+                let file = TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1)
+                let key = "monoforum.topic.\(id).\(file.fileId.id).\(ChatHeaderTitleParts.themeKey())"
+                images.topics[key] = file
+                return documentKey + "|" + key
             }
             guard let peer = item.renderedPeer.chatMainPeer else { return nil }
             let key = "monoforum.avatar.\(peer.id.toInt64())"
             images.inline[key] = { [account = context.account] size, _ in LoomPeerAvatars.inline(account: account, peer: peer._asPeer(), side: max(1, size.width - 3)) }
             return key
-        })
+        }
+        frames = icons
+        return .record(records)
     }
 
     override func perform(_ action: LoomChatHeaderAction, arguments: [Value]) {

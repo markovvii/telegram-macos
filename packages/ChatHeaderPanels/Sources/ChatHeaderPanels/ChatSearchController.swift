@@ -3,6 +3,7 @@ import ChatCore
 import InlineStickerLayer
 import LoomUI
 import LoomCore
+import PlatformServices
 import TelegramCore
 import SwiftSignalKit
 import ChatHistoryModel
@@ -38,6 +39,7 @@ final class ChatSearchController {
     private var rowLoom: HeaderInputSlot?
     private var savedTags: [EmojiTag]?
     private var tagRecords: Value = .null
+    private var tagFrames: [Int64: EmojiFrameRegistration] = [:]
     private var selectedReaction: Value = .null
     private var width: CGFloat = 0
 
@@ -204,18 +206,12 @@ final class ChatSearchController {
             case .selectSearchTag:
                 guard self.chatInteraction.interactionContext.isPremium, let key = args.first?.asString else { return }
                 if key.isEmpty { self.parentInteractions.setLocationTag(nil) }
-                else if let tag = self.tag(key) {
+                else if let id = Int64(key), let tag = self.savedTags?.first(where: { $0.file.fileId.id == id }) {
                     self.parentInteractions.setLocationTag(.customTag(ReactionsMessageAttribute.messageTag(reaction: tag.tag.reaction), nil))
                 }
             default: break
             }
         }
-        rowLoom?.layer = { [weak self] name in
-            guard name.hasPrefix("searchtag:"), let self, let tag = self.tag(String(name.dropFirst("searchtag:".count))) else { return nil }
-            return LoomAnimatedEmoji(InlineStickerItemLayer(account: self.chatInteraction.interactionContext.account, file: tag.file,
-                                                            size: NSMakeSize(16, 16), playPolicy: .framesCount(1)))
-        }
-
         updateTheme(theme)
         update(with: state, animated: false)
     }
@@ -229,19 +225,21 @@ final class ChatSearchController {
         let hadTags = savedTags != nil
         savedTags = tags
         selectedReaction = tag.map { ChatNavigationHooks.savedTagReaction($0.tag.reaction) } ?? .null
+        var frames: [Int64: EmojiFrameRegistration] = [:]
         tagRecords = .list((tags ?? []).map { item in
-            .record(["reaction": ChatNavigationHooks.savedTagReaction(item.tag.reaction), "key": .string(String(item.file.fileId.id)),
-                     "title": item.tag.title.map(Value.string) ?? .null, "count": .int(Int(item.tag.count)),
-                     "emojiLabel": .string(item.emoji), "fileEmojiLabel": .string(item.file.customEmojiText ?? "")])
+            let id = item.file.fileId.id
+            frames[id] = frames[id] ?? tagFrames[id] ?? EmojiFrames.register(file: item.file, context: chatInteraction.interactionContext)
+            return .record(["reaction": ChatNavigationHooks.savedTagReaction(item.tag.reaction), "key": .string(String(id)),
+                            "frameKey": .string(frames[id]?.key ?? ""), "title": item.tag.title.map(Value.string) ?? .null,
+                            "count": .int(Int(item.tag.count)), "emojiLabel": .string(item.emoji),
+                            "fileEmojiLabel": .string(item.file.customEmojiText ?? "")])
         })
-        if tags != nil {
-            if let tag { searchView.completeEmojiToken(tag) }
-            else {
-                searchView.cancelEmojiToken(animated: animated)
-                parentInteractions.setLocationTag(nil)
-            }
-        } else if hadTags {
+        tagFrames = frames
+        if tags != nil, let tag {
+            searchView.completeEmojiToken(tag)
+        } else if tags != nil || hadTags {
             searchView.cancelEmojiToken(animated: animated)
+            if tags != nil { parentInteractions.setLocationTag(nil) }
         }
         pushRow()
     }
@@ -382,11 +380,6 @@ final class ChatSearchController {
         }
         rowLoom.push(.record(fields))
         return field
-    }
-
-    private func tag(_ key: String) -> EmojiTag? {
-        guard let id = Int64(key) else { return nil }
-        return savedTags?.first { $0.file.fileId.id == id }
     }
 
     private func publishResults(animated: Bool, suggestions: (CSearchContextState) -> [EngineRawPeer] = { _ in [] }) {

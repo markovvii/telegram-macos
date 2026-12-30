@@ -158,7 +158,7 @@ class ChatHeaderLoomPanelView {
 }
 
 public enum ChatHeaderLoomPanels {
-    static let externallyDriven: Set<String> = ["chat.header.cluster", "chat.header.back", "chat.header.title", "chat.header.search", "chat.header.searchtags", "chat.header.monoforum"]
+    static let externallyDriven: Set<String> = ["chat.header.cluster", "chat.header.back", "chat.header.title", "chat.header.search", "chat.header.searchtags"]
 
     static func followsHeaderState(_ screenId: String) -> Bool {
         !externallyDriven.contains(screenId)
@@ -494,14 +494,12 @@ final class HeaderInputSlot: ChatHeaderLoomPanelView {
     weak var input: LoomView?
     var source = ""
     var action: ((LoomChatHeaderAction, [Value]) -> Void)?
-    var layer: ((String) -> LoomHostedLayer?)?
 
     override func media(_ element: any LoomMediaSlot) -> LoomNativeControl? {
         guard element.image == source, let input else { return nil }
         return LoomDocumentModalView.HostedControl(view: input)
     }
 
-    override func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer? { layer?(element.image) }
     override func perform(_ event: LoomChatHeaderAction, arguments: [Value]) { action?(event, arguments) }
 }
 

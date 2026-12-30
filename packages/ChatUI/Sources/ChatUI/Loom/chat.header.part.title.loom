@@ -6,7 +6,7 @@ func titleMaxWidth(width, titleX, rightInset) = max(0, width - titleX - 14 - rig
 func titleStatusMaxWidth(width, baseX) = max(0, width - baseX - 14)
 func titleFloor(scale, v) = floor(v * scale) / scale
 
-func titleTopicMedia(icon) = (icon.frameKey ?? "") == "" ? "title:topic:" + icon.emoji : "frames:\(icon.frameKey):once:count=2:end=first:rate=30:tint"
+func titleTopicMedia(key) = "frames:\(key):once:count=2:end=first:rate=30:tint"
 
 func titleStatusSpans(status, color, dots) {
     let text = [["text": status, "color": color]]
@@ -53,8 +53,8 @@ component HeaderTitle(p, width, ns, rtl, dots = 0, desktop = false, textX = nil,
         if p.topicIcon.on == true {
             ChatTitleTopicIcon(t: p.topicIcon).margin(leading: 5, top: 5).id(ns + "topic")
         }
-        for step in p.topic == true && (p.topicIcon.frameKey ?? p.topicIcon.emoji ?? "") != "" ? [p.topicIcon.fades ?? 0] : [] key step {
-            TintedMedia(name: titleTopicMedia(p.topicIcon), ink: .accent).frame(width: 30, height: 30).margin(leading: 5, top: 5).hitThrough()
+        for step in p.topic == true && (p.topicIcon.emoji ?? "") != "" ? [p.topicIcon.fades ?? 0] : [] key step {
+            TintedMedia(name: titleTopicMedia(p.topicIcon.emoji), ink: .accent).frame(width: 30, height: 30).margin(leading: 5, top: 5).hitThrough()
                 .zIndex(step).transition("|fade/0.2/easeOut").id(ns + "topic-" + step)
         }
         if p.lock != "" {

@@ -229,7 +229,7 @@ func searchTagChip(p, tag) {
     let value = join(filter([t.selected ? (p.selectedLabel ?? l10n("VoiceOver.Common.Selected")) : nil, countText], label => label != nil), ", ")
     return [...t, "kind": "tag", "lock": "", "enabled": p.isPremium, "label": label, "value": value,
         "count": countText ?? "", "titleX": 26, "countX": t.titleWidth == nil ? 26 : 31 + t.titleWidth,
-        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": (t.frameKey ?? "") == "" ? "searchtag:" + t.key : "frames:\(t.frameKey):still:tint", "emojiY": 5]
+        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": (t.frameKey ?? "") == "" ? "" : "frames:\(t.frameKey):still:tint", "emojiY": 5]
 }
 
 func searchTagMenuItems(t) = [["title": t.titled ? l10n("Chat.Reaction.Context.EditTag") : l10n("Chat.Reaction.Context.AddLabel"), "id": "label", "icon": "menu_tag_rename"]]

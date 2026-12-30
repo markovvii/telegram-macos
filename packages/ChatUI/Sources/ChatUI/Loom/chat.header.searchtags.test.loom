@@ -90,7 +90,7 @@ test "raw tags are measured in the document: emoji, title and count widths" {
     expect(element("tag.2").frame.width == 30)
     expect(searchTagChip(panel, panel.tags[0]).countX == 31 + searchTagTextSize("Work")[0])
     expect(searchTagChip(panel, panel.tags[0]).emoji == "frames:icon.9:still:tint")
-    expect(searchTagChip(panel, panel.tags[1]).emoji == "searchtag:2")
+    expect(searchTagChip(panel, panel.tags[1]).emoji == "")
     expect(searchTagChip(panel, panel.tags[1]).count == "")
     expect(!element("premium").exists && !element("unlock").exists)
 }
