@@ -1,0 +1,26 @@
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom
+index d6634830e..387e9a15f 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom
+@@ -33,6 +33,7 @@ test "loading keeps the preview skeleton and ignores input" {
+     handle("select", args: ["theme_text_size", 3])
+     handle("rightButton")
+     expectCall("ui.publish", count: 0)
++    expectCall("app.presentModal", count: 0)
+     expectCall("themes.toggleDark", count: 0)
+     expectCall("themes.fontSize", count: 0)
+     expectCall("ui.menu", count: 0)
+@@ -67,6 +68,13 @@ test "a typed theme name of any length stops at 130 points" {
+     expect(element("theme.c7").frame.width > 110 && element("theme.c7").frame.width <= 130 && element("theme.c7").frame.height == 74)
+ }
+ 
++test "the chat background picker opens from the wallpaper row" {
++    set(data: [...data, "bubbled": true])
++    tap("theme_wallpaper")
++    expectCall("app.presentModal", args: ["wallpaper.picker", [:], "theme_wallpaper"], count: 1)
++    expectCall("ui.publish", args: ["theme_wallpaper"], count: 0)
++}
++
+ test "name color opens the account color editor directly" {
+     handle("open", args: ["name_color"])
+     expectCall("ui.open", args: ["settings.selectcolor", [:], "push"], count: 1)

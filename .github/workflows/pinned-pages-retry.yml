@@ -1,0 +1,163 @@
+name: Replay settings, topic and chat header checks with the pinned Linux CLI
+on:
+  push:
+    branches: [codex/qa28-pinned-pages-retry]
+permissions:
+  actions: read
+  contents: read
+env:
+  SOURCE: a5a15354b74d3755a11c8b304d5c8fbe5bab3549
+  ENGINE: 1ab634ed55c3c2765bcfe2671759d5b5295143c4
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Verify the exact client, engine and inputs
+        id: inputs
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$ENGINE"
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          mkdir "$RUNNER_TEMP/driver"
+          (cd ../checks && sha256sum --strict --check <<'HASHES'
+          d91cf7176dfb0be3725303af31cf88017b0ba78982d28aa31f79d1178e98747d  PagePairs.py
+          9b53e609c70a2a38d1301658ed8c0a79c8d59a1bc58e4d5f848dce0dafd77cd7  with-fallback.patch
+          e894114bb945281204815b034bc1e9abe10613fc7918325952320ceb62332594  production.patch
+          50e4c51684cc1c0a898b7fa014646c8b023273eed669a24183c9c8d420a47e1f  regression.patch
+          2c20b21f1ce48b0c7946cd7f4428d4bc88f86052fc2b8db6033c38ca3ea5ce81  history.patch
+          d3ac303bf361b7b9be21092d342649e28c773e3d9e6aabf82105d005214b41fe  wallpaper.patch
+          ea1e6a5e3a7ae25218850aa76ed6e46a10c54c6a30f62bbdb8f506ba3cbfe7b5  wallpaper-test.patch
+          HASHES
+          ) | tee "$RUNNER_TEMP/driver/inputs.txt"
+          git apply --check --whitespace=error ../checks/{history,wallpaper,with-fallback}.patch
+          git apply --check --whitespace=error ../checks/{regression,wallpaper-test}.patch
+          cat ../checks/production.patch ../checks/regression.patch | cmp - ../checks/history.patch
+          git diff --exit-code HEAD
+          printf 'Telegram %s\nLoom %s\n' "$SOURCE" "$ENGINE" >> "$RUNNER_TEMP/driver/inputs.txt"
+      - name: Reuse the packaged LoomDesktop from attempt 1 of 52783036142
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="repos/$GITHUB_REPOSITORY/actions"
+          zip="$RUNNER_TEMP/desktop.zip"
+          digest="58608c46d6a1ce558bcb9b1e9b4995cc53d86b39f296cf8b56755b84a80acd75"
+          gh api "$root/artifacts/18256631769" > "$RUNNER_TEMP/artifact.json"
+          jq -e --arg digest "sha256:$digest" '
+              .name == "desktop-checks" and .expired == false and .digest == $digest
+              and .workflow_run.id == 52783036142 and .workflow_run.head_branch == "codex/qa28-pinned-documents"
+              and .workflow_run.head_sha == "54711425a3685877e25b8d8896c2768efdbcbf21"
+          ' "$RUNNER_TEMP/artifact.json"
+          gh api "$root/artifacts/18256631769/zip" > "$zip"
+          echo "$digest  $zip" | sha256sum --strict --check
+          mkdir "$RUNNER_TEMP/command"
+          cd "$RUNNER_TEMP/command"
+          unzip -q "$zip"
+          chmod +x LoomDesktop loom-webkit
+          test -s libloom_gpui.so
+          sha256sum LoomDesktop libloom_gpui.so loom-webkit > "$RUNNER_TEMP/driver/desktop.sha256"
+          echo "LOOM_DESKTOP=$PWD/LoomDesktop" >> "$GITHUB_ENV"
+          echo "desktop-checks 18256631769 $digest" >> "$RUNNER_TEMP/driver/inputs.txt"
+      - name: Compare stock and populated settings and the three header trees in both themes
+        working-directory: app
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/command:${LD_LIBRARY_PATH:-}"
+          result=0
+          xvfb-run -a dbus-run-session -- python3 -Bu ../checks/PagePairs.py drive || result=1
+          git diff --exit-code HEAD
+          (cd "$RUNNER_TEMP/command" && sha256sum --check "$RUNNER_TEMP/driver/desktop.sha256")
+          exit "$result"
+      - name: Prepare the Telegram profile exporter and Rust document test command
+        if: always() && !cancelled() && steps.inputs.outcome == 'success'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD
+          export CARGO_BUILD_JOBS=4 CARGO_INCREMENTAL=0 LOOM_SWIFTPM_NATIVE=1
+          bash rust/app/build.sh
+          export LOOM_RUST_LIBRARY="$PWD/rust/app/build"
+          export LOOM_PHYSICS_LIBRARY="$LOOM_RUST_LIBRARY"
+          args=(--package-path packages/LoomTelegramCLI --scratch-path "$RUNNER_TEMP/build" -c debug --disable-automatic-resolution --disable-sandbox --build-system native)
+          log="$RUNNER_TEMP/driver/cli.log"
+          if ! swift build -j 4 "${args[@]}" -Xswiftc -gnone -Xswiftc -DLOOM_DIAGNOSTICS -Xswiftc -use-ld=lld -Xlinker -z -Xlinker nostart-stop-gc --product loomc-telegram > "$log" 2>&1; then
+            grep -iaE 'error:|failed to|undefined (symbol|reference)|cannot find' "$log" |head -23 |cut -c1-255 || true
+            tail -8 "$log" |cut -c1-263
+            exit 1
+          fi
+          bin=$(swift build "${args[@]}" --show-bin-path)
+          test -x "$bin/loomc-telegram"
+          export LOOM_BIN="$bin/loomc-telegram"
+          tools/loom/loom help > "$RUNNER_TEMP/driver/loom-help.txt"
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import json, os, runpy
+          profile = Path(os.environ["RUNNER_TEMP"]) / "telegram-profile"
+          modules = Path("packages/LoomTelegram/Sources/LoomTelegram/Resources/modules")
+          runpy.run_path("tools/loom/compiler.py")["export"](os.environ["LOOM_BIN"], profile, modules)
+          manifest = json.loads((profile / "profile.json").read_bytes())
+          assert manifest["name"] == "Telegram" and manifest["modules"] and manifest["libraries"]
+          print("Exported", len(manifest["modules"]), "modules and", len(manifest["libraries"]), "libraries")
+          PY
+          sha256sum "$LOOM_BIN" packages/LoomTelegram/.build/devtools/rust/release/loomc "$RUNNER_TEMP/telegram-profile/profile.json" > "$RUNNER_TEMP/driver/cli.sha256"
+          git diff --exit-code HEAD
+          echo "LOOM_BIN=$LOOM_BIN" >> "$GITHUB_ENV"
+      - name: Compare all document tests, regression controls and translation variants
+        if: always() && !cancelled() && env.LOOM_BIN != ''
+        working-directory: app
+        env:
+          LOOM_CLI_NO_BUILD: '1'
+        run: |
+          set -euo pipefail
+          result=0
+          python3 -Bu ../checks/PagePairs.py test || result=1
+          git diff --exit-code HEAD
+          sha256sum --check "$RUNNER_TEMP/driver/cli.sha256"
+          exit "$result"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: pinned-pages-retry
+          path: ${{ runner.temp }}/driver/
+          if-no-files-found: error
+          retention-days: 3
