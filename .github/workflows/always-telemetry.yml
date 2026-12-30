@@ -1,0 +1,176 @@
+name: Build Windows with optional numeric tracing for long beta sessions
+on:
+  push:
+    branches: [codex/qa28-always-telemetry]
+permissions:
+  contents: read
+env:
+  SOURCE: 1ab8929f2a201db4b37409d8fddf9116258a576a
+  ENGINE_PIN: 4deeba4cc81a86e8358f359b431b8cfd9bd17845
+  LOOM_PIN: 1be4d1119016d35a259ba3063980c4d4f13bc825
+  CARGO_INCREMENTAL: "0"
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_HTTP_LOW_SPEED_LIMIT: "512"
+  GIT_HTTP_LOW_SPEED_TIME: "150"
+  PYTHONUTF8: "1"
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, os: windows-2022, name: x86_64}
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows10-arm64' } else { 'windows10' }
+          curl.exe --retry 3 --retry-all-errors -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          if ($p.ExitCode -notin 0,3010) { throw "installer: $($p.ExitCode)" }; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          python -m pip install -q meson==1.10.1 ninja==1.13.0
+          if ($LASTEXITCODE) { exit 1 }
+          choco install make -y --no-progress | Select-Object -Last 1
+          if ('${{ matrix.arch }}' -eq 'x64') { choco install nasm -y --no-progress | Select-Object -Last 1; "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH }
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Compile the event sink and check event bounds on Windows
+        shell: pwsh
+        run: |
+          swiftc -swift-version 5 WindowSyncMeter.swift TestTiming.swift -o check.exe
+          if ($LASTEXITCODE) { exit 1 }
+          python -B exercise.py
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Sources
+        shell: pwsh
+        run: |
+          git config --global http.version HTTP/1.1
+          git init -q C:\tg30
+          Set-Location C:\tg30
+          git remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git fetch -q --depth 1 origin $env:SOURCE
+          if ($LASTEXITCODE) { exit 1 }
+          git checkout -q --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -ne $env:SOURCE) { throw 'Wrong source' }
+          git log -1 --format='%H %s'
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          foreach ($path in 'packages/Loom', 'submodules/libprisma', 'submodules/tlottie', 'submodules/tinyasr', 'submodules/tg_owt', 'submodules/tgcalls', 'third-party/widget-sandbox', 'third-party/twidget', 'tools/agent-harness') { git submodule update --init --depth 1 -- $path; if ($LASTEXITCODE) { exit 1 } }
+          git -C submodules/tg_owt submodule update --init --recursive --depth 1 --jobs 3
+          if ($LASTEXITCODE) { exit 1 }
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach $env:ENGINE_PIN
+          if ($LASTEXITCODE) { exit 1 }
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          if ($LASTEXITCODE) { exit 1 }
+          if ((git -C packages/Loom rev-parse HEAD) -ne $env:LOOM_PIN) { throw 'Unexpected Loom' }
+          if ((git -C submodules/telegram-ios rev-parse HEAD) -ne $env:ENGINE_PIN) { throw 'Unexpected engine' }
+          git submodule status
+          $v = swift --version
+          $v
+          if (($v -join ' ') -notmatch '6\.4\.4') { throw 'Unexpected Swift' }
+          if ((Get-Command swift.exe).Source -notmatch 'NoAsserts') { throw 'Swift toolchain with assertions' }
+          rustc --version
+          cargo --version
+          python -B -c "import platform; assert platform.machine().lower() in ('amd64','x86_64')"
+          if ($LASTEXITCODE) { exit 1 }
+          where.exe git sh make perl clang meson ninja swift
+      - name: Build this revision of the call engine into a fresh output directory
+        shell: pwsh
+        run: |
+          Set-Location C:\tg30
+          if (Test-Path core-xprojects\calls\build\x64) { throw 'Unexpected previous output' }
+          python -B core-xprojects/calls/calls_windows.py core-xprojects/calls/build --arch x64 --jobs 4 *> C:\calls.log
+          if ($LASTEXITCODE) {
+            Get-Content C:\calls.log -Tail 22
+            @'
+          from pathlib import Path
+          import re
+          for dll in Path('core-xprojects/calls/build/x64/lib').glob('call_*.dll'):
+              data=dll.read_bytes().lower().replace(b'\\',b'/')
+              for prefix in (b'c:/tg30', b'c:/w'):
+                  found=[m.start() for m in re.finditer(re.escape(prefix),data)]
+                  print(dll.name, prefix, len(found))
+                  for i in found[:6]:
+                      print(re.match(rb'[-_./:a-z0-9+]{0,156}',data[i:]).group().decode())
+          '@ | python -B -
+            exit 1
+          }
+          Get-Content C:\calls.log -Tail 10
+          python -B -c "from pathlib import Path; import re; data=Path('core-xprojects/calls/build/x64/lib/call_engine.dll').read_bytes().lower().replace(b'\\',b'/'); print('Old prefix matches:', [m.group().decode() for m in re.finditer(rb'c:/w[-_.a-z0-9]{0,28}',data)][:8])"
+          if (!(Test-Path core-xprojects\calls\build\x64\SHA256SUMS)) { throw 'Missing completed call engine' }
+          Get-PSDrive C | Select-Object Name,Free
+      - name: Build the package
+        id: packaged
+        shell: pwsh
+        run: |
+          Set-Location C:\tg30
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Wrong client' }
+          git diff --exit-code HEAD -- tools/package-app packages/TelegramHost/build.py tools/package-app tools/engine
+          if ($LASTEXITCODE) { exit 1 }
+          python -B "$env:GITHUB_WORKSPACE\ObserveSync.py" C:\tg30
+          if ($LASTEXITCODE) { exit 1 }
+          git diff --stat
+          git -C packages/Loom rev-parse HEAD
+          git -C third-party/widget-sandbox rev-parse HEAD
+          swift --version
+          $env:TELEGRAM_ENGINE = 'C:\e'
+          foreach ($try in 1, 2, 3) {
+            Remove-Item -Recurse -Force C:\out -ErrorAction SilentlyContinue
+            python -Bu tools/package-app/package.py --tree packages/TelegramHost --configuration release --smoke "C:\out\Telegram-windows-${{ matrix.name }}" *> C:\package.log
+            $code = $LASTEXITCODE
+            "attempt ${try}: $code"
+            if ($code -eq 0 -or -not (Select-String -Quiet -Path C:\package.log -Pattern 'being used by another process')) { break }
+          }
+          Select-String -Path C:\package.log -Pattern 'error:|error LNK|lld-link: error|Traceback|undefined symbol|starts and draws|screenshot' | Select-Object -ExpandProperty Line | Group-Object | Sort-Object Count -Descending | Select-Object -First 40 | ForEach-Object { "$($_.Count) $($_.Name)" }
+          '--- tail'; Get-Content C:\package.log -Tail 40
+          if (Test-Path C:\out) { Get-ChildItem C:\out | Select-Object Name, Length }
+          Get-PSDrive C | Select-Object Free
+          if ($code) { exit $code }
+          $archive='C:\out\Telegram-windows-x86_64.zip'
+          if (!(Test-Path -LiteralPath $archive)) { throw "Missing telemetry test package" }
+          git diff --exit-code HEAD -- packages/TelegramHost/build.py tools/package-app
+          if ($LASTEXITCODE) { exit 1 }
+          Get-FileHash $archive -Algorithm SHA256
+          @("SOURCE $env:SOURCE","LOOM $env:LOOM_PIN","IOS $env:ENGINE_PIN","SAMPLE 0","DURATIONS 2") | Set-Content C:\out\revisions -Encoding ascii
+          git diff --stat | Set-Content C:\out\checks.txt -Encoding ascii
+          if (!(Test-Path -LiteralPath 'C:\e\Sources\TelegramCore\State\WindowSyncMeter.swift')) {
+            if (!(Select-String -Quiet -Path C:\package.log -Pattern 'Window timing points installed')) { throw 'No meter in core' }
+          }
+          if (Test-Path -LiteralPath 'C:\tg30\client.map') { Get-FileHash 'C:\tg30\client.map' -Algorithm SHA256 }
+          Get-ChildItem C:\e -Recurse -Filter WindowSyncMeter.swift | Select-Object Name,Length
+          Get-FileHash "$env:GITHUB_WORKSPACE\ObserveSync.py","$env:GITHUB_WORKSPACE\WindowSyncMeter.swift" -Algorithm SHA256
+          $digest = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  Telegram-windows-x86_64.zip" |Set-Content C:\out\SHA256SUMS -Encoding ascii
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Windows-entire-session-x64
+          retention-days: 5
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            C:\out\revisions
+            C:\out\checks.txt
+            C:\out\SHA256SUMS
+            C:\out\Telegram-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Session-client-addresses
+          retention-days: 12
+          compression-level: 5
+          if-no-files-found: warn
+          path: C:\tg30\client.map
