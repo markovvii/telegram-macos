@@ -1,0 +1,124 @@
+name: Run the four original control suites against the Rust page in isolation
+on:
+  push:
+    branches: [codex/qa28-lean-controls]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 125
+    env:
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
+      APP: 3604dd4e371fad48f53546788200c72d028fab0c
+      LOOM: 0a0ceea529eb1c782aee3381e563c8db8df6d4f9
+      TG_ISOLATED_PROFILE: test-bar-${{ github.run_id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          path: app
+          ref: ${{ env.APP }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: app/packages/Loom
+          repository: markovvii/Loom
+          ref: ${{ env.LOOM }}
+          persist-credentials: false
+      - name: Build the paired engine for the native control tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP"
+          test "$(git rev-parse HEAD:packages/Loom)" = "1be4d1119016d35a259ba3063980c4d4f13bc825"
+          echo '39a5ebdfd010621842d6cd47a8767a04f542261dc034a5f675dc4a8bf77d2253  ../checks/app-bar-more.patch' | shasum -a 256 --check
+          git apply --whitespace=error --index ../checks/app-bar-more.patch
+          git diff --cached --check
+          git diff --cached --stat
+          test "$(git diff --cached --name-only | wc -l | tr -d ' ')" = 4
+          git diff --cached --exit-code -- . ':(exclude)packages/LoomTelegram/Tests/LoomTelegramUITests/*'
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          mkdir -p "$RUNNER_TEMP/records"
+          for ver in 26.4.1 26.4 26.3 26.2; do
+            if [ -d "/Applications/Xcode_$ver.app" ]; then sudo xcode-select --switch "/Applications/Xcode_$ver.app"; break; fi
+          done
+          rustup default stable
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; git rev-parse HEAD; git -C packages/Loom rev-parse HEAD; } | tee "$RUNNER_TEMP/records/metadata.txt"
+          echo '06df48319f7ba1e8e260fa28264aa687ed3960f271d9d93a995fb77499e6463b  ../checks/FocusBars.py' | shasum -a 256 --check
+          python3 -B ../checks/FocusBars.py
+          pushd packages/Loom >/dev/null
+          python3 -B - <<'PY'
+          from pathlib import Path
+          file = Path('Sources/LoomUI/Mac/RustPage.swift')
+          text = file.read_text()
+          fields = '[metric?.0.width ?? -1, metric?.0.height ?? -1, metric?.2 ?? -1]'
+          before = 'for value in ' + fields + ' {'
+          assert text.count(before) == 1
+          file.write_text(text.replace(before, 'let fields: [CGFloat] = ' + fields + '\n                for value in fields {'))
+          PY
+          git diff -- Sources/LoomUI/Mac/RustPage.swift | tee "$RUNNER_TEMP/records/swift-6.2-baseline.diff"
+          test "$(git diff --name-only)" = "Sources/LoomUI/Mac/RustPage.swift"
+          ulimit -a; df -h .; sysctl hw.ncpu hw.memsize
+          bash Scripts/build-rust.sh
+          test -s "$PWD/rust/target/release/libloom_bridge.a"
+          echo "LOOM_RUST_LIBRARY=$PWD/rust/target/release" >> "$GITHUB_ENV"
+          popd >/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-bridge
+          path: app/packages/Loom/rust/target/release/libloom_bridge.a
+          retention-days: 1
+          if-no-files-found: error
+      - name: Keep the lazy panel snapshot compatible with the 10.13 test target
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          from pathlib import Path
+          file=Path('packages/PlatformServices/Sources/PlatformServices/DesktopFilePanels.swift')
+          text=file.read_text()
+          pos=text.index('    fileprivate func panels(over')
+          end=text.index('\n    }',pos)+6
+          original=text[pos:end]
+          adjusted=original.replace('some Collection<PlatformPanel>', 'AnyCollection<PlatformPanel>').replace('lock.withLock','AnyCollection(lock.withLock').replace('.map(\\.panel)', '.map(\\.panel))')
+          assert adjusted.count('AnyCollection') == 2 and '.map(\\.panel))' in adjusted
+          file.write_text(text[:pos]+adjusted+text[end:])
+          PY
+          git diff -- packages/PlatformServices | tee "$RUNNER_TEMP/records/panel-compiler-only.diff"
+          test "$(git diff --name-only -- packages/PlatformServices)" = "packages/PlatformServices/Sources/PlatformServices/DesktopFilePanels.swift"
+          shasum -a256 "$LOOM_RUST_LIBRARY/libloom_bridge.a" | tee "$RUNNER_TEMP/records/bridge.sha256"
+      - name: Check the four test files without the rest of the client test bundle
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          pkg="$RUNNER_TEMP/focus-bars"
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          swift build --build-tests -j 2 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --package-path "$pkg" > "$out/build.txt" 2>&1 || {
+            grep -iE 'error:|failed to|cannot find' "$out/build.txt" |head -15|cut -c1-234||true
+            tail -15 "$out/build.txt"
+            exit 1
+          }
+          python3 -B ../checks/FocusBars.py --verify
+          code=0
+          swift test --skip-build --package-path "$pkg" > "$out/results.txt" 2>&1 || code=$?
+          grep -E "Test Suite|: error:|fail|Executed" "$out/results.txt" |tail -25 || true
+          python3 -B ../checks/FocusBars.py --results "$out/results.txt"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: intel-control-checks
+          path: ${{ runner.temp }}/records/
+          retention-days: 3
