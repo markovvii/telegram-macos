@@ -1,0 +1,404 @@
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom
+index b35b223eb..9f9bf0bd2 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.loom
+@@ -259,11 +259,11 @@ on botInvitation(f) {
+ 
+ on managedBot(f) { output = l10n("ChatService.ManagedBotCreated", f.author, f.bot) }
+ 
+-func shortTopicTitle(title) = count(title) > 30 ? substring(title, 0, 27) + "..." : title
++func topicTitle(title, preview) = !preview && count(title) > 30 ? substring(title, 0, 27) + "..." : title
+ 
+-func topicChangeText(author, byAccount, change, marker) {
++func topicChangeText(author, byAccount, change, marker, preview) {
+     let value = change.value
+-    let title = shortTopicTitle(value ?? "")
++    let title = topicTitle(value ?? "", preview)
+     return change.kind == "icon" ? marker != nil
+         ? byAccount ? l10n("Chat.Service.Group.TopicEdited.You.Icon", marker) : l10n("Chat.Service.Group.TopicEdited.Icon", author, marker)
+         : byAccount ? l10n("Chat.Service.Group.TopicEdited.You.Icon.Removed") : l10n("Chat.Service.Group.TopicEdited.Icon.Removed", author)
+@@ -280,9 +280,10 @@ on topic(f) {
+     let change = first(f.changes)
+     let icon = f.created ? f.icon : change.kind == "icon" ? change.value : nil
+     let marker = icon != nil ? "~~\(icon)~~" : nil
+-    let text = f.created ? marker != nil ? l10n("Chat.Service.Group.TopicCreated.Icon", marker, shortTopicTitle(f.title))
+-        : l10n("Chat.Service.Group.TopicCreated", f.title, f.title)
+-        : topicChangeText(f.author, f.byAccount, change, marker)
++    let preview = f.preview ?? false
++    let text = f.created ? marker != nil ? l10n("Chat.Service.Group.TopicCreated.Icon", marker, topicTitle(f.title, preview))
++        : preview ? l10n("Chat.Service.Group.TopicCreated", f.title) : l10n("Chat.Service.Group.TopicCreated", f.title, f.title)
++        : topicChangeText(f.author, f.byAccount, change, marker, preview)
+     let position = marker != nil ? indexOf(text, marker) : -1
+     let start = position >= 0 ? utf16(substring(text, 0, position)) : nil
+     output = ["text": text, "created": f.created, "icon": icon,
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom
+index 89a5991bf..429f86b60 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/Loom/chat.service.presentation.test.loom
+@@ -230,6 +230,15 @@ test "bot access and invite notices expose the UTF-16 linked name length" {
+     expect(state("output").text == "This user was invited to the bot." && state("output").linkLength == nil)
+ }
+ 
++test "topic previews keep the full title where the row shortens it" {
++    handle("topic", args: [["created": true, "preview": true, "title": "12345678901234567890123456👩🏽‍💻wxyz", "icon": "7"]])
++    expect(state("output").text == "~~7~~ \"12345678901234567890123456👩🏽‍💻wxyz\" was created")
++    handle("topic", args: [["created": false, "byAccount": true, "changes": [["kind": "title", "value": "12345678901234567890123456👩🏽‍💻wxyz"]]]])
++    expect(state("output").text == "You changed topic name to \"12345678901234567890123456👩🏽‍💻...\"")
++    handle("topic", args: [["created": false, "preview": true, "byAccount": true, "changes": [["kind": "title", "value": "12345678901234567890123456👩🏽‍💻wxyz"]]]])
++    expect(state("output").text == "You changed topic name to \"12345678901234567890123456👩🏽‍💻wxyz\"")
++}
++
+ test "topic row uses the first change and retains intact 64-bit icon marker ranges" {
+     handle("topic", args: [["created": false, "author": "👩‍💻", "byAccount": false, "changes": [
+         ["kind": "icon", "value": "9223372036854775807"], ["kind": "closed", "value": true]
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
+index 57da361d6..68d3fc886 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
+@@ -1,65 +1,25 @@
+-import Foundation
++import LoomCore
+ import TelegramCore
+ 
+-func todoServiceInputs(
+-    _ action: TelegramMediaActionType, media: TelegramMediaTodo, authoredByAccount: Bool
+-) -> (template: String, title: String?, items: [TelegramMediaTodo.Item])? {
+-    switch action {
+-    case let .todoCompletions(completed, incompleted):
+-        let markedIds = completed.isEmpty ? incompleted : completed
+-        let marked = media.items.filter { markedIds.contains($0.id) }
+-        let template: String
+-        if !completed.isEmpty {
+-            template = authoredByAccount ? L.chat.serviceTodoMarkedDoneYou : L.chat.serviceTodoMarkedDone
+-        } else if !incompleted.isEmpty {
+-            template = authoredByAccount ? L.chat.serviceTodoMarkedUndoneYou : L.chat.serviceTodoMarkedUndone
+-        } else {
+-            template = ""
+-        }
+-        return (template, nil, marked)
+-    case let .todoAppendTasks(tasks):
+-        let isMultiple = tasks.count > 1
+-        let template: String
+-        if authoredByAccount {
+-            template = isMultiple ? L.chat.serviceTodoAddedMultiYou : L.chat.serviceTodoAddedYou
+-        } else {
+-            template = isMultiple ? L.chat.serviceTodoAddedMulti : L.chat.serviceTodoAdded
+-        }
+-        return (template, media.text, tasks)
+-    default:
+-        return nil
+-    }
+-}
+-
+ extension ServiceTextContext {
+     func todoText(_ action: TelegramMediaActionType) -> (String, [MessageTextEntity]) {
++        var repliedTodo: TelegramMediaTodo? {
++            guard let reply = message.replyAttribute else { return nil }
++            return message.associatedMessages[reply.messageId]?.media.first as? TelegramMediaTodo
++        }
++
++        let items: [TelegramMediaTodo.Item]
++        var facts: [String: Value]
+         switch action {
+-        case .todoCompletions, .todoAppendTasks:
+-            guard let reply = message.replyAttribute,
+-                  let media = message.associatedMessages[reply.messageId]?.media.first as? TelegramMediaTodo,
+-                  let input = todoServiceInputs(action, media: media, authoredByAccount: authorId == accountPeerId),
+-                  input.title != nil || !input.template.isEmpty else { return ("", []) }
+-            let (values, entities) = quotedTodoItems(input.items)
+-            var text = input.template
+-            let authorRange = text.nsstring.range(of: "{author}")
+-            if authorRange.location != NSNotFound {
+-                text = text.nsstring.replacingCharacters(in: authorRange, with: authorName)
+-            }
+-            if let title = input.title {
+-                let taskRange = text.nsstring.range(of: "{task}")
+-                if taskRange.location != NSNotFound {
+-                    text = text.nsstring.replacingCharacters(in: taskRange, with: "'\(title)'")
+-                }
+-            }
+-            let valuesRange = text.nsstring.range(of: "{values}")
+-            if valuesRange.location != NSNotFound {
+-                text = text.nsstring.replacingCharacters(in: valuesRange, with: values)
+-            }
+-            let offset = valuesRange.location
+-            let shiftedEntities = entities.map {
+-                MessageTextEntity(range: ($0.range.lowerBound + offset)..<($0.range.upperBound + offset), type: $0.type)
+-            }
+-            return (text, shiftedEntities)
++        case let .todoCompletions(completed, incompleted):
++            guard let todo = repliedTodo else { return ("", []) }
++            items = todo.items
++            facts = ["append": .bool(false), "completed": .list(completed.map { .int(Int($0)) }),
++                     "incompleted": .list(incompleted.map { .int(Int($0)) })]
++        case let .todoAppendTasks(tasks):
++            guard let todo = repliedTodo else { return ("", []) }
++            items = tasks
++            facts = ["append": .bool(true), "title": .string(todo.text)]
+         case let .pollOptionAppended(option):
+             return (L.textUtils.pollOptionAppended(authorName, option.text), [])
+         case let .pollOptionDeleted(option):
+@@ -67,34 +27,24 @@ extension ServiceTextContext {
+         default:
+             return ("", [])
+         }
+-    }
+-}
+-
+-func quotedTodoItems(_ items: [TelegramMediaTodo.Item]) -> (String, [MessageTextEntity]) {
+-    var resultString = ""
+-    var entities: [MessageTextEntity] = []
+-    var offset = 0
+-
+-    for (index, item) in items.enumerated() {
+-        resultString += "'"
+-        offset += 1
+-
+-        for entity in item.entities {
+-            let adjustedRange = (entity.range.lowerBound + offset)..<(entity.range.upperBound + offset)
+-            entities.append(MessageTextEntity(range: adjustedRange, type: entity.type))
+-        }
+-
+-        resultString += item.text
+-        offset += item.text.utf16.count
+-
+-        resultString += "'"
+-        offset += 1
+ 
+-        if index < items.count - 1 {
+-            resultString += ", "
+-            offset += 2
++        facts["author"] = .string(authorName)
++        facts["byAccount"] = .bool(authorId == accountPeerId)
++        facts["items"] = .list(items.enumerated().map { index, item in
++            .record(["index": .int(index), "id": .int(Int(item.id)), "text": .string(item.text)])
++        })
++        guard let plan = ChatServicePresentation.record("todo", facts),
++              let text = plan["text"]?.asString else { return ("", []) }
++
++        var entities: [MessageTextEntity] = []
++        for value in plan["positions"]?.asList ?? [] {
++            guard case let .record(position) = value, let index = position["index"]?.asInt, items.indices.contains(index),
++                  let offset = position["offset"]?.asInt else { continue }
++            for entity in items[index].entities {
++                let range = (entity.range.lowerBound + offset)..<(entity.range.upperBound + offset)
++                entities.append(MessageTextEntity(range: range, type: entity.type))
++            }
+         }
++        return (text, entities)
+     }
+-
+-    return (resultString, entities)
+ }
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TopicServiceText.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TopicServiceText.swift
+index 0307242e6..0c52988f5 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TopicServiceText.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TopicServiceText.swift
+@@ -1,52 +1,31 @@
+-import Foundation
++import LoomCore
+ import TelegramCore
+ 
+ func forumTopicServiceText(
+     _ action: TelegramMediaActionType, authorName: String, authoredByAccount: Bool
+ ) -> (text: String, entities: [MessageTextEntity]) {
+-    let text: String
+-    var iconFileId: Int64?
++    var facts: [String: Value]
+     switch action {
+-    case let .topicCreated(title, _, fileId):
+-        iconFileId = fileId
+-        if let fileId {
+-            text = L.chat.serviceGroupTopicCreatedIcon("~~\(fileId)~~", title)
+-        } else {
+-            text = L.chat.serviceGroupTopicCreated(title)
+-        }
++    case let .topicCreated(title, _, icon):
++        facts = ["created": .bool(true), "title": .string(title), "icon": icon.map { .string(String($0)) } ?? .null]
+     case let .topicEdited(components):
++        let change: Value
+         switch components.first {
+-        case let .title(title)?:
+-            text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouTitle(title) : L.chat.serviceGroupTopicEditedTitle(authorName, title)
+-        case let .iconFileId(fileId)?:
+-            iconFileId = fileId
+-            if let fileId {
+-                let marker = "~~\(fileId)~~"
+-                text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouIcon(marker) : L.chat.serviceGroupTopicEditedIcon(authorName, marker)
+-            } else {
+-                text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouIconRemoved : L.chat.serviceGroupTopicEditedIconRemoved(authorName)
+-            }
+-        case let .isClosed(closed)?:
+-            if authoredByAccount {
+-                text = closed ? L.chat.serviceGroupTopicEditedYouPaused : L.chat.serviceGroupTopicEditedYouResumed
+-            } else {
+-                text = closed ? L.chat.serviceGroupTopicEditedPaused(authorName) : L.chat.serviceGroupTopicEditedResumed(authorName)
+-            }
+-        case let .isHidden(hidden)?:
+-            if authoredByAccount {
+-                text = hidden ? L.chat.serviceGroupTopicEditedYouHided : L.chat.serviceGroupTopicEditedYouUnhided
+-            } else {
+-                text = hidden ? L.chat.serviceGroupTopicEditedHided(authorName) : L.chat.serviceGroupTopicEditedUnhided(authorName)
+-            }
+-        case nil:
+-            text = authoredByAccount ? L.chat.serviceGroupTopicEditedYouTitle("") : L.chat.serviceGroupTopicEditedTitle(authorName, "")
++        case let .title(title)?: change = .record(["kind": .string("title"), "value": .string(title)])
++        case let .iconFileId(icon)?: change = .record(["kind": .string("icon"), "value": icon.map { .string(String($0)) } ?? .null])
++        case let .isClosed(closed)?: change = .record(["kind": .string("closed"), "value": .bool(closed)])
++        case let .isHidden(hidden)?: change = .record(["kind": .string("hidden"), "value": .bool(hidden)])
++        case nil: change = .record(["kind": .string("title"), "value": .string("")])
+         }
++        facts = ["created": .bool(false), "changes": .list([change]), "author": .string(authorName), "byAccount": .bool(authoredByAccount)]
+     default:
+         return ("", [])
+     }
+ 
+-    guard let iconFileId else { return (text, []) }
+-    let range = text.nsstring.range(of: "~~\(iconFileId)~~")
+-    guard range.location != NSNotFound else { return (text, []) }
+-    return (text, [.init(range: range.lowerBound..<range.upperBound, type: .CustomEmoji(stickerPack: nil, fileId: iconFileId))])
++    facts["preview"] = .bool(true)
++    guard let plan = ChatServicePresentation.record("topic", facts),
++          let text = plan["text"]?.asString else { return ("", []) }
++    guard let icon = plan["icon"]?.asString.flatMap(Int64.init),
++          let start = plan["iconStart"]?.asInt, let length = plan["iconLength"]?.asInt else { return (text, []) }
++    return (text, [.init(range: start..<(start + length), type: .CustomEmoji(stickerPack: nil, fileId: icon))])
+ }
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/Strings+ChatModeTypes.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/Strings+ChatModeTypes.swift
+index 9cd749de9..2219f3839 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/Strings+ChatModeTypes.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/Strings+ChatModeTypes.swift
+@@ -51,22 +51,6 @@ enum L {
+         static var serviceGroupMigratedToSupergroup: String { Localization.translate(key: "Chat.Service.Group.MigratedToSupergroup", hash: 0x374208a53d657c71) }
+         static func serviceGroupSetTimer(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.SetTimer", hash: 0x6850f93320c0f90c, [p1]) }
+         static func serviceGroupTookScreenshot(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TookScreenshot", hash: 0x289dc83b4a595448, [p1]) }
+-        static func serviceGroupTopicCreated(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicCreated", hash: 0xb6f40334cdfe61ac, [p1]) }
+-        static func serviceGroupTopicCreatedIcon(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicCreated.Icon", hash: 0x5fc6fe6831375c27, [p1, p2]) }
+-        static func serviceGroupTopicEditedHided(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Hided", hash: 0x6134e52ddadff09a, [p1]) }
+-        static func serviceGroupTopicEditedIcon(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Icon", hash: 0x0160fd653de76da4, [p1, p2]) }
+-        static func serviceGroupTopicEditedIconRemoved(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Icon.Removed", hash: 0xb094a1cc9c0476f8, [p1]) }
+-        static func serviceGroupTopicEditedPaused(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Paused", hash: 0x63a5396a665817d0, [p1]) }
+-        static func serviceGroupTopicEditedResumed(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Resumed", hash: 0x20052cb04a134fb5, [p1]) }
+-        static func serviceGroupTopicEditedTitle(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Title", hash: 0x3e7c526049ca2823, [p1, p2]) }
+-        static func serviceGroupTopicEditedUnhided(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.Unhided", hash: 0x8e4704463c911338, [p1]) }
+-        static var serviceGroupTopicEditedYouHided: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Hided", hash: 0x2e4bd45d5eae5342) }
+-        static func serviceGroupTopicEditedYouIcon(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Icon", hash: 0xde41c5f591d809bc, [p1]) }
+-        static var serviceGroupTopicEditedYouIconRemoved: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Icon.Removed", hash: 0xf5e4449fd6c4f9e5) }
+-        static var serviceGroupTopicEditedYouPaused: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Paused", hash: 0x8dcdf0d3e8a71b1d) }
+-        static var serviceGroupTopicEditedYouResumed: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Resumed", hash: 0xd3be36971eaa3005) }
+-        static func serviceGroupTopicEditedYouTitle(_ p1: String) -> String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Title", hash: 0xead5e95b60190728, [p1]) }
+-        static var serviceGroupTopicEditedYouUnhided: String { Localization.translate(key: "Chat.Service.Group.TopicEdited.You.Unhided", hash: 0x9abae3077730c5f7) }
+         static func serviceGroupUpdatedPinnedMessage1(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.Group.UpdatedPinnedMessage1", hash: 0x1e7f98603d7db9f0, [p1, p2]) }
+         static func serviceItemBoughtViaProvider(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.ServiceItem.BoughtViaProvider", hash: 0x2a7821d73c08e120, [p1, p2]) }
+         static var serviceOfferExpired: String { Localization.translate(key: "Chat.Service.Offer.Expired", hash: 0x6d8c58b96f2832da) }
+@@ -98,14 +82,6 @@ enum L {
+         static func serviceStoryMentionedYou(_ p1: String) -> String { Localization.translate(key: "Chat.Service.StoryMentioned.You", hash: 0x69dac1e4184b607a, [p1]) }
+         static var serviceSuggestPostStatusApproved: String { Localization.translate(key: "Chat.Service.SuggestPost.Status.Approved", hash: 0x24cb60716288b10e) }
+         static var serviceSuggestPostStatusRejected: String { Localization.translate(key: "Chat.Service.SuggestPost.Status.Rejected", hash: 0x7fbffd83e3f43ea0) }
+-        static var serviceTodoAdded: String { Localization.translate(key: "Chat.Service.Todo.Added", hash: 0xe788db755ad8ccfe) }
+-        static var serviceTodoAddedMulti: String { Localization.translate(key: "Chat.Service.Todo.Added.Multi", hash: 0x20b187c71c8bb6c9) }
+-        static var serviceTodoAddedMultiYou: String { Localization.translate(key: "Chat.Service.Todo.Added.Multi.You", hash: 0x22aa80c5bdca8905) }
+-        static var serviceTodoAddedYou: String { Localization.translate(key: "Chat.Service.Todo.Added.You", hash: 0xa0009cde8885b069) }
+-        static var serviceTodoMarkedDone: String { Localization.translate(key: "Chat.Service.Todo.Marked.Done", hash: 0x9ddfeefa8cdcc044) }
+-        static var serviceTodoMarkedDoneYou: String { Localization.translate(key: "Chat.Service.Todo.Marked.Done.You", hash: 0x07ca6a6a7d581e79) }
+-        static var serviceTodoMarkedUndone: String { Localization.translate(key: "Chat.Service.Todo.Marked.Undone", hash: 0x2472a53fe17e5188) }
+-        static var serviceTodoMarkedUndoneYou: String { Localization.translate(key: "Chat.Service.Todo.Marked.Undone.You", hash: 0x738168b8eb888550) }
+         static func serviceVoiceChatFinished(_ p1: String, _ p2: String) -> String { Localization.translate(key: "Chat.Service.VoiceChatFinished", hash: 0xfefedde035396779, [p1, p2]) }
+         static func serviceVoiceChatFinishedChannel1(_ p1: String) -> String { Localization.translate(key: "Chat.Service.VoiceChatFinished.Channel1", hash: 0x0b0fe80c092f1363, [p1]) }
+         static func serviceVoiceChatFinishedYou(_ p1: String) -> String { Localization.translate(key: "Chat.Service.VoiceChatFinishedYou", hash: 0xe80dc4ae78f3438f, [p1]) }
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+index 730b0ad19..aa8689861 100644
+--- a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+@@ -13,16 +13,20 @@ final class TodoServiceTextTests: XCTestCase {
+         super.tearDown()
+     }
+ 
+-    func testAddedTaskEntitiesStayOnTheirTaskInUTF16() {
+-        apply(["Chat.Service.Todo.Added.Multi": "{author} added new tasks {values} to {task}."])
++    private func preview(items: [TelegramMediaTodo.Item] = [], byAccount: Bool = false) -> ServiceTextContext {
+         let peerId = EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(1))
+         let peer = MessageTextTestFixtures.user(peerId: peerId, firstName: "Ada")
+         func message(_ id: Int32, attributes: [EngineMessage.Attribute] = [], media: [EngineRawMedia] = [], associated: [EngineRawMessage] = []) -> EngineRawMessage {
+             MessageTextTestFixtures.message(peerId: peerId, id: id, flags: [.Incoming], author: peer, attributes: attributes, media: media, associated: associated)
+         }
+-        let todo = message(1, media: [TelegramMediaTodo(flags: [], text: "Shopping list", textEntities: [], items: [], completions: [])])
++        let todo = message(1, media: [TelegramMediaTodo(flags: [], text: "Shopping list", textEntities: [], items: items, completions: [])])
+         let reply = ReplyMessageAttribute(messageId: todo.id, threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil)
+-        let context = ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: "Ada", isReplied: false)
++        return ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: byAccount ? peerId : EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: "Ada", isReplied: false)
++    }
++
++    func testAddedTaskEntitiesStayOnTheirTaskInUTF16() {
++        apply(["Chat.Service.Todo.Added.Multi": "{author} added new tasks {values} to {task}."])
++        let context = preview()
+ 
+         let (text, entities) = context.todoText(.todoAppendTasks([
+             .init(text: "\u{1F34E}", entities: [], id: 1),
+@@ -32,4 +36,30 @@ final class TodoServiceTextTests: XCTestCase {
+         XCTAssertEqual(text, "Ada added new tasks '\u{1F34E}', '\u{1F3B2}' to 'Shopping list'.")
+         XCTAssertEqual(entities.map { (text as NSString).substring(with: NSRange(location: $0.range.lowerBound, length: $0.range.count)) }, ["\u{1F3B2}"])
+     }
++
++    func testCompletedAndReopenedTasksKeepTheirOrderAndFormatting() {
++        apply(["Chat.Service.Todo.Marked.Done": "{author} checked {values}.",
++               "Chat.Service.Todo.Marked.Undone.You": "You reopened {values}."])
++        let items: [TelegramMediaTodo.Item] = [
++            .init(text: "🌙", entities: [], id: 8),
++            .init(text: "Skip", entities: [.init(range: 0..<4, type: .Italic)], id: 4),
++            .init(text: "Read", entities: [.init(range: 0..<4, type: .Bold)], id: 2)
++        ]
++        let done = preview(items: items).todoText(.todoCompletions(completed: [2, 8, 2], incompleted: [4]))
++        XCTAssertEqual(done.0, "Ada checked '🌙', 'Read'.")
++        let start = "Ada checked '🌙', '".utf16.count
++        XCTAssertEqual(done.1, [.init(range: start..<(start + 4), type: .Bold)])
++        let reopened = preview(items: items, byAccount: true).todoText(.todoCompletions(completed: [], incompleted: [4]))
++        XCTAssertEqual(reopened.0, "You reopened 'Skip'.")
++        XCTAssertEqual(reopened.1, [.init(range: 14..<18, type: .Italic)])
++    }
++
++    func testNoTaskEntitiesWhenTheTranslationOmitsTheList() {
++        apply(["Chat.Service.Todo.Added": "{author} updated {task}."])
++        let (text, entities) = preview().todoText(.todoAppendTasks([
++            .init(text: "Read", entities: [.init(range: 0..<4, type: .Bold)], id: 1)
++        ]))
++        XCTAssertEqual(text, "Ada updated 'Shopping list'.")
++        XCTAssertTrue(entities.isEmpty)
++    }
+ }
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TopicServiceTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TopicServiceTextTests.swift
+new file mode 100644
+index 000000000..7ba26859b
+--- /dev/null
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TopicServiceTextTests.swift
+@@ -0,0 +1,30 @@
++import Localization
++import TelegramCore
++import XCTest
++@testable import ChatModeTypes
++
++final class TopicServiceTextTests: XCTestCase {
++    func testPreviewsKeepTheFullTitleAndUseTheFirstEdit() {
++        MessageTextTestFixtures.applyStrings([
++            .string(key: "Chat.Service.Group.TopicCreated", value: "The topic \"%2$@\" was created"),
++            .string(key: "Chat.Service.Group.TopicCreated.Icon", value: "%2$@ 👋 %1$@"),
++            .string(key: "Chat.Service.Group.TopicEdited.You.Title", value: "You: %1$@"),
++            .string(key: "Chat.Service.Group.TopicEdited.Icon", value: "%2$@ by %1$@")
++        ])
++        defer { MessageTextTestFixtures.applyStrings([]) }
++        let title = "12345678901234567890123456👩🏽‍💻wxyz"
++        let plain = forumTopicServiceText(.topicCreated(title: title, iconColor: 0, iconFileId: nil), authorName: "Ada", authoredByAccount: false)
++        XCTAssertEqual(plain.text, "The topic \"\(title)\" was created")
++        XCTAssertTrue(plain.entities.isEmpty)
++        let created = forumTopicServiceText(.topicCreated(title: title, iconColor: 0, iconFileId: Int64.max), authorName: "Ada", authoredByAccount: false)
++        XCTAssertEqual(created.text, "\(title) 👋 ~~9223372036854775807~~")
++        let start = "\(title) 👋 ".utf16.count
++        XCTAssertEqual(created.entities, [.init(range: start..<(start + 23), type: .CustomEmoji(stickerPack: nil, fileId: Int64.max))])
++        let renamed = forumTopicServiceText(.topicEdited(components: [.title(title), .iconFileId(7)]), authorName: "Ada", authoredByAccount: true)
++        XCTAssertEqual(renamed.text, "You: \(title)")
++        XCTAssertTrue(renamed.entities.isEmpty)
++        let changed = forumTopicServiceText(.topicEdited(components: [.iconFileId(7)]), authorName: "👩‍💻", authoredByAccount: false)
++        XCTAssertEqual(changed.text, "~~7~~ by 👩‍💻")
++        XCTAssertEqual(changed.entities, [.init(range: 0..<5, type: .CustomEmoji(stickerPack: nil, fileId: 7))])
++    }
++}
