@@ -1,0 +1,331 @@
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderLoomPanels.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderLoomPanels.swift
+index 73155b8a..d3e98e8d 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderLoomPanels.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderLoomPanels.swift
+@@ -158,7 +158,7 @@ class ChatHeaderLoomPanelView {
+ }
+ 
+ public enum ChatHeaderLoomPanels {
+-    static let externallyDriven: Set<String> = ["chat.header.cluster", "chat.header.back", "chat.header.title", "chat.header.search", "chat.header.searchtags", "chat.header.monoforum"]
++    static let externallyDriven: Set<String> = ["chat.header.cluster", "chat.header.back", "chat.header.title", "chat.header.search", "chat.header.searchtags"]
+ 
+     static func followsHeaderState(_ screenId: String) -> Bool {
+         !externallyDriven.contains(screenId)
+@@ -494,14 +494,12 @@ final class HeaderInputSlot: ChatHeaderLoomPanelView {
+     weak var input: LoomView?
+     var source = ""
+     var action: ((LoomChatHeaderAction, [Value]) -> Void)?
+-    var layer: ((String) -> LoomHostedLayer?)?
+ 
+     override func media(_ element: any LoomMediaSlot) -> LoomNativeControl? {
+         guard element.image == source, let input else { return nil }
+         return LoomDocumentModalView.HostedControl(view: input)
+     }
+ 
+-    override func hostedLayer(_ element: any LoomMediaSlot) -> LoomHostedLayer? { layer?(element.image) }
+     override func perform(_ event: LoomChatHeaderAction, arguments: [Value]) { action?(event, arguments) }
+ }
+ 
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift
+index c909de42..33eab5b4 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift
+@@ -33,14 +33,10 @@ final class ChatHeaderPanelContentImages: LoomLayeredImageSource {
+ 
+     var inline: [String: (CGSize, LoomColor) -> LoomInlineMedia?] = [:]
+ 
+-    func topic(id: Int64, file: TelegramMediaFile?, icon: Int64 = 0, context: any AccountContextProtocol) -> String {
+-        let key = file.map { "monoforum.topic.\(id).\($0.fileId.id)" } ?? "monoforum.emoji.\(icon)"
+-        inline[key] = { [weak context] size, tint in
+-            guard let context else { return nil }
+-            if let file { return LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, file: file, size: size, playPolicy: .framesCount(1), tint: tint)) }
+-            return LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: icon, file: nil, emoji: clown), size: size, playPolicy: .framesCount(1), tint: tint))
+-        }
+-        return key
++    var topics: [String: TelegramMediaFile] = [:]
++    func owns(_ name: String) -> Bool { topics[name] != nil }
++    func loadOwn(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
++        topics[name].flatMap { ChatHeaderTitlePartsImages.topicImage($0, side: min(size.width, size.height), scale: scale, update: update) }
+     }
+ 
+     func inlineMedia(_ id: String, size: CGSize, tint: LoomColor) -> LoomInlineMedia? {
+@@ -186,22 +182,37 @@ final class ChatPinnedLoomView: ChatMediaPanel {
+ 
+ final class ChatTopicTabs: ChatMediaPanel {
+     override class var screenId: String { "chat.header.monoforum" }
++    private var frames: [Int64: EmojiFrameRegistration] = [:]
++
++    override func prepare(_ state: ChatHeaderState, animated: Bool) {
++        document?.view.set("pinnedOrder", .null)
++    }
++
+     override func stateRecord() -> Value {
+         guard let data = headerState.monoforumHorizontal, let images = images as? ChatHeaderPanelContentImages else { return .record(["items": .list([])]) }
+-        document?.view.set("pinnedOrder", .null)
+         let context = chatInteraction.interactionContext
+         images.inline.removeAll(keepingCapacity: true)
+-        return .record(data.records(chatInteraction) { item, id in
++        images.topics.removeAll(keepingCapacity: true)
++        var icons: [Int64: EmojiFrameRegistration] = [:]
++        let records = data.records(chatInteraction) { item, id in
+             if let info = item.threadData?.info {
+-                let icon = info.icon ?? 0
+-                let file = icon == 0 ? TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1) : nil
+-                return images.topic(id: id, file: file, icon: icon, context: context)
++                if let icon = info.icon, icon != 0,
++                   let frame = icons[icon] ?? frames[icon] ?? EmojiFrames.register(fileId: icon, context: context) {
++                    icons[icon] = frame
++                    return frame.source(mode: "still:tint")
++                }
++                let file = TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1)
++                let key = "monoforum.topic.\(id).\(file.fileId.id).\(ChatHeaderTitleParts.themeKey())"
++                images.topics[key] = file
++                return documentKey + "|" + key
+             }
+             guard let peer = item.renderedPeer.chatMainPeer else { return nil }
+             let key = "monoforum.avatar.\(peer.id.toInt64())"
+             images.inline[key] = { [account = context.account] size, _ in LoomPeerAvatars.inline(account: account, peer: peer._asPeer(), side: max(1, size.width - 3)) }
+             return key
+-        })
++        }
++        frames = icons
++        return .record(records)
+     }
+ 
+     override func perform(_ action: LoomChatHeaderAction, arguments: [Value]) {
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift
+index 77538a4a..f5710fb5 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift
+@@ -32,7 +32,7 @@ public final class ChatHeaderSceneSources: LoomRoutedImages {
+ 
+     public static func claims(_ element: any LoomMediaSlot) -> Bool {
+         let image = element.image
+-        return image.hasPrefix("title:") || image.hasPrefix("pinned:") || image.hasPrefix("searchtag:")
++        return image.hasPrefix("title:") || image.hasPrefix("pinned:")
+     }
+ 
+     public func media(_ element: any LoomMediaSlot) -> LoomNativeControl? { document?.media(element) }
+@@ -46,6 +46,7 @@ public final class ChatHeaderSceneSources: LoomRoutedImages {
+ 
+     override public func route(_ name: String) -> (source: LoomImageSource, name: String)? {
+         if let routed = panel(name) { return routed }
++        if name.hasPrefix("emoji:"), let routed = panel(String(name.dropFirst("emoji:".count))) { return routed }
+         let shared = [scene, fallback].compactMap { $0 }.first { $0.handles(name) }
+         return (shared ?? document?.imageSources.first { $0.handles(name) }).map { ($0, name) }
+     }
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderTitlePartsLoom.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderTitlePartsLoom.swift
+index 6a1fe0ac..d7752812 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderTitlePartsLoom.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderTitlePartsLoom.swift
+@@ -16,7 +16,7 @@ import LoomUI
+ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
+     override class var screenId: String { "chat.header.title" }
+     private let left = HeaderMediaSlot(), right = HeaderMediaSlot()
+-    private var topic: LoomAnimatedEmoji?
++    private var topic: EmojiFrameRegistration?
+     private var topicId: Int64?
+     private var topicFades = 0
+     private var ringShown: Bool?, videoPeer: EnginePeer?
+@@ -55,7 +55,6 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
+         case let name where name.hasPrefix("title:video:"): return videoPeer.map { LoomMediaPlayerLayer(context: chatInteraction.interactionContext, peer: $0._asPeer()) }
+         case "title:left": return left
+         case "title:right": return right
+-        case let name where name.hasPrefix("title:topic:"): return topic
+         default: return nil
+         }
+     }
+@@ -74,15 +73,10 @@ final class ChatHeaderTitleLoomView: ChatHeaderLoomPanelView {
+     }
+ 
+     func updateTopicIcon(_ id: Int64?, animated: Bool) {
+-        guard topicId != id else { return }
+-        topicFades += animated && topicId != nil && id != nil ? 1 : 0
++        guard topicId != id || (id != nil && topic == nil) else { return }
++        topicFades += animated && topicId != nil && id != nil && id != topicId ? 1 : 0
+         topicId = id
+-        let context = chatInteraction.interactionContext
+-        topic?.setPlayable(false)
+-        topic = id.map {
+-            LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext,
+-                emoji: .init(fileId: $0, file: nil, emoji: ""), size: NSMakeSize(30, 30), playPolicy: .playCount(2)), respectsLiteMode: false)
+-        }
++        topic = id.flatMap { EmojiFrames.register(fileId: $0, context: chatInteraction.interactionContext) }
+     }
+ }
+ 
+@@ -313,7 +307,7 @@ extension ChatHeaderTitleLoomView {
+         }
+         state["topicIcon"] = .record([
+             "on": .bool(input.topicFile != nil), "image": .string(input.topicFile.map(parts.topic) ?? ""),
+-            "emoji": .string(topicId.map(String.init) ?? ""), "fades": .int(topicFades),
++            "emoji": .string(topic?.key ?? ""), "fades": .int(topicFades),
+         ])
+         state["av"] = avatarValue(input, parts: parts)
+     }
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatSearchController.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatSearchController.swift
+index 7e0d32d2..08fdfba0 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatSearchController.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatSearchController.swift
+@@ -3,6 +3,7 @@ import ChatCore
+ import InlineStickerLayer
+ import LoomUI
+ import LoomCore
++import PlatformServices
+ import TelegramCore
+ import SwiftSignalKit
+ import ChatHistoryModel
+@@ -36,6 +37,7 @@ final class ChatSearchController {
+     private var rowLoom: HeaderInputSlot?
+     private var savedTags: [EmojiTag]?
+     private var tagRecords: Value = .null
++    private var tagFrames: [Int64: EmojiFrameRegistration] = [:]
+     private var selectedReaction: Value = .null
+     private var width: CGFloat = 0
+ 
+@@ -199,18 +201,12 @@ final class ChatSearchController {
+             case .selectSearchTag:
+                 guard self.chatInteraction.interactionContext.isPremium, let key = args.first?.asString else { return }
+                 if key.isEmpty { self.parentInteractions.setLocationTag(nil) }
+-                else if let tag = self.tag(key) {
++                else if let id = Int64(key), let tag = self.savedTags?.first(where: { $0.file.fileId.id == id }) {
+                     self.parentInteractions.setLocationTag(.customTag(ReactionsMessageAttribute.messageTag(reaction: tag.tag.reaction), nil))
+                 }
+             default: break
+             }
+         }
+-        rowLoom?.layer = { [weak self] name in
+-            guard name.hasPrefix("searchtag:"), let self, let tag = self.tag(String(name.dropFirst("searchtag:".count))) else { return nil }
+-            return LoomAnimatedEmoji(InlineStickerItemLayer(account: self.chatInteraction.interactionContext.account, file: tag.file,
+-                                                            size: NSMakeSize(16, 16), playPolicy: .framesCount(1)))
+-        }
+-
+         updateTheme(theme)
+         update(with: state, animated: false)
+     }
+@@ -224,19 +220,21 @@ final class ChatSearchController {
+         let hadTags = savedTags != nil
+         savedTags = tags
+         selectedReaction = tag.map { ChatNavigationHooks.savedTagReaction($0.tag.reaction) } ?? .null
++        var frames: [Int64: EmojiFrameRegistration] = [:]
+         tagRecords = .list((tags ?? []).map { item in
+-            .record(["reaction": ChatNavigationHooks.savedTagReaction(item.tag.reaction), "key": .string(String(item.file.fileId.id)),
+-                     "title": item.tag.title.map(Value.string) ?? .null, "count": .int(Int(item.tag.count)),
+-                     "emojiLabel": .string(item.emoji), "fileEmojiLabel": .string(item.file.customEmojiText ?? "")])
++            let id = item.file.fileId.id
++            frames[id] = frames[id] ?? tagFrames[id] ?? EmojiFrames.register(file: item.file, context: chatInteraction.interactionContext)
++            return .record(["reaction": ChatNavigationHooks.savedTagReaction(item.tag.reaction), "key": .string(String(id)),
++                            "frameKey": .string(frames[id]?.key ?? ""), "title": item.tag.title.map(Value.string) ?? .null,
++                            "count": .int(Int(item.tag.count)), "emojiLabel": .string(item.emoji),
++                            "fileEmojiLabel": .string(item.file.customEmojiText ?? "")])
+         })
+-        if tags != nil {
+-            if let tag { searchView.completeEmojiToken(tag) }
+-            else {
+-                searchView.cancelEmojiToken(animated: animated)
+-                parentInteractions.setLocationTag(nil)
+-            }
+-        } else if hadTags {
++        tagFrames = frames
++        if tags != nil, let tag {
++            searchView.completeEmojiToken(tag)
++        } else if tags != nil || hadTags {
+             searchView.cancelEmojiToken(animated: animated)
++            if tags != nil { parentInteractions.setLocationTag(nil) }
+         }
+         pushRow()
+     }
+@@ -372,11 +370,6 @@ final class ChatSearchController {
+         return field
+     }
+ 
+-    private func tag(_ key: String) -> EmojiTag? {
+-        guard let id = Int64(key) else { return nil }
+-        return savedTags?.first { $0.file.fileId.id == id }
+-    }
+-
+     private func publishResults(animated: Bool, suggestions: (CSearchContextState) -> [EngineRawPeer] = { _ in [] }) {
+         inputInteraction.update(animated: animated) { [query] state in
+             let messages = state.searchState.responder ? state.messages : ([], nil)
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom
+index 83c1efad..d2d9963a 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.search.loom
+@@ -229,7 +229,7 @@ func searchTagChip(p, tag) {
+     let value = join(filter([t.selected ? (p.selectedLabel ?? l10n("VoiceOver.Common.Selected")) : nil, countText], label => label != nil), ", ")
+     return [...t, "kind": "tag", "lock": "", "enabled": p.isPremium, "label": label, "value": value,
+         "count": countText ?? "", "titleX": 26, "countX": t.titleWidth == nil ? 26 : 31 + t.titleWidth,
+-        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": "searchtag:" + t.key, "emojiY": 5]
++        "textY": searchTagCenter(p.tagTextHeight ?? searchTagTextSize("A")[1], 26), "emoji": (t.frameKey ?? "") == "" ? "" : "frames:\(t.frameKey):still:tint", "emojiY": 5]
+ }
+ 
+ func searchTagMenuItems(t) = [["title": t.titled ? l10n("Chat.Reaction.Context.EditTag") : l10n("Chat.Reaction.Context.AddLabel"), "id": "label", "icon": "menu_tag_rename"]]
+@@ -242,7 +242,7 @@ component HeaderSearchTagChip(t, ns) {
+             Picture(name: partImage(ns, t.lock)).frame(width: t.lockW, height: t.lockH).margin(leading: 4, top: t.lockY)
+         }
+         if t.emoji != "" {
+-            Media(t.emoji).frame(width: 16, height: 16).margin(leading: 5, top: t.emojiY)
++            TintedMedia(name: t.emoji, ink: .accent).frame(width: 16, height: 16).margin(leading: 5, top: t.emojiY)
+         }
+         if t.title != "" {
+             TintedLabel(text: t.title, font: 13, ink: unlock ? .accent : (t.selected ? "accentText" : .secondary)).lineLimit(1).margin(leading: t.titleX, top: t.textY)
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom
+index db33bcc9..ac3ec2e8 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.part.title.loom
+@@ -6,6 +6,8 @@ func titleMaxWidth(width, titleX, rightInset) = max(0, width - titleX - 14 - rig
+ func titleStatusMaxWidth(width, baseX) = max(0, width - baseX - 14)
+ func titleFloor(scale, v) = floor(v * scale) / scale
+ 
++func titleTopicMedia(key) = "frames:\(key):once:count=2:end=first:rate=30:tint"
++
+ func titleStatusSpans(status, color, dots) {
+     let text = [["text": status, "color": color]]
+     let visibleDots = dots > 0 ? [["text": padEnd("", dots, "."), "color": color]] : []
+@@ -52,7 +54,7 @@ component HeaderTitle(p, width, ns, rtl, dots = 0, desktop = false, textX = nil,
+             ChatTitleTopicIcon(t: p.topicIcon).margin(leading: 5, top: 5).id(ns + "topic")
+         }
+         for step in p.topic == true && (p.topicIcon.emoji ?? "") != "" ? [p.topicIcon.fades ?? 0] : [] key step {
+-            Media("title:topic:" + p.topicIcon.emoji).frame(width: 30, height: 30).margin(leading: 5, top: 5).hitThrough()
++            TintedMedia(name: titleTopicMedia(p.topicIcon.emoji), ink: .accent).frame(width: 30, height: 30).margin(leading: 5, top: 5).hitThrough()
+                 .zIndex(step).transition("|fade/0.2/easeOut").id(ns + "topic-" + step)
+         }
+         if p.lock != "" {
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom
+index 1b0fa6fc..95145d0b 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.searchtags.test.loom
+@@ -83,12 +83,14 @@ test "numeric counts render without host strings" {
+ test "raw tags are measured in the document: emoji, title and count widths" {
+     set(width: 900, panel: ["isPremium": true, "unlock": ["lock": "", "lockW": 24, "lockH": 24], "addTags": ["chevron": "", "chevronW": 7, "chevronH": 12],
+         "tags": [
+-            ["key": "1", "title": "Work", "titled": true, "count": 3, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""],
++            ["key": "1", "frameKey": "icon.9", "title": "Work", "titled": true, "count": 3, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""],
+             ["key": "2", "title": "", "titled": false, "count": 0, "selected": false, "emojiLabel": "", "fileEmojiLabel": ""]
+         ]])
+     expect(element("tag.1").frame.width == 30 + searchTagTextSize("Work")[0] + 5 + searchTagTextSize("3")[0] + 10)
+     expect(element("tag.2").frame.width == 30)
+     expect(searchTagChip(panel, panel.tags[0]).countX == 31 + searchTagTextSize("Work")[0])
++    expect(searchTagChip(panel, panel.tags[0]).emoji == "frames:icon.9:still:tint")
++    expect(searchTagChip(panel, panel.tags[1]).emoji == "")
+     expect(searchTagChip(panel, panel.tags[1]).count == "")
+     expect(!element("premium").exists && !element("unlock").exists)
+ }
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom
+index ef906392..eee91d03 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.header.title.test.loom
+@@ -21,8 +21,13 @@ test "the place of the animated topic icon is there only while a topic shows one
+     expect(!element("topic-0").exists)
+     set(panel: mergeRecord(state("panel"), ["topicIcon": ["on": false, "image": "", "emoji": "5", "fades": 0]]))
+     expect(element("topic-0").frame.width == 30)
++    expect(titleTopicMedia(panel.topicIcon.emoji) == "frames:5:once:count=2:end=first:rate=30:tint")
++    set(panel: mergeRecord(state("panel"), ["topicIcon": ["on": false, "image": "", "emoji": "key.9", "fades": 1]]))
++    expect(element("topic-1").frame.height == 30)
++    expect(titleTopicMedia(panel.topicIcon.emoji) == "frames:key.9:once:count=2:end=first:rate=30:tint")
+     set(panel: mergeRecord(state("panel"), ["topic": false]))
+     expect(!element("topic-0").exists)
++    expect(!element("topic-1").exists)
+ }
+ 
+ test "one dot reserves three dots and one companion keeps its position" {
