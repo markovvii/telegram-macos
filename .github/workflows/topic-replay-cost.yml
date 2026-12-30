@@ -1,0 +1,119 @@
+name: Measure the topic, the sticker grid, and the window while resting and moving
+on:
+  push:
+    branches: [codex/qa28-topic-replay-cost]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52704792458'
+  EXPECTED_CI: 9b821e3e3b8d6226453d78d768f2dff3455d899c
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 44
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: a276932843f2132d8ac2efd4c1390a8d28d84e53
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Verify the source run and fetch its bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo '61c9003bdfe045578dc646e0adf95a017de4eecc0a5d7b8d90435d7a1090af10  Capture.py' | sha256sum --check
+          echo '34476b731e2927dd1396a30b04b4bdace9fb1903e907f2698e837f69ae0ec607  PanelFocus.py' | sha256sum --check
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          echo 'be54682067cf7fa3acbdca1c3e4c7e2fa4c1151d3ce19da844da8316acc88100  RoleRun.py'| sha256sum --check
+          echo '85bd937626fc7631706bacf7cb87a9c6cf6d2398ac7dd791d0ace919347ad3ac  QuietRole.py' | sha256sum --check
+          echo '327ad0a61adbb5da4ec4f8c46500e1564b06e70c0eeaf45160a23f0d6e97137e  PanelVerify.py' | sha256sum --check
+          echo '189a38ed3ddc90c9f16c8a598e7abbc1c254a770ba48b0457f4e4e0afd5199a3  PanelPlay.py' | sha256sum --check
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "provider-header-comparison" -D "$RUNNER_TEMP/receipt"
+          for label in before after; do
+            dir="$RUNNER_TEMP/archive-$label"
+            if [ "$label" = before ]; then
+              test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52688906352" --jq .head_sha)" = "ca1d29e2a3c92b4ba8d91a15ac7aa211627f8deb"
+              gh run download 52688906352 --repo "$GITHUB_REPOSITORY" -n "current-header-before-telegram" -D "$dir"
+            else
+              gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "provider-header-after-telegram" -D "$dir"
+            fi
+            test -s "$dir/$label.tar.zst"
+            sha256sum "$dir/$label.tar.zst"
+          done
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil pulseaudio pulseaudio-utils
+          command -v xprop
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -c 'import psutil, PIL, Xlib, gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Measure visible motion, the final frame and time away from the screen
+        timeout-minutes: 32
+        run: |
+          set -eu
+          proof="$RUNNER_TEMP/proof"
+          mkdir -m700 "$proof"
+          failed=0
+          for label in before after; do
+            empty="$RUNNER_TEMP/empty-$label"
+            mkdir -m700 "$empty"
+            app="$RUNNER_TEMP/$label"
+            mkdir -m700 "$app"
+            tar --zstd -xf "$RUNNER_TEMP/archive-$label/$label.tar.zst" --no-same-owner -C "$app"
+            test -x "$app/Telegram"
+            (cd "$app"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$label.sha256"
+            cmp "$RUNNER_TEMP/receipt/$label.sha256" "$proof/$label.sha256"
+            sha256sum "$RUNNER_TEMP/archive-$label/$label.tar.zst" > "$proof/$label.bundle.sha256"
+            LD_LIBRARY_PATH="$app" ldd -r "$app/Telegram" > "$RUNNER_TEMP/ldd"
+            if grep -E 'not found|undefined symbol' "$RUNNER_TEMP/ldd"; then exit 1; fi
+          done
+          cp "$RUNNER_TEMP/receipt/revisions" "$RUNNER_TEMP/receipt/sources" "$proof/"
+          for library in before after; do
+            cp "$RUNNER_TEMP/$library/libloom_gpui.so" "$RUNNER_TEMP/engine-$library.so"
+          done
+          for library in before after; do
+            order=ABBA
+            if [ "$library" = after ]; then order=BAAB; fi
+            for label in before after; do
+              app="$RUNNER_TEMP/$label"
+              cp "$RUNNER_TEMP/engine-$library.so" "$app/libloom_gpui.so"
+              (cd "$app"; sha256sum Telegram libloom_gpui.so) > "$proof/$library-engine-$label.sha256"
+              LD_LIBRARY_PATH="$app" ldd -r "$app/Telegram" > "$RUNNER_TEMP/ldd"
+              if grep -E 'not found|undefined symbol' "$RUNNER_TEMP/ldd"; then exit 1; fi
+            done
+            cmp "$RUNNER_TEMP/before/libloom_gpui.so" "$RUNNER_TEMP/after/libloom_gpui.so"
+            empty=$(mktemp -d)
+            timeout 800 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+              /usr/bin/python3 -Bu "$PWD/QuietRole.py" "$PWD/source" "$RUNNER_TEMP/before/Telegram" "$RUNNER_TEMP/after/Telegram" "$proof/title-$library" --order "$order" --seconds 8 --interrupt || failed=1
+          done
+          for item in popover screen; do
+            empty=$(mktemp -d)
+            timeout 470 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+              /usr/bin/python3 -Bu "$PWD/PanelPlay.py" "$PWD/source" "$RUNNER_TEMP/before/Telegram" "$proof/$item" --after "$RUNNER_TEMP/after/Telegram" --surface "$item" --seconds 8 || failed=1
+          done
+          exit "$failed"
+      - name: Review each phase
+        if: always() && !cancelled()
+        run: |
+          for f in "$RUNNER_TEMP"/proof/title-*/summary.md; do if test -f "$f"; then cat "$f"; fi; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: topic-replay-cost
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
