@@ -1,0 +1,136 @@
+name: Build the native Mac client for the playback checks after the Loom change
+on:
+  push:
+    branches: [codex/qa28-native-bar-client]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: macos-latest
+    timeout-minutes: 350
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+      GIT_HTTP_LOW_SPEED_TIME: '75'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      APP: 3604dd4e371fad48f53546788200c72d028fab0c
+      LOOM: 870f346cda65119c045beaba67a57653d84bcde1
+      IOS: 5f7947b46c000cf58a7e8960cf1ceb45c7fda9f6
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          path: app
+          ref: ${{ env.APP }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: app/packages/Loom
+          repository: markovvii/Loom
+          ref: ${{ env.LOOM }}
+          persist-credentials: false
+      - name: Check the paired revisions and native toolchain
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git rev-parse HEAD)" = "$APP"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          test "$(git rev-parse HEAD:packages/Loom)" = "1be4d1119016d35a259ba3063980c4d4f13bc825"
+          mkdir -p "$RUNNER_TEMP/records"
+          sw_vers; uname -m; df -h .
+          test "$(uname -m)" = arm64
+          for ver in 26.4.1 26.4 26.3 26.2; do
+            if [ -d "/Applications/Xcode_$ver.app" ]; then sudo xcode-select --switch "/Applications/Xcode_$ver.app"; break; fi
+          done
+          rustup default stable
+          rustup target add x86_64-apple-darwin
+          { xcodebuild -version; swift --version; rustc --version; echo "$APP $LOOM $IOS"; } | tee "$RUNNER_TEMP/records/revisions.txt"
+          echo '39a5ebdfd010621842d6cd47a8767a04f542261dc034a5f675dc4a8bf77d2253  ../checks/app-bar-more.patch' | shasum -a 256 --check
+          git apply --whitespace=error --index ../checks/app-bar-more.patch
+          git diff --cached --check
+          git diff --cached --stat
+          test "$(git diff --cached --name-only | wc -l | tr -d ' ')" = 4
+          cargo generate-lockfile --manifest-path rust/app/Cargo.toml --offline
+          echo '774589c267a03df089fae735863329d7d2fc104acc93042ff4b21dc6176ca802  rust/Cargo.lock' | shasum -a 256 --check
+          git diff -- rust/Cargo.lock | tee "$RUNNER_TEMP/records/next-pin-lock.diff"
+          test "$(git diff --numstat -- rust/Cargo.lock | awk '{print $1 " " $2}')" = "0 2"
+          ./scripts/flatc --version
+          for pkg in meson nasm yasm autoconf automake libtool pkg-config cmake zstd; do
+            if ! brew list --versions "$pkg" >/dev/null 2>&1 && ! command -v "$pkg" >/dev/null; then brew install --quiet "$pkg"; fi
+          done
+          if ! xcrun metal -v >"$RUNNER_TEMP/metal.txt" 2>&1; then xcodebuild -downloadComponent MetalToolchain; fi
+          xcrun -f metal
+      - name: Fetch the public dependencies prescribed by tools/engine
+        timeout-minutes: 35
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 --jobs 4 -- third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls submodules/Sparkle submodules/nova
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --depth 30 https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          ios=submodules/telegram-ios
+          if ! git -C "$ios" cat-file -e "$IOS^{commit}"; then git -C "$ios" fetch --depth 1 origin "$IOS"; fi
+          git -C "$ios" checkout -q --detach "$IOS"
+          test "$(git -C "$ios" rev-parse HEAD)" = "$IOS"
+          git -C "$ios" submodule update --init --jobs 3 --depth 1 -- third-party/mtproto-engine third-party/td/td third-party/wallet-engine/wallet-engine
+          git submodule status | tee "$RUNNER_TEMP/records/submodules.txt"
+          df -h .
+      - name: Compile the framework dependencies and Rust
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          export BUILD_TIMING_LOG="$out/timing.tsv"
+          if xcodebuild -version | grep -q '^Xcode 27'; then bash scripts/xcode27.sh apply; fi
+          bash scripts/configure_frameworks.sh > "$RUNNER_TEMP/native.log" 2>&1 || {
+            grep -Ei 'error:|failed|no such file|not found' "$RUNNER_TEMP/native.log" | tail -25 | cut -c1-234 || true
+            tail -80 "$RUNNER_TEMP/native.log" | cut -c1-318 | tee "$out/frameworks.txt"
+            df -h .
+            exit 1
+          }
+          cat "$BUILD_TIMING_LOG"
+          bash rust/app/build.sh arm64
+          df -h .
+      - name: Build Telegram.app for the sample account
+        run: |
+          set -euo pipefail
+          dd="$RUNNER_TEMP/telegram-dd"
+          out="$RUNNER_TEMP/records"
+          if [ -f scripts/prepare-share-loom.sh ]; then bash scripts/prepare-share-loom.sh; fi
+          xcodebuild -workspace Telegram-Mac.xcworkspace -scheme Telegram -configuration Debug -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$dd" -skipPackagePluginValidation -skipMacroValidation -jobs 4 \
+            ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
+            build > "$RUNNER_TEMP/app.log" 2>&1 || {
+            grep -E '(error|fatal error): ' "$RUNNER_TEMP/app.log" | LC_ALL=C sort -u | cut -c1-320 | head -55 | tee "$out/errors.txt" || true
+            tail -60 "$RUNNER_TEMP/app.log" | cut -c1-335 | tee "$out/last.txt"
+            df -h .
+            exit 1
+          }
+          cd "$dd/Build/Products/Debug"
+          test -x Telegram.app/Contents/MacOS/Telegram
+          shasum -a 256 Telegram.app/Contents/MacOS/Telegram > "$out/app.sha256"
+          du -sh Telegram.app
+          ditto -c -k --keepParent Telegram.app "$RUNNER_TEMP/Telegram-Debug.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: isolated-mac-client
+          path: ${{ runner.temp }}/Telegram-Debug.zip
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: mac-build-status
+          path: ${{ runner.temp }}/records
+          retention-days: 3
+          if-no-files-found: warn
