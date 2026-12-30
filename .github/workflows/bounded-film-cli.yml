@@ -1,0 +1,37 @@
+name: Check the sample controls against the Windows inbox C sharp compiler
+on:
+  push:
+    branches: [codex/qa28-bounded-film-cli]
+permissions:
+  contents: read
+jobs:
+  prompt:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compile x64 and reject unexpected input and missing payload
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          import os, subprocess as sp
+          compiler=Path(os.environ["SystemRoot"])/"Microsoft.NET"/"Framework64"/"v4.0.30319"/"csc.exe"
+          directory=Path(os.environ["RUNNER_TEMP"])/"Демо на ПК"/"Demo"
+          directory.mkdir(parents=True)
+          program=directory/"Demo.exe"
+          Path("manifest").write_text("no data")
+          sp.run([compiler,"/nologo","/optimize+","/codepage:65001","/target:exe","/platform:x64","/out:"+str(program),"/resource:manifest,Payload","Demo.cs"],check=True)
+          for key,code in [('other',2),('A',1),('B',1)]:
+              r=sp.run([program],input=(key+"\r\n").encode(),stdout=sp.PIPE,stderr=sp.STDOUT,timeout=10)
+              out=r.stdout.decode("utf-8-sig",errors="replace")
+              print(key,code,r.returncode)
+              if r.returncode!=code or code==1 and "Demo.exe" not in out:
+                  print(out.encode("ascii","backslashreplace"))
+                  raise RuntimeError("prompt")
+              assert list(directory.iterdir())==[program]
+          '@ | python -B -
+          if ($LASTEXITCODE) { exit 1 }
