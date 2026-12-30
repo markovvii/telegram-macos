@@ -1,0 +1,22 @@
+diff --git a/ListEnd.py b/ListEnd.py
+index 023fba2cce..76a57a2986 100644
+--- a/ListEnd.py
++++ b/ListEnd.py
+@@ -206,6 +206,7 @@
+           "Fresh synthetic profile required")
+     env = {k: v for k, v in env.items() if not k.startswith("TG_OFFLINE_SEED_STRESS")}
+     env.update(TG_OFFLINE_SEED_CHATS=str(spec["chats"]), TG_RUST_ONLY=spec["strict"], LD_LIBRARY_PATH=str(app.parent))
++    env["TG_TEST_FIT"] = "1"
+     cmd = [str(app), "--root", str(home/profile), "--sample", str(launcher.SEED), "--day", "--size", f"{panel.W},{panel.H}"]
+     log = cache/"app.log"
+     out.mkdir()
+@@ -226,6 +227,9 @@
+                 panel.mapped(child.pid, app)
+     except Exception as exc:
+         info["errors"].append(type(exc).__name__+" "+str(exc)[:155])
++    if log.exists():
++        info["fit"] = [list(map(float, line.split()[1:])) for line in log.read_bytes().splitlines()
++                       if re.fullmatch(rb"8270 [1-9](?: -?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?){7}", line)]
+     panel.save(out/"result.json", info)
+     panel.save(cache/"sample.json", info)
+ 
