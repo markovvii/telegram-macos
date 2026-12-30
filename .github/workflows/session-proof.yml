@@ -1,0 +1,21 @@
+name: Exercise the Windows observer over a private test cycle
+on:
+  push:
+    branches: [codex/qa28-session-dry-run]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify the output on an isolated test process
+        shell: pwsh
+        run: |
+          python -Bu SessionProof.py 18 1
+          if ($LASTEXITCODE) { exit 1 }
