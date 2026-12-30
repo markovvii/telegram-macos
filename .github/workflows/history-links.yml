@@ -1,0 +1,113 @@
+name: Inspect topic author links in two offline Release windows
+on:
+  push:
+    branches: [codex/qa28-history-links]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 98795241b76b7e24f9d2d0862f4438a86cc21a0d
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 36
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Check the original fixture, patch and AT-SPI probe
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE"
+          (
+            cd checks
+            sha256sum --strict --check <<'HASHES'
+          9ce3ad7bc44fb97bda5491b577c72767196d9a8c8c588337b309cca08b66a3f4  SlotFixture.py
+          15e368c87b93ae1c90cae222ee1afc14a82ee4d09875095f8c1246f4f6fea6ea  Capture.py
+          34476b731e2927dd1396a30b04b4bdace9fb1903e907f2698e837f69ae0ec607  PanelFocus.py
+          c42dc4c7758995562003c4172514b5764cd18ed23654561f6e33bbb5b7c8b008  Release.sh
+          2c20b21f1ce48b0c7946cd7f4428d4bc88f86052fc2b8db6033c38ca3ea5ce81  history.patch
+          cbfec59113c90fa18e14363919f4bdb328400050820c80aa1b5c042b9a0d4aeb  AuthorLinks.py
+          e18e749f22665ceccaced2a9d97539445b753715e238515e9cab212924ec4154  HistoryLinkInputs.py
+          HASHES
+          )
+          git -C source apply --check --index --whitespace=error "$PWD/checks/history.patch"
+          /usr/bin/python3 -B checks/SlotFixture.py apply source --dry-run
+      - name: Authenticate the three artifacts from run 52769031600
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -Bu checks/HistoryLinkInputs.py fetch
+      - name: Install Linux runtime and X11 packages
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q install -y --no-install-recommends \
+            gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 \
+            xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core \
+            libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 \
+            libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils \
+            ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil zstd imagemagick
+          for command in Xvfb xvfb-run xauth xdotool xprop openbox dbus-run-session unshare zstd; do
+            command -v "$command"
+          done
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus aac; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+      - name: Match the source documents, Release manifests and graphics library
+        run: /usr/bin/python3 -Bu checks/HistoryLinkInputs.py verify
+      - name: Compare the history line and its accessible targets in separate offline profiles
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          empty=$(mktemp -d)
+          timeout 540 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+            /bin/bash -euo pipefail -c '
+              work="$1"
+              for side in before after; do
+                base="$work/$side"
+                LD_LIBRARY_PATH="$base" ldd -r "$base/Telegram" > "$work/$side.libs" 2>&1
+                if grep -E "not found|undefined symbol" "$work/$side.libs"; then exit 1; fi
+              done
+              exec /usr/bin/python3 -Bu "$PWD/checks/AuthorLinks.py" run "$PWD/source" \
+                "$work/before/Telegram" "$work/after/Telegram" "$work/records/links"
+            ' offline "$RUNNER_TEMP/history-links"
+      - name: Report AT-SPI evidence separately from navigation
+        if: always() && !cancelled()
+        run: |
+          /usr/bin/python3 -B - "$RUNNER_TEMP/history-links/records/links/summary.json" <<'PY'
+          import json, sys
+          from pathlib import Path
+          path = Path(sys.argv[1])
+          if path.is_file():
+              summary = json.loads(path.read_text())
+              print("Inspection", summary["status"])
+              print("Expected spoken change confirmed", summary.get("spoken_change_confirmed", False))
+              print("After profile confirmed", summary.get("profile_confirmed", False))
+              for side in ("before", "after"):
+                  row = summary.get(side, {})
+                  print(side, json.dumps(row, ensure_ascii=False))
+              if not summary.get("profile_confirmed"):
+                  print("::notice::No verified AT-SPI navigation to the author. Check the two trees and the available actions.")
+              print("Errors", summary["errors"])
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: history-links-results
+          path: ${{ runner.temp }}/history-links/records/
+          retention-days: 5
+          if-no-files-found: warn
