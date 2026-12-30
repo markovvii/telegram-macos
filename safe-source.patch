@@ -1,0 +1,90 @@
+diff --git a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
+index 57da361d6..ed243772d 100644
+--- a/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
++++ b/packages/ChatModeTypes/Sources/ChatModeTypes/MessageTextUtils/ServiceText/TodoServiceText.swift
+@@ -39,27 +39,35 @@ extension ServiceTextContext {
+                   let media = message.associatedMessages[reply.messageId]?.media.first as? TelegramMediaTodo,
+                   let input = todoServiceInputs(action, media: media, authoredByAccount: authorId == accountPeerId),
+                   input.title != nil || !input.template.isEmpty else { return ("", []) }
+-            let (values, entities) = quotedTodoItems(input.items)
+             var text = input.template
+-            let authorRange = text.nsstring.range(of: "{author}")
+-            if authorRange.location != NSNotFound {
+-                text = text.nsstring.replacingCharacters(in: authorRange, with: authorName)
++            if let range = text.range(of: "{author}") {
++                text.replaceSubrange(range, with: authorName)
+             }
+-            if let title = input.title {
+-                let taskRange = text.nsstring.range(of: "{task}")
+-                if taskRange.location != NSNotFound {
+-                    text = text.nsstring.replacingCharacters(in: taskRange, with: "'\(title)'")
+-                }
+-            }
+-            let valuesRange = text.nsstring.range(of: "{values}")
+-            if valuesRange.location != NSNotFound {
+-                text = text.nsstring.replacingCharacters(in: valuesRange, with: values)
++            if let title = input.title, let range = text.range(of: "{task}") {
++                text.replaceSubrange(range, with: "'\(title)'")
+             }
+-            let offset = valuesRange.location
+-            let shiftedEntities = entities.map {
+-                MessageTextEntity(range: ($0.range.lowerBound + offset)..<($0.range.upperBound + offset), type: $0.type)
++            guard let range = text.range(of: "{values}") else { return (text, []) }
++
++            var values = ""
++            var entities: [MessageTextEntity] = []
++            var offset = range.lowerBound.utf16Offset(in: text)
++            for item in input.items {
++                if !values.isEmpty {
++                    values += ", "
++                    offset += 2
++                }
++                values += "'"
++                offset += 1
++                for entity in item.entities {
++                    let shifted = (entity.range.lowerBound + offset)..<(entity.range.upperBound + offset)
++                    entities.append(MessageTextEntity(range: shifted, type: entity.type))
++                }
++                values += item.text
++                values += "'"
++                offset += item.text.utf16.count + 1
+             }
+-            return (text, shiftedEntities)
++            text.replaceSubrange(range, with: values)
++            return (text, entities)
+         case let .pollOptionAppended(option):
+             return (L.textUtils.pollOptionAppended(authorName, option.text), [])
+         case let .pollOptionDeleted(option):
+@@ -69,32 +77,3 @@ extension ServiceTextContext {
+         }
+     }
+ }
+-
+-func quotedTodoItems(_ items: [TelegramMediaTodo.Item]) -> (String, [MessageTextEntity]) {
+-    var resultString = ""
+-    var entities: [MessageTextEntity] = []
+-    var offset = 0
+-
+-    for (index, item) in items.enumerated() {
+-        resultString += "'"
+-        offset += 1
+-
+-        for entity in item.entities {
+-            let adjustedRange = (entity.range.lowerBound + offset)..<(entity.range.upperBound + offset)
+-            entities.append(MessageTextEntity(range: adjustedRange, type: entity.type))
+-        }
+-
+-        resultString += item.text
+-        offset += item.text.utf16.count
+-
+-        resultString += "'"
+-        offset += 1
+-
+-        if index < items.count - 1 {
+-            resultString += ", "
+-            offset += 2
+-        }
+-    }
+-
+-    return (resultString, entities)
+-}

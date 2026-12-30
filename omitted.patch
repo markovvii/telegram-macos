@@ -1,0 +1,25 @@
+diff --git a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+index 730b0ad19..8941d698a 100644
+--- a/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
++++ b/packages/ChatModeTypes/Tests/ChatModeTypesTests/MessageTextUtils/TodoServiceTextTests.swift
+@@ -24,12 +24,18 @@ final class TodoServiceTextTests: XCTestCase {
+         let reply = ReplyMessageAttribute(messageId: todo.id, threadMessageId: nil, quote: nil, isQuote: false, innerSubject: nil)
+         let context = ServiceTextContext(message: message(2, attributes: [reply], associated: [todo]), peer: peer, accountPeerId: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: ._internalFromInt64Value(2)), authorId: peerId, authorName: "Ada", isReplied: false)
+ 
+-        let (text, entities) = context.todoText(.todoAppendTasks([
++        let action = TelegramMediaActionType.todoAppendTasks([
+             .init(text: "\u{1F34E}", entities: [], id: 1),
+             .init(text: "\u{1F3B2}", entities: [.init(range: 0..<2, type: .Bold)], id: 2)
+-        ]))
++        ])
++        let (text, entities) = context.todoText(action)
+ 
+         XCTAssertEqual(text, "Ada added new tasks '\u{1F34E}', '\u{1F3B2}' to 'Shopping list'.")
+         XCTAssertEqual(entities.map { (text as NSString).substring(with: NSRange(location: $0.range.lowerBound, length: $0.range.count)) }, ["\u{1F3B2}"])
++
++        apply(["Chat.Service.Todo.Added.Multi": "{author} updated {task}."])
++        let omitted = context.todoText(action)
++        XCTAssertEqual(omitted.0, "Ada updated 'Shopping list'.")
++        XCTAssertTrue(omitted.1.isEmpty)
+     }
+ }
