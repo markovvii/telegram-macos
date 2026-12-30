@@ -1,0 +1,276 @@
+diff --git a/packages/SettingsUI/Package.swift b/packages/SettingsUI/Package.swift
+index 5b6554c1b6..c71f4c6dca 100644
+--- a/packages/SettingsUI/Package.swift
++++ b/packages/SettingsUI/Package.swift
+@@ -25,7 +25,7 @@ package = Package(
+     ]
+ )
+ } else {
+-let rules: [Target.Dependency] = [.product(name: "LoomCore", package: "Loom"), .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"), .product(name: "SharedCore", package: "SharedCore")]
++let rules: [Target.Dependency] = [.product(name: "LoomApp", package: "Loom"), .product(name: "LoomCore", package: "Loom"), .product(name: "LoomTelegramAPI", package: "LoomTelegramAPI"), .product(name: "SharedCore", package: "SharedCore")]
+     + (portableOnly ? ["ClientNative", "NetworkPrimitives", "WebProxyTransport"].map { .product(name: $0, package: "TelegramEngine") } : [])
+ let otherPlatforms = portableOnly ? [] : ["Portable"]
+ let enginePackage: [Package.Dependency] = portableOnly ? [.package(name: "TelegramEngine", path: engine)] : []
+@@ -81,6 +81,7 @@ package = Package(
+                 "AccountResetSupport", "SettingsRules", "SettingsState",
+                 .product(name: "LoomUI", package: "Loom"),
+                 .product(name: "LoomTelegram", package: "LoomTelegram"),
++                .product(name: "LoomApp", package: "Loom"),
+                 .product(name: "LoomCore", package: "Loom"),
+                 .product(name: "LoomCompiler", package: "Loom"),
+                 .product(name: "LoomTools", package: "Loom"), .product(name: "LoomUpdates", package: "LoomStore"),
+diff --git a/packages/SettingsUI/Sources/SettingsRules/PrivacyRules.swift b/packages/SettingsUI/Sources/SettingsRules/PrivacyRules.swift
+index 4ff53f8d5f..8033751782 100644
+--- a/packages/SettingsUI/Sources/SettingsRules/PrivacyRules.swift
++++ b/packages/SettingsUI/Sources/SettingsRules/PrivacyRules.swift
+@@ -1,4 +1,4 @@
+-import LoomCore
++import LoomApp
+ import TelegramCore
+ 
+ public enum SelectivePrivacySettingsKind: String, CaseIterable {
+diff --git a/packages/SettingsUI/Sources/SettingsUI/AppearanceAssets.swift b/packages/SettingsUI/Sources/SettingsUI/AppearanceAssets.swift
+index ffcb6058cf..d55982586b 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/AppearanceAssets.swift
++++ b/packages/SettingsUI/Sources/SettingsUI/AppearanceAssets.swift
+@@ -10,7 +10,6 @@ import TelegramUtils
+ import InputDataUI
+ import TelegramMedia
+ import LoomCore
+-import LoomUI
+ import LoomTelegram
+ import LoomTelegramAPI
+ import PlatformServices
+@@ -35,13 +34,11 @@ public final class AppearanceAssets: LoomBoundLibrary, LoomPageBackend {
+ 
+     public func attach(_ screen: LoomScreenController) {
+         guard id != "widget.appearance" else { return }
+-        screen.onPublish = { [weak self, weak screen] value in
+-            guard let self else { return }
+-            if let names = value.asList {
+-                if visibleDockIcons == nil { return prepareAccents(names) }
+-                visibleDockIcons = Set(names.map(\.text))
+-                send?()
+-            } else if value == "theme_wallpaper" { openChatBackground(value.text, view: screen?.loomView) }
++        screen.onPublish = { [weak self] value in
++            guard let self, let names = value.asList else { return }
++            if visibleDockIcons == nil { return prepareAccents(names) }
++            visibleDockIcons = Set(names.map(\.text))
++            send?()
+         }
+     }
+ 
+@@ -277,11 +274,6 @@ public final class AppearanceAssets: LoomBoundLibrary, LoomPageBackend {
+         call.reply()
+     }
+ 
+-    func openChatBackground(_ id: String, view: LoomView?) {
+-        guard let modal = LoomScreens.modal("wallpaper.picker", context: context) else { return }
+-        LoomScreens.present(modal, for: context.window, source: view.map { .element(id, in: $0) } ?? .automatic)
+-    }
+-
+     func removeTheme(_ cloudTheme: TelegramTheme) {
+         update.set(SettingsAgentAppearance.removeCloudTheme(context: context, cloud: cloudTheme).start())
+     }
+diff --git a/packages/SettingsUI/Sources/SettingsUI/CachedFaqInstantPage.swift b/packages/SettingsUI/Sources/SettingsUI/CachedFaqInstantPage.swift
+index c8d7ac0e44..c97f20e5ad 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/CachedFaqInstantPage.swift
++++ b/packages/SettingsUI/Sources/SettingsUI/CachedFaqInstantPage.swift
+@@ -1,5 +1,5 @@
+ import Foundation
+-import LoomCore
++import LoomApp
+ import Strings
+ import SwiftSignalKit
+ import TelegramCore
+diff --git a/packages/SettingsUI/Sources/SettingsUI/KeyboardShortcutsCatalog.swift b/packages/SettingsUI/Sources/SettingsUI/KeyboardShortcutsCatalog.swift
+index eba06a54f8..b39d49d61f 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/KeyboardShortcutsCatalog.swift
++++ b/packages/SettingsUI/Sources/SettingsUI/KeyboardShortcutsCatalog.swift
+@@ -1,5 +1,4 @@
+ import InAppSettings; import Foundation; import PlatformServices
+-import LoomCore
+ import LoomTools
+ import InputDataUI
+ 
+@@ -11,11 +10,7 @@ public enum KeyboardShortcutsCatalog {
+     }
+ 
+     public static func load() -> ShortcutCatalog? {
+-        (try? source.bundledDocument()).flatMap(catalog(in:))
+-    }
+-
+-    public static func catalog(in document: Document) -> ShortcutCatalog? {
+-        ShortcutCatalog(plain: document.meta["shortcuts"]?.json)
++        ShortcutCatalog(plain: (try? source.bundledDocument())?.meta["shortcuts"]?.json)
+     }
+ 
+     #if DEBUG
+@@ -27,15 +22,7 @@ public enum KeyboardShortcutsCatalog {
+         shortcuts.catalogProvider = { load() }
+         shortcuts.install(store: Shortcuts.Store(load: { DeviceSettings.keyboardShortcuts }, save: { DeviceSettings.keyboardShortcuts = $0 }))
+         #if DEBUG
+-        observation = observe { shortcuts.setCatalog($0) }
++        observation = source.observeDevelopment { ShortcutCatalog(plain: $0.meta["shortcuts"]?.json).map(shortcuts.setCatalog) }
+         #endif
+     }
+-
+-    #if DEBUG
+-    public static func observe(_ apply: @escaping (ShortcutCatalog) -> Void) -> AnyObject {
+-        source.observeDevelopment { document in
+-            if let catalog = catalog(in: document) { apply(catalog) }
+-        }
+-    }
+-    #endif
+ }
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.loom
+index 98081bbcf7..420f3b4f85 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.loom
+@@ -295,7 +295,7 @@ on open(id) {
+         }
+     } else if data.ready {
+         if id == "theme_wallpaper" {
+-            ui.publish(id)
++            app.presentModal("wallpaper.picker", [:], id)
+         } else if id == "stickers" {
+             ui.open("stickers.installed")
+         } else if id == "name_color" {
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom
+index 469fc092d9..41a00dd373 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/settings.appearance.test.loom
+@@ -33,6 +33,7 @@ test "loading keeps the preview skeleton and ignores input" {
+     handle("select", args: ["theme_text_size", 3])
+     handle("rightButton")
+     expectCall("ui.publish", count: 0)
++    expectCall("app.presentModal", count: 0)
+     expectCall("themes.toggleDark", count: 0)
+     expectCall("themes.fontSize", count: 0)
+     expectCall("ui.menu", count: 0)
+@@ -67,6 +68,13 @@ test "a typed theme name of any length stops at 130 points" {
+     expect(element("theme.c7").frame.width > 110 && element("theme.c7").frame.width <= 130 && element("theme.c7").frame.height == 74)
+ }
+ 
++test "the chat background picker opens from the wallpaper row" {
++    set(data: [...data, "bubbled": true])
++    tap("theme_wallpaper")
++    expectCall("app.presentModal", args: ["wallpaper.picker", [:], "theme_wallpaper"], count: 1)
++    expectCall("ui.publish", args: ["theme_wallpaper"], count: 0)
++}
++
+ test "name color opens the account color editor directly" {
+     handle("open", args: ["name_color"])
+     expectCall("ui.open", args: ["settings.selectcolor", [:], "push"], count: 1)
+diff --git a/packages/SettingsUI/Sources/SettingsUI/LoomDeveloperPreview.swift b/packages/SettingsUI/Sources/SettingsUI/LoomDeveloperPreview.swift
+index d7ff90f890..e0dd8b33cd 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/LoomDeveloperPreview.swift
++++ b/packages/SettingsUI/Sources/SettingsUI/LoomDeveloperPreview.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ import AssistantStudio
+-import LoomCore
++import LoomApp
+ import LoomTools
+ 
+ public enum LoomDeveloperPreviewTarget {
+diff --git a/packages/SettingsUI/Sources/SettingsUI/SettingsAgentAppearance.swift b/packages/SettingsUI/Sources/SettingsUI/SettingsAgentAppearance.swift
+index 0b75abfcd8..bc822cd9ff 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/SettingsAgentAppearance.swift
++++ b/packages/SettingsUI/Sources/SettingsUI/SettingsAgentAppearance.swift
+@@ -1,6 +1,7 @@
+ import Foundation
++import Localization
+ import SwiftSignalKit
+-import LoomUI; import Colors; import FoundationUtils
++import Colors; import FoundationUtils
+ import ColorPalette
+ import ThemeSettings
+ import TelegramTheme
+@@ -138,7 +139,7 @@ extension SettingsAgentAppearance {
+         return combineLatest(cloudThemeList(context: context), autoNightSettings(accountManager: context.sharedContext.accountManager) |> take(1)) |> deliverOnMainQueue |> map { cloudThemes, night in
+             let current = theme
+             var result: [SettingsAgentTheme] = locals.map { local in
+-                SettingsAgentTheme(id: local.id, name: localizedString("AppearanceSettings.ColorTheme.\(local.palette.name)"), dark: local.palette.isDark, link: nil, mine: false, selected: current.cloudTheme == nil && current.colors.parent == local.palette.parent, night: nightThemeIds.contains(local.id), nightSelected: night.theme.cloud == nil && night.theme.local == local.palette.parent)
++                SettingsAgentTheme(id: local.id, name: _NSLocalizedString("AppearanceSettings.ColorTheme.\(local.palette.name)"), dark: local.palette.isDark, link: nil, mine: false, selected: current.cloudTheme == nil && current.colors.parent == local.palette.parent, night: nightThemeIds.contains(local.id), nightSelected: night.theme.cloud == nil && night.theme.local == local.palette.parent)
+             }
+             var all = cloudThemes
+             if let active = current.cloudTheme, !all.contains(where: { $0.id == active.id }) {
+diff --git a/packages/SettingsUI/Sources/SettingsUI/SettingsNotices.swift b/packages/SettingsUI/Sources/SettingsUI/SettingsNotices.swift
+index 676b97a61f..eb667d3d10 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/SettingsNotices.swift
++++ b/packages/SettingsUI/Sources/SettingsUI/SettingsNotices.swift
+@@ -1,5 +1,5 @@
+ import InputDataUI
+-import LoomCore
++import LoomApp
+ import TelegramContext
+ 
+ public enum SettingsNotices {
+diff --git a/packages/SettingsUI/Tests/SettingsRulesTests/PrivacyRulesTests.swift b/packages/SettingsUI/Tests/SettingsRulesTests/PrivacyRulesTests.swift
+index eef3f15260..a29eeb1282 100644
+--- a/packages/SettingsUI/Tests/SettingsRulesTests/PrivacyRulesTests.swift
++++ b/packages/SettingsUI/Tests/SettingsRulesTests/PrivacyRulesTests.swift
+@@ -1,4 +1,4 @@
+-import LoomCore
++import LoomApp
+ import TelegramCore
+ import XCTest
+ @testable import SettingsRules
+diff --git a/packages/SettingsUI/Tests/SettingsRulesTests/ProxyChecksTests.swift b/packages/SettingsUI/Tests/SettingsRulesTests/ProxyChecksTests.swift
+index 83e140b87f..51f409dd37 100644
+--- a/packages/SettingsUI/Tests/SettingsRulesTests/ProxyChecksTests.swift
++++ b/packages/SettingsUI/Tests/SettingsRulesTests/ProxyChecksTests.swift
+@@ -1,5 +1,5 @@
+ import Foundation
+-import LoomCore
++import LoomApp
+ import SwiftSignalKit
+ import TelegramCore
+ import XCTest
+diff --git a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/NotificationPagesTests.swift b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/NotificationPagesTests.swift
+index 0d123a4cf2..802bfd9f90 100644
+--- a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/NotificationPagesTests.swift
++++ b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/NotificationPagesTests.swift
+@@ -1,5 +1,5 @@
+ import InAppSettings
+-import LoomCore
++import LoomApp
+ import TelegramCore
+ import TelegramMediaResources
+ import XCTest
+diff --git a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsPreviewMessagesTests.swift b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsPreviewMessagesTests.swift
+index 2e973b2307..c28691e99b 100644
+--- a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsPreviewMessagesTests.swift
++++ b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsPreviewMessagesTests.swift
+@@ -1,5 +1,5 @@
+ import InputDataUI
+-import LoomCore
++import LoomApp
+ import TelegramCore
+ import XCTest
+ @testable import SettingsUI
+diff --git a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsRootActionTests.swift b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsRootActionTests.swift
+index 689d7a79f4..a2d1bb4d34 100644
+--- a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsRootActionTests.swift
++++ b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/SettingsRootActionTests.swift
+@@ -1,4 +1,4 @@
+-import LoomCore
++import LoomApp
+ import XCTest
+ import TelegramCore
+ import TelegramContext
+diff --git a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/UITestBootstrap.swift b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/UITestBootstrap.swift
+index 54f565aa30..55871356d1 100644
+--- a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/UITestBootstrap.swift
++++ b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/UITestBootstrap.swift
+@@ -7,8 +7,8 @@ typealias Window = PortableWindow
+ #endif
+ import UITestSupport
+ @_exported import Colors
++import Foundation
+ @_exported import FoundationUtils
+-import LoomUI
+ import PlatformServices
+ import Strings
+ import InAppSettings
