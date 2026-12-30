@@ -1,0 +1,87 @@
+name: Compare startup of the packaged Linux sample helpers
+on:
+  push:
+    branches: [codex/qa28-probe-lib]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52781633894'
+  BUILD_HEAD: 02b2ebd9559d0c465784b88ba50a4036906f067d
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Check the probe and runner
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$GITHUB_REF" = refs/heads/codex/qa28-probe-lib
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux && test "$RUNNER_ARCH" = X64
+          echo '13988055176d451ea195cf18f09ac1d42cb9bbbf231cfae8c63fd2710565e938  HelperProbe.py' | sha256sum --check
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Match the Swift runtime setup of the sample build
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Install runtime dependencies
+        run: |
+          set -euo pipefail
+          swift --version
+          opts=(-o Acquire::Retries=2 -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -q)
+          sudo apt-get "${opts[@]}" update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends binutils util-linux zstd libvulkan1 libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libxcb-present0 libxfixes3 libxrandr2 libxtst6
+      - name: Fetch only the two pinned sample archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY/actions/runs/$BUILD"
+          gh api "$repo" | jq -e --arg head "$BUILD_HEAD" '
+            .repository.full_name == "markovvii/telegram-macos" and .head_sha == $head and
+            .head_branch == "codex/qa28-pinned-title" and .path == ".github/workflows/pinned-title.yml" and
+            .event == "push" and .run_attempt == 1 and .status == "completed" and .conclusion == "success"'
+          metadata=$(gh api "$repo/artifacts")
+          for side in before after; do
+            name="pinned-title-$side-telegram"
+            if [[ "$side" == before ]]; then
+              id=18262720248
+              digest=49afb87adc07a9ce84f0d6a393a58cc875f6fe1c4c675325f45d842991f21da2
+            else
+              id=18261578185
+              digest=920298fbc4947c69510a3a3fde979a82516ffdde513a863ae215d84bba2ed891
+            fi
+            jq -e --arg name "$name" --argjson id "$id" --arg hash "sha256:$digest" '
+              [.artifacts[] | select(.name == $name)] |
+              length == 1 and .[0].id == $id and .[0].digest == $hash and .[0].expired == false' <<< "$metadata"
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "$name" -D "$RUNNER_TEMP/archive-$side"
+          done
+      - name: Check ELF initialization and service startup offline
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          umask 077
+          empty=$(mktemp -d "$RUNNER_TEMP/no-profile.XXXXXXXX")
+          sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- /usr/bin/env -i \
+            HOME="$empty" PATH=/usr/bin:/bin LC_ALL=C.UTF-8 RUNNER_TEMP="$RUNNER_TEMP" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_REF="$GITHUB_REF" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_OS="$RUNNER_OS" RUNNER_ARCH="$RUNNER_ARCH" \
+            /usr/bin/setpriv --no-new-privs /usr/bin/python3 -IBu "$PWD/HelperProbe.py"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: probe-lib
+          path: ${{ runner.temp }}/probe-lib/result.json
+          if-no-files-found: warn
+          retention-days: 7
