@@ -1,0 +1,78 @@
+name: Test an animated message sticker on the Linux frame source with the 6709 property
+on:
+  push:
+    branches: [codex/qa28-sticker-shared]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52596422947'
+  EXPECTED_CI: 0e2a6106c7df766c205ce66e2ff7c230a4e6ac7c
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: a276932843f2132d8ac2efd4c1390a8d28d84e53
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Verify the source run and fetch its bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo '61c9003bdfe045578dc646e0adf95a017de4eecc0a5d7b8d90435d7a1090af10  Capture.py' | sha256sum --check
+          echo '310b775264cf1708515c5bbd4e5e875159216d5c9b90b57789279a137d3a55c2  StickerPlay.py' | sha256sum --check
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "shared-repaired-linux" -D "$RUNNER_TEMP/archive"
+          test -s "$RUNNER_TEMP/archive/before.tar.zst"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "shared-frames-retry" -D "$RUNNER_TEMP/receipt"
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil
+          command -v xprop
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Record and sample the animated sticker only in a clean local chat
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          base="$RUNNER_TEMP/telegram"
+          mkdir -m700 "$proof" "$base"
+          tar --zstd -xf "$RUNNER_TEMP/archive/before.tar.zst" --no-same-owner -C "$base"
+          test -x "$base/Telegram"
+          (cd "$base"; sha256sum Telegram libloom_gpui.so) | tee "$proof/before.sha256"
+          cmp "$RUNNER_TEMP/receipt/before.sha256" "$proof/before.sha256" && cp "$RUNNER_TEMP/receipt/revisions" "$proof/"
+          grep -q "65e54d757d7934797ffae929e5650c9cc1a27985" "$proof/revisions"
+          sha256sum Capture.py StickerPlay.py > "$proof/source.sha256"
+          sha256sum "$RUNNER_TEMP/archive/before.tar.zst" > "$proof/before.tar.sha256"
+          rc=0
+          for variant in strict normal; do
+            empty="$RUNNER_TEMP/empty-$variant"
+            mkdir -m700 "$empty"
+            extra=()
+            if [ "$variant" = normal ]; then extra=(--normal); fi
+            timeout 160 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i               HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8               PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/StickerPlay.py"               "$PWD/source" "$base/Telegram" "$proof/$variant" "${extra[@]}" || rc=1
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: sticker-shared
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
