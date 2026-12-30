@@ -1,0 +1,63 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift b/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
+index 0ea4d6be73..568125513c 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListKeyboardSelection.swift
+@@ -13,14 +13,32 @@
+         return nil
+     }
+ 
++    static func traceFit(_ phase: Int, _ view: LoomView?, _ key: String?, _ arg: CGFloat) {
++        #if SAMPLE_ACCOUNT && os(Linux)
++        guard CommandLine.arguments.contains("--sample"), ProcessInfo.processInfo.environment["TG_TEST_FIT"] == "1",
++              ProcessInfo.processInfo.environment["TG_ISOLATED_PROFILE"]?.hasPrefix("stress-") == true,
++              let view, let list = view.scrollElement(id: ChatListLoomBody.rowScope) else { return }
++        let row = key.flatMap { view.element(id: $0) }
++        let fields = [arg, list.scrollOffset.y, list.maxScrollOffset, list.frame.height, list.contentInsetBottom, row?.frame.height ?? -1, list.contentSize.height]
++        let numbers = fields.map { String(describing: $0) }.joined(separator: " ")
++        FileHandle.standardError.write(Data("8270 \(phase) \(numbers)\n".utf8))
++        #endif
++    }
++
+     static func reveal(_ key: String, in view: LoomView, topInset: CGFloat, highlightStep: Int? = nil, previous: String? = nil, onScrolledAway: ((Bool) -> Void)? = nil) {
++        traceFit(1, view, key, CGFloat(highlightStep ?? 0))
+         view.revealRow(key, within: ChatListLoomBody.rowScope, topInset: topInset, direction: highlightStep?.signum(), previous: previous)
++        traceFit(2, view, key, CGFloat(highlightStep ?? 0))
+         if let step = highlightStep, abs(step) > 1, let list = view.scrollElement(id: ChatListLoomBody.rowScope),
+            list.isAtBottom || view.element(id: key) == nil, let y = view.contentOffset(of: key, in: list) {
+             let offset = y - topInset
++            traceFit(3, view, key, offset)
+             if list.frame.height > 0 { onScrolledAway?(list.clampedScrollOffset(offset) > list.frame.height) }
++            traceFit(4, view, key, offset)
+             view.scroll(list, toOffset: offset, animated: false)
++            traceFit(5, view, key, offset)
+             view.updateNow()
++            traceFit(6, view, key, offset)
+         }
+     }
+ }
+diff --git a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+index eafffd1ead..a59b2c35db 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
++++ b/packages/ChatListUI/Sources/ChatListUI/ChatListLoomBody.swift
+@@ -797,11 +797,13 @@
+     }
+ 
+     func setBottomInset(_ height: CGFloat) {
++        ChatListKeyboardSelection.traceFit(7, screen.loomView, highlightedKey, height)
+         guard screen.containerContentInsets.bottom != height else { return }
+         if let loomView = screen.loomView {
+             setViewportHeight(loomView.bounds.height - height)
+         }
+         screen.updateContainerContentInsets(NSEdgeInsets(top: 0, left: 0, bottom: height, right: 0))
++        ChatListKeyboardSelection.traceFit(8, screen.loomView, highlightedKey, height)
+     }
+ 
+     private static func isInsideAccessibilityRowWindow(id: String, order: [String], in view: LoomView, includes: (String) -> Bool) -> Bool {
+@@ -940,6 +942,7 @@
+             if let previous, previous != y { self.closeIdleReveal() }
+             let height = element.frame.height
+             if height > 0 { self.updateWindow(height: height, nearTop: y <= height * 0.5) }
++            ChatListKeyboardSelection.traceFit(9, self.screen.loomView, self.highlightedKey, y)
+             if height > 0 { self.onScrolledAway?(y > height) }
+             if y > StoryRevealModel.scrolledAwayOffset { self.onScrolled?() }
+             if self.liveStart != nil { self.updateAutohide(element) }
