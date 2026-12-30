@@ -1,0 +1,54 @@
+name: Check the real baseline and the marked topic plus neighbors on current loom
+on:
+  push:
+    branches: [codex/qa28-range-adjustments]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: fa114980280e25fcb01769dcfb937560741a3ebf
+  ENGINE: 1be4d1119016d35a259ba3063980c4d4f13bc825
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Use the public Loom and tools pins
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = 284f9c73f984a0e5de88059275a1bd75ede21bec
+          git diff --exit-code HEAD
+          sha256sum ../checks/*.patch
+      - name: Run every check on the unmodified commit and on each change
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/lints"
+          bash ../checks/LintSet.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: range-adjustments
+          path: ${{ runner.temp }}/lints/
+          retention-days: 3
+          if-no-files-found: warn
