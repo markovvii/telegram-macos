@@ -1,0 +1,121 @@
+name: Compare voice seek, vertical and video gain, paused PiP and fullscreen on the two Loom revisions
+on:
+  push:
+    branches: [codex/qa28-two-players]
+permissions:
+  contents: read
+  actions: read
+env:
+  CLIENT: 3604dd4e371fad48f53546788200c72d028fab0c
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 42
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: 3604dd4e371fad48f53546788200c72d028fab0c
+          persist-credentials: false
+          sparse-checkout: tools/stress-chat
+      - name: Verify the source run and fetch its bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo '61c9003bdfe045578dc646e0adf95a017de4eecc0a5d7b8d90435d7a1090af10  Capture.py' | sha256sum --check
+          echo '55e55c5563af97c7acd850d72f74eb90a55c190707b129125124bf5e938036ca  FixedSeek.py' | sha256sum --check
+          echo '506917fcc565c00d29fb3c79b0832a07e2588ec00775d782197dcac8e9e477d1  PointerPanel.py' | sha256sum --check
+          echo '9f3c8a7fa16ee9c3003c3e4102371e62f78d38dadb7412bf22315c1a09edab32  ReturnVideo.py' | sha256sum --check
+          echo '1aeae4c76550ac9034bc98967a058020365a68eba9a590df94abfc3e42ec92e0  ShiftReturn.py' | sha256sum --check
+          echo '7388fdc9d572069504354e71881f942b2570a8de81067b52223d0d0b561d3b5d  StableAudio.py' | sha256sum --check
+          echo '1b6db1a1273314ed0c5e5847b1a12c3a20413324c06771c3f4bf7ef947ee3eb4  VoiceVolume.py' | sha256sum --check
+          echo '33550bf7396e337c06fb1c5c6a380fc0cc65aadce78c0352a47cde192128c63a  VerifyPaused.py' | sha256sum --check
+          test "$(git -C source rev-parse HEAD)" = "$CLIENT"
+          mkdir -m700 "$RUNNER_TEMP/proof"
+          for side in control paired; do
+            if [[ "$side" == control ]]; then
+              run=52713883946
+              ci=12aacdbde07d7364a8b2466a86c224dc87c14279
+              loom=c3b6f606125649fbe50f592fc82a694f741a71f1
+            else
+              run=52696350071
+              ci=8a6fa8992775d34dca33f20440923491f1aefa20
+              loom=870f346cda65119c045beaba67a57653d84bcde1
+            fi
+            test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .head_sha)" = "$ci"
+            meta="$RUNNER_TEMP/proof/$side"
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "player-$side-metadata" -D "$meta"
+            test "$(sed -n 1p "$meta/revisions")" = "$CLIENT"
+            test "$(sed -n 2p "$meta/revisions")" = "$loom"
+            test "$(sed -n 3p "$meta/revisions")" = 5f7947b46c000cf58a7e8960cf1ceb45c7fda9f6
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "player-$side-app" -D "$RUNNER_TEMP/$side-bundle"
+            exe="$RUNNER_TEMP/$side"
+            mkdir "$exe"
+            tar --zstd -xf "$RUNNER_TEMP/$side-bundle/before.tar.zst" --no-same-owner -C "$exe"
+            (cd "$exe"; sha256sum --check "$meta/before.sha256";sha256sum Telegram libloom_gpui.so) | tee "$meta/linked.sha256"
+          done
+          diff -u <(sed '/^index /d' "$RUNNER_TEMP/proof/control/next-pin-lock.diff") <(sed '/^index /d' "$RUNNER_TEMP/proof/paired/next-pin-lock.diff")
+      - name: Install runtime and X11 packages
+        run: |
+          sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -o Acquire::Retries=2 -q update
+          sudo apt-get -o Acquire::https::Timeout=15 -o Acquire::http::Timeout=15 -o Acquire::Retries=2 -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils pulseaudio pulseaudio-utils python3-pil python3-psutil zstd imagemagick
+          command -v xprop
+          /usr/bin/python3 -c 'import PIL.Image, Xlib, psutil'
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi'
+      - name: Play, pause and seek synthetic audio and video in isolated windows
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          rc=0
+          for side in control paired; do
+            base="$RUNNER_TEMP/$side"
+            for scenario in voice volume gallery returned pointer; do
+              empty=$(mktemp -d)
+              case "$scenario" in
+                voice|gallery) program=FixedSeek.py; args=(--only "$scenario");;
+                volume) program=VoiceVolume.py; args=(--only volume);;
+                returned) program=ShiftReturn.py; args=();;
+                pointer) program=PointerPanel.py; args=(--only plain);;
+              esac
+              echo "$side $scenario"
+              timeout 350 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+                HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+                /usr/bin/python3 -Bu "$PWD/$program" "$PWD/source" "$base/Telegram" "$proof/$side/$scenario" "${args[@]}" || rc=1
+            done
+            /usr/bin/python3 -Bu VerifyPaused.py "$proof/$side/returned" || rc=1
+            /usr/bin/python3 -B - "$proof/$side" <<'PY' || rc=1
+          import json, sys
+          from pathlib import Path
+          root=Path(sys.argv[1])
+          for name, kind in [('voice','voice'),('volume','volume'),('gallery','gallery'),('pointer','plain'),('returned','video'),('returned','fullscreen')]:
+              v=json.loads((root/name/kind/'result.json').read_text())
+              brief={k:v[k] for k in ('voice_seek','resumed','gain_confirmed','paused_volume','comparison','before_return','after_return','errors') if k in v}
+              if kind=='volume':
+                  brief['positions']=[(item['value'],item['painted_center_y'],item['audio']['median_rms']) for item in v['vertical_volume']]
+              if name=='returned':
+                  brief['paused_peak']=v['until_play_audio']['peak_rms']
+                  brief['playing_ms']=v['resumed_audio']['tone_ms']
+              print(root.name,kind,brief)
+              assert not v['errors']
+          PY
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: two-players
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
