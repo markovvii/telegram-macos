@@ -1,0 +1,248 @@
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/LeakTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/LeakTests.swift
+index 19219a92..a70a37ce 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/LeakTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/LeakTests.swift
+@@ -112,9 +112,8 @@ final class LeakTests: XCTestCase {
+         state pb = ["duration": 10, "offset": 2, "speed": 1]
+         VStack { Slider(0.3, lineWidth: 2).linear(["ranges": [[0, 1]], "align": "center"]).playback(pb).frame(width: 200, height: 2).id("bar") }
+         """, size: NSSize(width: 300, height: 50)) { v, _ in
+-            let l = v.element(id: "bar")?.renderObject as? BarLayer
+-            XCTAssertNotNil(l?.linear)
+-            return [WeakBox(l, "linear BarLayer")]
++            let track = try XCTUnwrap(v.attachmentLayer(id: "bar"))
++            return [WeakBox(track, "linear track"), WeakBox(try XCTUnwrap(track.sublayers?.last), "linear progress")]
+         }
+ 
+         try assertViewFreed("""
+@@ -164,16 +163,16 @@ final class LeakTests: XCTestCase {
+         state v = 0.5
+         ZStack(alignment: .topLeading) { Slider(value: $v, step: 0.1, vertical: true).padding(h: 6, v: 11).frame(width: 30, height: 100).id("volume") }.frame(width: 60, height: 140)
+         """, size: NSSize(width: 60, height: 140)) { v, w in
+-            let e = try XCTUnwrap(v.element(id: "volume"))
+-            let layer = try XCTUnwrap(e.renderObject as? BarLayer)
+-            let r = v.rect(of: e)
+-            let knob = CGPoint(x: r.minX + layer.knob.frame.midX, y: r.minY + layer.knob.frame.midY)
++            let thumb = try XCTUnwrap(v.attachmentLayers(id: "volume").last)
++            let r = thumb.convert(thumb.bounds, to: v.layer)
++            let knob = CGPoint(x: r.midX, y: r.midY)
+             v.mouseDown(with: self.mouse(.leftMouseDown, in: v, window: w, at: knob))
+             v.mouseDragged(with: self.mouse(.leftMouseDragged, in: v, window: w, at: CGPoint(x: knob.x, y: knob.y - 12)))
++            XCTAssertEqual(try XCTUnwrap(v.value(of: "v")?.asDouble), 0.7, accuracy: 0.0001)
+             let wheel = try XCTUnwrap(NSEvent(cgEvent: try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 6, wheel2: 0, wheel3: 0))))
+-            v.scrollWheel(with: wheel, at: CGPoint(x: r.midX, y: r.midY))
+-            XCTAssertTrue(v.renderer.hasVerticalSlider)
+-            return [WeakBox(layer, "vertical BarLayer")]
++            v.scrollWheel(with: wheel, at: knob)
++            XCTAssertEqual(try XCTUnwrap(v.value(of: "v")?.asDouble), 0.8, accuracy: 0.0001)
++            return [WeakBox(thumb, "vertical knob")]
+         }
+ 
+         try assertViewFreed("""
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/LinearProgressTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/LinearProgressTests.swift
+index 857eea3f..736da0c3 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/LinearProgressTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/LinearProgressTests.swift
+@@ -6,12 +6,6 @@ import LoomTelegram
+ final class LinearProgressTests: WindowTestCase {
+     private func makeView(_ source: String) throws -> LoomView { try mountTitled(testView(source, 300, 100)) }
+ 
+-    private func bar(_ view: LoomView) throws -> (Element, BarLayer, LoomLinearBar) {
+-        let e = try XCTUnwrap(view.element(id: "bar"))
+-        let l = try XCTUnwrap(e.renderObject as? BarLayer)
+-        return (e, l, try XCTUnwrap(l.linear))
+-    }
+-
+     private func linearSlider(_ view: LoomView) throws -> Element {
+         let bar = try XCTUnwrap(view.element(id: "bar"))
+         XCTAssertEqual(view.attachmentLayers(id: "bar").count, 1)
+@@ -44,7 +38,6 @@ final class LinearProgressTests: WindowTestCase {
+     func testLayoutFollowsLinearProgressControl() throws {
+         let v = try makeView(uiFixture("linear-ranges"))
+         v.setDeveloperRasterScale(2)
+-        v.forceFullRender()
+         let bar = try linearSlider(v)
+         let frame = v.rect(of: bar)
+         let container = try XCTUnwrap(v.attachmentLayers(id: "bar").first)
+@@ -114,46 +107,47 @@ final class LinearProgressTests: WindowTestCase {
+         XCTAssertEqual(v.runtime.value(of: "changes"), .int(3))
+     }
+ 
++    private func playbackView(_ name: String, clock: @escaping () -> Double) throws -> LoomView {
++        var context = plainContext()
++        context.libraries = LoomLibraries.standard.merged(with: LoomLibraries())
++        context.libraries.implement("time.media") { _ in .double(clock()) }
++        let source = try "import time\nstate sampled = 0\non sampleClock() { sampled = time.media() }\n" + uiFixture(name)
++        let view = try mountTitled(testView(source, 300, 100, context: context, trust: .app))
++        try XCTUnwrap(view.rustPage).clock = clock
++        XCTAssertTrue(view.runtime.handle("sampleClock"))
++        XCTAssertEqual(view.value(of: "sampled")?.asDouble, clock())
++        return view
++    }
++
++    private func play(_ view: LoomView, _ begin: Double, _ offset: Double, width: CGFloat, file: StaticString = #filePath, line: UInt = #line) throws {
++        view.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(begin), "offset": .double(offset), "speed": .double(1)]))
++        XCTAssertEqual(try XCTUnwrap(view.attachmentLayer(id: "bar")?.sublayers?.last).bounds.width, width, file: file, line: line)
++        XCTAssertEqual(view.frameClock?.subscriberCount ?? 0, width == 200 ? 0 : 1, file: file, line: line)
++    }
++
+     func testPlaybackKeepsARunWithinAFifthOfASecond() throws {
+-        let v = try makeView(uiFixture("linear-seek"))
+-        let (_, l, b) = try bar(v)
+-        var clock: CFTimeInterval = 101
+-        b.now = { clock }
+-        v.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(100), "offset": .double(2), "speed": .double(1)]))
+-        let progress = try XCTUnwrap(b.container.sublayers?.last)
+-        let first = try XCTUnwrap(progress.animation(forKey: LoomLinearBar.widthKey))
+-        XCTAssertTrue(b.isPlaying)
+-        v.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(101), "offset": .double(3.1), "speed": .double(1)]))
+-        XCTAssertTrue(progress.animation(forKey: LoomLinearBar.widthKey) === first)
++        var clock = 101.0
++        let v = try playbackView("linear-seek") { clock }
++        try play(v, 100, 2, width: 60)
++        try play(v, 101, 3.1, width: 60)
+         clock = 102
+-        v.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(102), "offset": .double(5), "speed": .double(1)]))
+-        let second = try XCTUnwrap(progress.animation(forKey: LoomLinearBar.widthKey) as? CABasicAnimation)
+-        XCTAssertFalse(second === first)
+-        XCTAssertEqual(second.timeOffset, 5)
+-        XCTAssertEqual(second.beginTime, 102)
++        try play(v, 102, 5, width: 100)
+         v.setAndUpdate("p", .double(0.2))
+-        XCTAssertTrue(progress.animation(forKey: LoomLinearBar.widthKey) === second)
++        clock = 103
++        v.frameClock?.deliver(clock)
++        let track = try XCTUnwrap(v.attachmentLayer(id: "bar"))
++        XCTAssertEqual(track.sublayers?.last?.bounds.width, 120)
+         v.setAndUpdate("pb", .null)
+-        XCTAssertNil(progress.animation(forKey: LoomLinearBar.widthKey))
+-        XCTAssertFalse(b.isPlaying)
+-        l.resetLinear()
+-        XCTAssertNil(l.linear)
+-        XCTAssertNotNil(l.track.superlayer)
++        XCTAssertEqual(try XCTUnwrap(v.attachmentLayer(id: "bar")?.sublayers?.last).bounds.width, 40)
++        XCTAssertEqual(v.frameClock?.subscriberCount, 0)
++        XCTAssertNotNil(track.superlayer)
+     }
+ 
+     func testAFinishedRunIsNotAddedAndStopsTheRunningOne() throws {
+-        let v = try makeView(uiFixture("linear-stop"))
+-        let (_, _, b) = try bar(v)
+-        b.now = { 101 }
+-        v.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(100), "offset": .double(2), "speed": .double(1)]))
+-        let progress = try XCTUnwrap(b.container.sublayers?.last)
+-        XCTAssertNotNil(progress.animation(forKey: LoomLinearBar.widthKey))
+-        v.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(100), "offset": .double(9.5), "speed": .double(1)]))
+-        XCTAssertNil(progress.animation(forKey: LoomLinearBar.widthKey))
+-        XCTAssertFalse(b.isPlaying)
+-        XCTAssertEqual(progress.bounds.width, 200)
+-        v.setAndUpdate("pb", .record(["duration": .double(10), "begin": .double(100), "offset": .double(9.6), "speed": .double(1)]))
+-        XCTAssertNil(progress.animation(forKey: LoomLinearBar.widthKey))
++        let v = try playbackView("linear-stop") { 101 }
++        try play(v, 100, 2, width: 60)
++        try play(v, 100, 9.5, width: 200)
++        try play(v, 100, 9.6, width: 200)
+     }
+ 
+     func testWithoutLinearTheSliderIsUnchanged() throws {
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/PreciseSliderTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/PreciseSliderTests.swift
+index 6c441857..aae23d59 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/PreciseSliderTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/PreciseSliderTests.swift
+@@ -1,6 +1,5 @@
+ import AppKit
+ import XCTest
+-@testable import LoomCompiler
+ @testable import LoomCore
+ @_spi(LoomTools) @testable import LoomUI
+ import LoomTelegram
+@@ -22,7 +21,6 @@ final class PreciseSliderTests: WindowTestCase {
+         let view = try makeView("VStack { Slider(0.37, lineWidth: 3).id(\"slider\").frame(height: 20).fillWidth() }.padding(h: 20)")
+         for scale in [2.0, 1.0] as [CGFloat] {
+             view.setDeveloperRasterScale(scale)
+-            view.forceFullRender()
+             let slider = view.rect(of: try XCTUnwrap(view.element(id: "slider")))
+             let layer = try sliderPaint(view)
+             let ink = try XCTUnwrap(layer.track.sublayers?.last)
+@@ -157,36 +155,42 @@ final class PreciseSliderTests: WindowTestCase {
+         XCTAssertEqual(ax.accessibilityCustomActions()?.map { $0.name }, ["Up", "Down"])
+     }
+ 
+-    func testKnobBitmapsAreBounded() {
+-        for i in 0..<100 {
+-            _ = BarLayer.knobImage(20, scale: 2, ring: LoomTheme.rgb(UInt32(i)), disc: LoomTheme.rgb(0xffffff))
++    func testKnobBitmapsAreBounded() throws {
++        let view = try makeView("state ink = \"#000000\"\nVStack { Slider(0.5, lineWidth: 3).borderColor(ink).foreground(\"#ffffff\").frame(height: 20).fillWidth().id(\"slider\") }")
++        view.setDeveloperRasterScale(2)
++        func image(_ i: Int) throws -> AnyObject {
++            view.setAndUpdate("ink", .string(String(format: "#%06x", UInt32(i))))
++            return try XCTUnwrap(sliderPaint(view).knob.contents) as AnyObject
+         }
+-        XCTAssertLessThanOrEqual(BarLayer.knobs.count, 32)
++        let images = try (0..<100).map(image)
++        XCTAssertEqual(Set(images.map(ObjectIdentifier.init)).count, 100)
++        let reused = try images.indices.reversed().filter { try image($0) === images[$0] }
++        XCTAssertGreaterThan(reused.count, 1)
++        XCTAssertLessThanOrEqual(reused.count, 32)
+     }
+ 
+     func testPooledLayersTakeTheNewBackingScale() throws {
+-        let view = try makeView("VStack { Text(\"a\"); Slider(0.5, lineWidth: 3).frame(height: 20).fillWidth() }")
+-        view.renderer.scale = 1
+-        view.forceFullRender()
+-        view.runtime.root.forEachDescendant { e in
+-            if let l = e.renderObject as? CALayer { XCTAssertEqual(l.contentsScale, 1, "\(e.kind)") }
++        let view = try makeView("VStack { Text(\"a\").id(\"caption\"); Slider(0.5, lineWidth: 3).frame(height: 20).fillWidth().id(\"slider\") }")
++        view.setDeveloperRasterScale(2)
++        view.setDeveloperRasterScale(1)
++        for id in ["caption", "slider"] {
++            let layers = paintLayers(view, id)
++            XCTAssertFalse(layers.isEmpty)
++            for layer in layers { XCTAssertEqual(layer.contentsScale, 1, id) }
+         }
+     }
++
+     func testRowAndItsAccessibilityActionsAreFreedWithTheView() throws {
+         weak var weakView: LoomView?
+         var actions: [NSAccessibilityCustomAction] = []
+         try autoreleasepool {
+-            let doc = try LoomCompiler.compile("Screen { Card { PreciseSliderRow(value: 0.25, id: \"p\", markers: [\"1\", \"9\"], showValue: \"25\", editable: true) } }", prelude: LoomPrelude.telegram)
+-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+-            window.isReleasedWhenClosed = false
+-            let view = LoomView(document: try Document(data: doc.encoded()), frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+-            window.contentView = view
++            let view = try testView("Screen { Card { PreciseSliderRow(value: 0.25, id: \"p\", markers: [\"1\", \"9\"], showValue: \"25\", editable: true) } }", 400, 200)
++            let window = makeTestWindow(showing: view)
+             view.updateNow()
+             let ax = (view.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }.first
+             actions = ax?.accessibilityCustomActions() ?? []
+             weakView = view
+-            window.contentView = nil
+-            window.close()
++            closeTestWindow(window, detach: true)
+         }
+         let deadline = Date().addingTimeInterval(5)
+         while weakView != nil && Date() < deadline {
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/SliderKnobTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/SliderKnobTests.swift
+index ac74fef1..3188b986 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/SliderKnobTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/SliderKnobTests.swift
+@@ -22,8 +22,8 @@ final class SliderKnobTests: WindowTestCase {
+         let layer = try sliderPaint(view)
+         XCTAssertEqual(layer.track.frame, CGRect(x: 8.5, y: 12, width: 200, height: 2))
+         XCTAssertEqual(try XCTUnwrap(layer.fill.first).frame, CGRect(x: 108.5, y: 12, width: 50, height: 2), "the fill runs from the origin to the value")
+-        XCTAssertEqual(layer.knob.frame.origin, CGPoint(x: 150 - BarLayer.knobPad, y: 4 - BarLayer.knobPad), "the knob image carries its shadow in a 3 pt pad")
+-        XCTAssertEqual(layer.knob.frame.height, 17 + BarLayer.knobPad * 2)
++        XCTAssertEqual(layer.knob.frame.origin, CGPoint(x: 147, y: 1), "the knob image carries its shadow in a 3 pt pad")
++        XCTAssertEqual(layer.knob.frame.height, 23)
+         XCTAssertNotNil(layer.knob.contents)
+         XCTAssertEqual(layer.knob.shadowOpacity, 0)
+         XCTAssertEqual(try XCTUnwrap(layer.fill.first).backgroundColor, LoomTheme.rgb(0x0000ff))
+@@ -34,7 +34,7 @@ final class SliderKnobTests: WindowTestCase {
+ 
+         view.setAndUpdate("v", .double(-100))
+         XCTAssertEqual(try XCTUnwrap(layer.fill.first).frame, CGRect(x: 8.5, y: 12, width: 100, height: 2), "a negative value fills from the value to the origin")
+-        XCTAssertEqual(layer.knob.frame.minX, -BarLayer.knobPad)
++        XCTAssertEqual(layer.knob.frame.minX, -3)
+     }
+ 
+     func testWithoutOriginFillsFromMinimumWithoutTick() throws {
