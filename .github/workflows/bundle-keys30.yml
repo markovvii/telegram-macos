@@ -1,0 +1,96 @@
+name: Test the original Windows installer and the portable QA package
+on:
+  push:
+    branches: [codex/qa28-bundle-keys30]
+permissions:
+  actions: read
+  contents: read
+env:
+  BUILD: '52754095530'
+  EXPECTED_CI: 2e64057544e7ac71af4c936c4e66d64d1ac5d722
+  BASE: 1ab8929f2a201db4b37409d8fddf9116258a576a
+  PYTHONUTF8: '1'
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'false'
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [portable, installer]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the original release on a separate machine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'markovvii/telegram-macos') { throw 'Unexpected owner' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -cne $env:EXPECTED_CI -or $run.conclusion -ne 'success') { throw 'Verify original CI run' }
+          $artifact = (gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD/artifacts" | ConvertFrom-Json).artifacts | Where-Object name -eq 'Telegram-x64-Release-30-Dec'
+          if ($LASTEXITCODE -or $artifact.expired -or !$artifact.id -or $artifact.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Need the original digest' }
+          $source = Join-Path $env:RUNNER_TEMP 'native'
+          $outer = Join-Path $env:RUNNER_TEMP 'artifact.zip'
+          python -B -c "import subprocess as sp,sys; sp.run(['gh','api',sys.argv[1]],stdout=open(sys.argv[2],'xb'),check=True)" "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$($artifact.id)/zip" $outer
+          if ($LASTEXITCODE) { exit 1 }
+          $digest = (Get-FileHash $outer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ("sha256:$digest" -cne $artifact.digest -or (Get-Item $outer).Length -ne $artifact.size_in_bytes) { throw 'Bad digest or size' }
+          "Outer artifact matched GitHub SHA-256 $digest"
+          Expand-Archive -LiteralPath $outer -DestinationPath $source
+          python -Bu -c "import VerifyZip as v,sys; print(v.validate_inputs(v.Path(sys.argv[1])))" $source
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Check the real setup and removal in a private temporary directory
+        if: matrix.kind == 'installer'
+        shell: pwsh
+        run: |
+          python -Bu InstallProbe.py (Join-Path $env:RUNNER_TEMP 'native')
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: matrix.kind == 'portable'
+        with:
+          repository: TelegramMessenger/telegram-macos
+          path: source
+          ref: ${{ env.BASE }}
+          sparse-checkout: tools/package-app
+          persist-credentials: false
+      - name: Keep the original program and verify the two fresh launches
+        if: matrix.kind == 'portable'
+        shell: pwsh
+        run: |
+          if ((git -C source rev-parse HEAD) -cne $env:BASE) { throw 'Wrong packaging tool' }
+          $from = Join-Path $env:RUNNER_TEMP 'native'
+          $to = Join-Path $env:RUNNER_TEMP 'portable'
+          $checks = Join-Path $env:RUNNER_TEMP 'checks'
+          python -Bu VerifyZip.py $from $to $checks
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Extract with Windows and open the settings window through Start.exe
+        if: matrix.kind == 'portable'
+        shell: pwsh
+        run: |
+          $candidate = Join-Path $env:RUNNER_TEMP 'portable\Telegram-Loom-1ab8929f-win64.zip'
+          $out = Join-Path $env:RUNNER_TEMP 'Проверка Telegram'
+          Expand-Archive -LiteralPath $candidate -DestinationPath $out
+          python -Bu OpenCheck.py $out
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: success() && matrix.kind == 'portable'
+        with:
+          name: Portable-Windows-x64-30
+          path: ${{ runner.temp }}/portable/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled() && matrix.kind == 'portable'
+        with:
+          name: Portable-checks-30
+          path: ${{ runner.temp }}/checks/
+          retention-days: 7
+          if-no-files-found: warn
