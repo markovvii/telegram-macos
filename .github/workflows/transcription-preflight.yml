@@ -1,0 +1,71 @@
+name: Check the transcription document that blocks the sample build
+on:
+  push:
+    branches: [codex/qa28-transcription-preflight]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: f0852e191d560c8fd673a9bb4c8d73defe72c8b6
+  ENGINE: 1be4d1119016d35a259ba3063980c4d4f13bc825
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Reuse the exact packaged desktop driver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/52696830557" --jq .head_sha)" = "f0f19ce951f880bf5f6f533f11f95d25ffd9dda1"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18219312674/zip" > "$RUNNER_TEMP/desktop.zip"
+          echo "6b189bd5290e9c827fe4df85a848247d2e9262038f39acde08856282020ed98c  $RUNNER_TEMP/desktop.zip" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/command" "$RUNNER_TEMP/driver"
+          cd "$RUNNER_TEMP/command"
+          unzip -q "$RUNNER_TEMP/desktop.zip"
+          chmod +x LoomDesktop
+          echo "LD_LIBRARY_PATH=$PWD:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LOOM_DESKTOP=$PWD/LoomDesktop" >> "$GITHUB_ENV"
+          sha256sum LoomDesktop > "$RUNNER_TEMP/driver/cli.sha256"
+      - name: Compare both source revisions with the same pinned compiler
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$ENGINE"
+          dir=packages/DataUsageUI/Sources/DataUsageUI/Loom
+          prelude=packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
+          strings=Telegram-Mac/en.lproj/Localizable.strings
+          test -f "$dir/settings.transcription.loom"
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libxkbcommon-x11-0 libx11-xcb1 libxcb-present0 libxcb-randr0 libxcb-xfixes0 libxcb-xkb1 libxcb-shape0 libpipewire-0.3-0 libasound2t64 libgbm1 libegl1 libpulse0 libvulkan1 libwebkit2gtk-4.1-0
+          ldd "$LOOM_DESKTOP" | grep 'not found' && exit 1 || true
+          temp="$RUNNER_TEMP/driver"
+          git fetch --no-tags --depth=1 origin f124ef21cb8f440b16e58c7ca84e999ceaa2f688
+          test "$(git rev-parse FETCH_HEAD:packages/Loom)" = "$ENGINE"
+          for side in current known; do
+            if [[ "$side" == known ]];then git restore --source FETCH_HEAD --worktree -- "$dir" "$prelude" "$strings";fi
+            code=0
+            "$LOOM_DESKTOP" --test "$dir/settings.transcription.loom" --prelude "$PWD/$prelude" --strings "$PWD/$strings" > "$temp/$side.log" 2>&1 || code=$?
+            echo "$side $code"
+            head -3 "$temp/$side.log" | cut -c1-201
+            tail -3 "$temp/$side.log" | cut -c1-201
+            if [[ "$side" == known ]]; then ! grep -F 'statusControl is an action function' "$temp/$side.log"; else grep -F 'statusControl is an action function' "$temp/$side.log";fi
+          done
