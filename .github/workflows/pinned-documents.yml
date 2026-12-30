@@ -1,0 +1,105 @@
+name: Check the settings, topic and chat header documents on the new client pin
+on:
+  push:
+    branches: [codex/qa28-pinned-documents]
+permissions:
+  contents: read
+env:
+  SOURCE: a5a15354b74d3755a11c8b304d5c8fbe5bab3549
+  ENGINE: 1ab634ed55c3c2765bcfe2671759d5b5295143c4
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned Linux desktop command line
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/driver"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          (cd ../checks && sha256sum --check <<'HASHES'
+          1c3ffd2b12de7b94e6531322abfecb0594b1a6de4be6dace358b0bf4eba0035f  HeaderPairs.sh
+          86811257414d5e4cc2411018de2726a0d49694701f61031af888f4f825e58b89  HistoryDoc.sh
+          8ef5c03f871254da102ccbfaebcb42b905b2b6ab613bf5d715e2dd5e151f94f6  WallPages.sh
+          9b53e609c70a2a38d1301658ed8c0a79c8d59a1bc58e4d5f848dce0dafd77cd7  with-fallback.patch
+          e894114bb945281204815b034bc1e9abe10613fc7918325952320ceb62332594  production.patch
+          50e4c51684cc1c0a898b7fa014646c8b023273eed669a24183c9c8d420a47e1f  regression.patch
+          2c20b21f1ce48b0c7946cd7f4428d4bc88f86052fc2b8db6033c38ca3ea5ce81  history.patch
+          d3ac303bf361b7b9be21092d342649e28c773e3d9e6aabf82105d005214b41fe  wallpaper.patch
+          ea1e6a5e3a7ae25218850aa76ed6e46a10c54c6a30f62bbdb8f506ba3cbfe7b5  wallpaper-test.patch
+          HASHES
+          )
+          git apply --check ../checks/{history,wallpaper,with-fallback}.patch
+          CARGO_BUILD_JOBS=4 bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.a
+          cd packages/Loom
+          if ! bash Devkit/desktop/package.sh > "$RUNNER_TEMP/driver/build.log" 2>&1;then
+            grep -iE 'error:|failed to|cannot find' "$RUNNER_TEMP/driver/build.log" |tail -20|cut -c1-234||true
+            tail -15 "$RUNNER_TEMP/driver/build.log"
+            exit 1
+          fi
+          echo "LD_LIBRARY_PATH=$PWD/Devkit/desktop/dist/LoomDesktop:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "LOOM_DESKTOP=$PWD/Devkit/desktop/dist/LoomDesktop/LoomDesktop" >> "$GITHUB_ENV"
+      - name: Check opening chat backgrounds, topic text, and animated chat headers
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/driver/"{appearance,topics,headers}
+          result=0
+          xvfb-run -a dbus-run-session -- bash ../checks/WallPages.sh || result=1
+          git diff --exit-code HEAD
+          xvfb-run -a dbus-run-session -- bash ../checks/HistoryDoc.sh || result=1
+          git diff --exit-code HEAD
+          xvfb-run -a dbus-run-session -- bash ../checks/HeaderPairs.sh || result=1
+          git apply --reverse --whitespace=error ../checks/with-fallback.patch
+          git diff --exit-code HEAD
+          exit "$result"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: pinned-documents
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled() && env.LOOM_DESKTOP != ''
+        with:
+          name: desktop-checks
+          path: app/packages/Loom/Devkit/desktop/dist/LoomDesktop/
+          retention-days: 1
