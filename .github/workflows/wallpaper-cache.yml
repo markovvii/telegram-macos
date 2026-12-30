@@ -1,0 +1,75 @@
+name: Inspect the settings page through the native accessibility bus
+on:
+  push:
+    branches: [codex/qa28-wallpaper-cache]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52808508470'
+  EXPECTED_CI: 71c65dc7d18d2c0015fa72f728e44ea735c0b411
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: source
+          repository: TelegramMessenger/telegram-macos
+          ref: 1d4cf6fe3209d457fefbd4f33fd16bc28183b9ed
+          persist-credentials: false
+      - name: Fetch verified temporary bundles and the test harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git -C source rev-parse HEAD)" = "1d4cf6fe3209d457fefbd4f33fd16bc28183b9ed"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          sha256sum --check <<'HASHES'
+          15e368c87b93ae1c90cae222ee1afc14a82ee4d09875095f8c1246f4f6fea6ea  Capture.py
+          34476b731e2927dd1396a30b04b4bdace9fb1903e907f2698e837f69ae0ec607  PanelFocus.py
+          HASHES
+          mkdir -p "$RUNNER_TEMP/records"
+          gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n wallpaper-host-comparison -D "$RUNNER_TEMP/receipt"
+          for side in before after; do
+            gh run download "$BUILD" --repo "$GITHUB_REPOSITORY" -n "wallpaper-host-$side-telegram" -D "$RUNNER_TEMP/$side-bundle"
+            archive="$RUNNER_TEMP/$side-bundle/$side.tar.zst"
+            test -s "$archive"
+            (cd "$RUNNER_TEMP/$side-bundle"; sha256sum --check "$RUNNER_TEMP/receipt/$side.bundle.sha256")
+            mkdir "$RUNNER_TEMP/$side"
+            zstd -dc "$archive" | tar -xf - --no-same-owner -C "$RUNNER_TEMP/$side"
+            (cd "$RUNNER_TEMP/$side"; sha256sum --check "$RUNNER_TEMP/receipt/$side.sha256")
+            (cd "$RUNNER_TEMP/$side"; sha256sum Telegram libloom_gpui.so) | tee "$RUNNER_TEMP/records/$side.original"
+          done
+      - name: Install Linux runtime and X11 packages
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q install -y --no-install-recommends gsettings-desktop-schemas libvulkan1 mesa-vulkan-drivers libwebkit2gtk-4.1-0 libpulse0 libpipewire-0.3-0 xvfb xauth xdotool openbox dbus-daemon dbus-x11 at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core libxkbcommon-x11-0 libxcb-xfixes0 libxcb-randr0 libxcb-shape0 libx11-xcb1 libxcb-xkb1 libasound2t64 libgbm1 libegl1 libgl1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxrandr2 libxtst6 x11-utils ffmpeg procps util-linux python3-xlib x11-xserver-utils pulseaudio pulseaudio-utils python3-pil python3-psutil zstd imagemagick
+      - name: Request focus and compare the native tree with its uncached counterpart
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          rc=0
+          for side in after before;do
+            empty=$(mktemp -d)
+            timeout 320 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$empty" XDG_RUNTIME_DIR="$empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH=/usr/bin:/bin \
+              /usr/bin/python3 -Bu "$PWD/AccessCheck.py" "$PWD/source" "$RUNNER_TEMP/$side/Telegram" "$RUNNER_TEMP/records/$side" --theme day || rc=1
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-cache
+          path: ${{ runner.temp }}/records/
+          retention-days: 2
+          if-no-files-found: warn
