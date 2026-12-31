@@ -1,0 +1,55 @@
+name: Verify the selected wallpaper on the original matched settings captures
+on:
+  push:
+    branches: [codex/qa28-settings-choice]
+permissions:
+  contents: read
+  actions: read
+env:
+  BUILD: '52867807540'
+  EXPECTED_CI: eec6194073e4c233fd44ecd852aef20a67a176de
+jobs:
+  compare:
+    if: github.repository == 'markovvii/telegram-macos' && github.event.created && github.run_attempt == 1
+    strategy:
+      fail-fast: false
+      matrix:
+        theme: [day, night]
+    env:
+      STYLE: ${{ matrix.theme }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch and authenticate the previous screen captures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD" --jq .head_sha)" = "$EXPECTED_CI"
+          case "$STYLE" in
+            day) id=18290655798; sha=0b0fa662cfe841241702376f62e15d8f826a96b8640828e54eeeb693759cf5c4;;
+            night) id=18288724866; sha=985cbf6d8dd69d46f1ac753e09b3fa86c00e0c448ab9e6c8ce19983a4af8ed0f;;
+            *) exit 1;;
+          esac
+          file="$RUNNER_TEMP/captures.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$file"
+          echo "$sha  $file" | sha256sum --check
+          unzip -q "$file" -d "$RUNNER_TEMP/records"
+      - name: Check visual equivalence and saved state in both app builds
+        run: |
+          set -euo pipefail
+          python3 -c 'import PIL' || python3 -m pip install Pillow
+          python3 -B Choice.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: settings-choice-${{ matrix.theme }}
+          path: ${{ runner.temp }}/records/selection.json
+          retention-days: 7
+          if-no-files-found: warn
