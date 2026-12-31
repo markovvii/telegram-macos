@@ -1,0 +1,132 @@
+name: Verify the two native wallpaper expectations on the client pin
+on:
+  push:
+    branches: [codex/qa28-wallpaper-points]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'markovvii/telegram-macos' && github.event.created && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 92
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+      LOOM: d2ee9e8677ba2ddcd521f0f41e1d11f31cbc86e9
+      TG_ISOLATED_PROFILE: test-wall-${{ github.run_id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          path: app
+          ref: ${{ env.APP }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: app/packages/Loom
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.LOOM }}
+          persist-credentials: false
+      - name: Verify the app pin and the exact change in the two tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          echo '37e578247e3e8c962d17e0acc947ebec41b85263129429c0c91c92370468f9c1  ../checks/backgrounds.patch' | shasum -a 256 --check
+          git apply --whitespace=error --index ../checks/backgrounds.patch
+          git diff --cached --check
+          f=packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift
+          test "$(git diff --cached --name-only)" = "$f"
+          out="$RUNNER_TEMP/records"
+          mkdir -p "$out"
+          git diff --cached | tee "$out/change.diff"
+          git show HEAD:"$f" > "$out/old.swift"
+          cp "$f" "$out/new.swift"
+          cp "$out/old.swift" "$f"
+          rustup default stable
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; git rev-parse HEAD; git -C packages/Loom rev-parse HEAD; } | tee "$out/metadata.txt"
+          echo "LOOM_RUST_LIBRARY=$PWD/rust/app/build" >> "$GITHUB_ENV"
+          bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.dylib
+          shasum -a 256 rust/app/build/libloom_bridge.dylib |tee "$out/lib.txt"
+      - name: Run both BackgroundsTests on the pinned engine before and after
+        timeout-minutes: 63
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          export SWIFTPM_MAXIMUM_CONCURRENT_OPERATIONS=3
+          f=packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift
+          pkg=packages/LoomTelegram
+          filter='BackgroundsTests[./]test(WallpaperModesFollowBackgroundView|ThemeWallpaperFollowsTheThemesBackgroundMode)'
+          run_pair() {
+            local side="$1"
+            local code=0
+            swift test --disable-swift-testing -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --package-path "$pkg" --filter "$filter" > "$out/$side.log" 2>&1 || code=$?
+            echo "$side $code" | tee -a "$out/status"
+            grep -E "error:|Test [Cc]ase|Executed [0-9]+ tests|[Ss]ignal [0-9]+" "$out/$side.log" | LC_ALL=C sort -u | head -30 || true
+            tail -10 "$out/$side.log"
+          }
+          run_pair full-before
+          if grep -q 'Test Case .*BackgroundsTests.*started' "$out/full-before.log"; then
+            cp "$out/new.swift" "$f"
+            run_pair full-after
+          else
+            # If unrelated tests do not compile, select the two complete methods and their existing helpers.
+            git diff --exit-code HEAD -- packages/LoomTelegram/Sources
+            dir="$pkg/Tests/LoomTelegramUITests"
+            mv "$dir" "$RUNNER_TEMP/app-ui-tests"
+            mv "$pkg/Tests/LoomTelegramTests" "$RUNNER_TEMP/app-non-ui-tests"
+            mkdir -p "$dir/Portable" "$pkg/Tests/LoomTelegramTests"
+            touch "$pkg/Tests/LoomTelegramTests/Empty.swift" "$dir/Portable/PortableTestHost.swift"
+            sed -n '1,51p' "$RUNNER_TEMP/app-ui-tests/Portable/TestViews.swift" > "$dir/Portable/TestViews.swift"
+            sed -n '1,22p;26,43p;53,64p' "$RUNNER_TEMP/app-ui-tests/WindowTestCase.swift" > "$dir/WindowTestCase.swift"
+            for side in old new; do
+              python3 - "$out/$side.swift" "$f" "$out/$side-selected.txt" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          chosen=s[:s.index('    func testEdgeShadow')].rstrip()+'\n'
+          for part in ('private func wallpaper(', 'private func apply(', 'func testWallpaperModesFollowBackgroundView(', 'private func themed(', 'private func hex(', 'func testThemeWallpaperFollowsTheThemesBackgroundMode('):
+              a=s.index('    '+part)
+              b=s.index('\n',a)
+              if not s[a:b].endswith('}'): b=s.index('\n    }',a)+6
+              chosen+='\n'+s[a:b]+'\n'
+          chosen+='}\n'
+          assert chosen.count('    func test')==2
+          for output in sys.argv[2:]: Path(output).write_text(chosen)
+          PY
+              run_pair "selected-$side"
+            done
+          fi
+          git diff --exit-code HEAD -- packages/LoomTelegram/Sources
+          git -C packages/Loom diff --exit-code
+          shasum -a 256 --check "$out/lib.txt"
+          python3 - "$out" <<'PY'
+          import sys,re
+          from pathlib import Path
+          d=Path(sys.argv[1])
+          for entry in (d/'status').read_text().splitlines()[-2:]:
+              case,rc=entry.split()
+              log=(d/(case+'.log')).read_text(errors='replace')
+              for n in ('testWallpaperModesFollowBackgroundView','testThemeWallpaperFollowsTheThemesBackgroundMode'):
+                  assert any(n in s and 'passed' in s for s in log.splitlines()),(case,n)
+              assert rc=='0',case
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-points
+          path: ${{ runner.temp }}/records/
+          retention-days: 7
+          if-no-files-found: warn

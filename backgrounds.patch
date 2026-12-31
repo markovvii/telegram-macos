@@ -1,0 +1,27 @@
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift
+index 186a4835e..e58a580f4 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift
+@@ -202,10 +202,8 @@ final class BackgroundsTests: WindowTestCase {
+         XCTAssertEqual(linear.colors?.count, 9)
+         XCTAssertEqual(linear.locations?.first?.doubleValue, 0)
+         XCTAssertEqual(linear.locations?.last?.doubleValue, 1)
+-        let (a, b) = LoomWallpaperLayout.points(size: CGSize(width: 200, height: 100), rotation: 90)
+-        XCTAssertEqual(linear.startPoint, a)
+-        XCTAssertEqual(linear.endPoint, b)
+-        XCTAssertEqual(a.x, 0.5 - 0.25, accuracy: 1e-9)
++        XCTAssertEqual(linear.startPoint, CGPoint(x: 0.25, y: 0.5))
++        XCTAssertEqual(linear.endPoint, CGPoint(x: 0.75, y: 0.5))
+         view.setAndUpdate("colors", .list(["#7FA381", "#FFF5C5", "#336F55", "#FBE37D"].map { .string($0) }))
+         XCTAssertFalse(paper().contains { $0 is CAGradientLayer })
+         XCTAssertNotNil(paper().compactMap(\.contents).first)
+@@ -281,7 +279,8 @@ final class BackgroundsTests: WindowTestCase {
+         apply(themed(.light, .gradient(Array(four.prefix(2)), rotation: 90)), to: view)
+         w = try wallpaper(view, "w")
+         XCTAssertNil(w.backgroundColor)
+-        XCTAssertEqual(w.linear?.startPoint, LoomWallpaperLayout.points(size: CGSize(width: 200, height: 100), rotation: 90).0)
++        XCTAssertEqual(w.linear?.startPoint, CGPoint(x: 0.25, y: 0.5))
++        XCTAssertEqual(w.linear?.endPoint, CGPoint(x: 0.75, y: 0.5))
+         apply(themed(.light, .gradient(four, rotation: 0), phase: 3), to: view)
+         w = try wallpaper(view, "w")
+         XCTAssertNil(w.linear)
