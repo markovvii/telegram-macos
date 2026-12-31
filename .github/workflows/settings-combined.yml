@@ -1,0 +1,56 @@
+name: Check the SettingsUI migration against the official Loom pin
+on:
+  push:
+    branches: [codex/qa28-settings-combined]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: ecdb442b83f5e4b85bf8a401078126755ec93774
+  ENGINE: d2ee9e8677ba2ddcd521f0f41e1d11f31cbc86e9
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Use the public Loom and tools pins
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C tools/agent-harness rev-parse HEAD)" = 284f9c73f984a0e5de88059275a1bd75ede21bec
+          git diff --exit-code HEAD
+          echo '3118ed318fc60f1c67798c8ea6d0d247cde1a6836aa5842a3dd73bf58b37c298  ../checks/settings-combined.patch' | sha256sum --check
+          git show HEAD:packages/SettingsUI/Package.swift > "$RUNNER_TEMP/Settings.swift"
+          git grep -n -E 'KeyboardShortcutsCatalog([.]|$)' -- '*.swift'
+      - name: Run every check on the unmodified commit and on each change
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/lints"
+          bash ../checks/LintCombined.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: settings-checks
+          path: ${{ runner.temp }}/lints/
+          retention-days: 3
+          if-no-files-found: warn
