@@ -1,0 +1,1072 @@
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+index 810708f77..a9cd8c47c 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+@@ -9610,6 +9610,13 @@
+       "events": {}, "ids": [], "roles": [], "sizes": {},
+       "sample": "shape: [\"M0 0H252V252H0Z\"], side: 200"
+     },
++    "QrStudioLiveCode": {
++      "family": "containers", "version": 1, "protected": false,
++      "summary": "The QR code on the card of the QR editor: the code and the disc under the logo in one ink, the change of that ink, and the wipe from the old code to a new one. The caller supplies the logo as content.",
++      "parameters": ["side", "shape", "logo", "ink", "fade = nil", "sweep = nil"],
++      "events": {}, "ids": [], "roles": [], "sizes": {},
++      "sample": "side: 200, shape: [\"M0 0H252V252H0Z\"], logo: 50, ink: \"#050506\""
++    },
+     "QrStudioCardInk": {
+       "family": "containers", "version": 1, "protected": false,
+       "summary": "Everything the exported QR card prints in ink: the code with the disc under the logo, and the username line placed by qr.username.",
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+index 73fe287fa..ac35ce034 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+@@ -512,6 +512,43 @@ component QrStudioCodeShape(shape, side, ink = "#000000") {
+         }
+     }.frame(width: side, height: side)
+ }
++component QrStudioLiveCode(side, shape, logo, ink, fade = nil, sweep = nil) {
++    let inks = fade?.colors ?? []
++    let dip = sweep?.dip ?? []
++    ZStack(alignment: .topLeading) {
++        ZStack(alignment: .topLeading) {
++            Rect().fill(ink).frame(width: side, height: side)
++                .keyframes(foreground: inks, times: fade?.times, duration: 0.5, curve: "linear")
++                .mask { QrStudioCodeShape(shape: shape, side: side) }
++        }.frame(width: side, height: side).mask {
++            if sweep != nil {
++                QrStudioWipe(part: "new", side: side, plan: sweep.plan, ink: sweep.ink, pastel: sweep.pastel)
++            } else {
++                Rect().fill("#000000").frame(width: side, height: side)
++            }
++        }
++        if sweep != nil {
++            for part in ["hot", "old", "ember", "line"] key part {
++                ZStack(alignment: .topLeading) {
++                    QrStudioWipe(part: part, side: side, plan: sweep.plan, ink: sweep.ink, pastel: sweep.pastel)
++                }.frame(width: side, height: side).mask {
++                    if part == "line" {
++                        Rect().fill("#000000").frame(width: side, height: side)
++                    } else {
++                        QrStudioCodeShape(shape: part == "hot" ? shape : sweep.shape, side: side)
++                    }
++                }
++            }
++        }
++        ZStack {
++            Rect().fill(ink).frame(width: logo, height: logo).cornerRadius(logo / 2, curve: "circular").pixelSnap(false)
++                .keyframes(foreground: inks, times: fade?.times, duration: 0.5, curve: "linear")
++        }.frame(width: logo, height: logo).pixelSnap(false).offset(x: (side - logo) / 2, y: (side - logo) / 2)
++            .keyframes(scale: dip, times: sweep?.dipTimes, curves: ["easeOut", "linear"], duration: 0.74, restart: sweep?.run)
++        ZStack { content }.frame(width: logo + 8, height: logo + 8).pixelSnap(false).offset(x: (side - logo) / 2 - 4, y: (side - logo) / 2 - 5)
++            .keyframes(scale: dip, times: sweep?.dipTimes, curves: ["easeOut", "linear"], duration: 0.74, restart: sweep?.run)
++    }.frame(width: side, height: side)
++}
+ component QrStudioCardInk(ink, height, shape, logo, line) {
+     ZStack(alignment: .topLeading) {
+         if count(shape) > 0 {
+diff --git a/packages/QrStudioUI/Package.swift b/packages/QrStudioUI/Package.swift
+index a45cdd351..401690ada 100644
+--- a/packages/QrStudioUI/Package.swift
++++ b/packages/QrStudioUI/Package.swift
+@@ -16,7 +16,7 @@ let portableOnly = true
+ #endif
+ 
+ let macOnlyTests = [
+-    "QrStudioBackgroundStageAnimationTests.swift", "QrStudioCodeTracksTests.swift", "QrStudioExportSceneMacTests.swift", "QrStudioRevealDiscTests.swift",
++    "QrStudioBackgroundStageAnimationTests.swift", "QrStudioExportSceneMacTests.swift", "QrStudioRevealDiscTests.swift",
+ ]
+ let hostLibrary = Context.environment["LOOM_HOST_LIBRARY"] ?? Context.packageDirectory + "/../Loom/Devkit/gpui/target/release"
+ let drawsPictures = portableOnly && ["libloom_gpui.so", "libloom_gpui.dylib", "loom_gpui.lib"].contains { FileManager.default.fileExists(atPath: hostLibrary + "/" + $0) }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.loom
+index 70372cbc8..fca6332c1 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.loom
+@@ -1,12 +1,6 @@
+ import "./qr.noise.loom"
+ 
+-state cells = []
+-state modules = 1
+-state side = 240
+-state ink = "#2481cc"
+-state pastel = "#a0d0f8"
+-state births = []
+-state lifetime = 2.2
++let ashLife = 2.2
+ 
+ func noiseAt(seed, salt) {
+     let v = sin(seed * 12.9898 + salt * 78.233) * 43758.5453
+@@ -19,13 +13,13 @@ func flight(k, life, speed, drag, angle, phase) {
+     return [cos(angle) * d + 3 * sin(7 * t + phase) * t, sin(angle) * d + 34 * t * t]
+ }
+ 
+-func particle(cell, j, unit) {
++func particle(cell, j, unit, sweep) {
+     let seed = (cell[1] * 977 + cell[0]) * 0.37 + j * 0.618
+     let kind = noiseAt(seed, 10)
+     let spark = kind > 0.86
+     let flake = kind < 0.12
+     let life = spark ? 0.4 + 0.35 * noiseAt(seed, 3) : 0.42 + 0.4 * noiseAt(seed, 3)
+-    let born = births[cell[1]] + noiseAt(seed, 4) * 0.06
++    let born = sweep.plan.births[cell[1]] + noiseAt(seed, 4) * 0.06
+     let angle = -1.5707963267948966 + (noiseAt(seed, 7) - 0.5) * 3.6
+     let speed = spark ? 480 + 520 * noiseAt(seed, 8) : flake ? 120 + 160 * noiseAt(seed, 8) : 220 + 420 * noiseAt(seed, 8)
+     let drag = spark ? 2 : 2.7
+@@ -34,22 +28,32 @@ func particle(cell, j, unit) {
+     let size = 2 * (spark ? (0.9 + 0.7 * r) * 3.4 : flake ? 2.2 + 2 * r : 0.6 + 1.3 * r)
+     let tone = noiseAt(seed, 11)
+     let points = map(range(11), i => flight(i / 10, life, speed, drag, angle, phase))
+-    return ["spark": spark, "ink": spark || tone < 0.5 ? "#ffffff" : tone < 0.72 ? pastel : ink, "size": size,
++    return ["spark": spark, "ink": spark || tone < 0.5 ? "#ffffff" : tone < 0.72 ? sweep.pastel : sweep.ink, "size": size,
+         "x": (cell[0] + noiseAt(seed, 5)) * unit - size / 2, "y": (cell[1] + noiseAt(seed, 6)) * unit - size / 2,
+         "dx": [0, 0] + map(points, p => p[0]) + [last(points)[0]], "dy": [0, 0] + map(points, p => p[1]) + [last(points)[1]],
+-        "times": [0, born / lifetime] + map(range(11), i => (born + life * i / 10) / lifetime) + [1]]
++        "times": [0, born / ashLife] + map(range(11), i => (born + life * i / 10) / ashLife) + [1]]
+ }
+ 
+-let fade = [0, 0] + map(range(11), i => pow(1 - i / 10, 1.2)) + [0]
+-let shrink = [1, 1] + map(range(11), i => 1 - 0.04 * i) + [0.6]
++func ashFade() = [0, 0] + map(range(11), i => pow(1 - i / 10, 1.2)) + [0]
++func ashShrink() = [1, 1] + map(range(11), i => 1 - 0.04 * i) + [0.6]
++func ashCount(sweep, x, y) = sweep.dark > 600 ? 1 : 1 + floor(hashUnit(y * 977 + x, 1) * 1.99)
+ 
+-ZStack(alignment: .topLeading) {
+-    for cell, index in cells key index {
+-        for j in range(count(cells) > 600 ? 1 : 1 + floor(hashUnit(cell[1] * 977 + cell[0], 1) * 1.99)) key j {
+-            let p = particle(cell, j, side / modules)
+-            ZStack { QrStudioParticle(spark: p.spark, ink: p.ink, size: p.size) }.frame(width: p.size, height: p.size)
+-                .margin(leading: p.x, top: p.y).opacity(0).pixelSnap(false)
+-                .keyframes(x: p.dx, y: p.dy, opacity: fade, scale: shrink, times: p.times, duration: lifetime, curve: "linear")
++component QrCodeAsh(sweep, side) {
++    let unit = side / count(sweep.rows)
++    let fade = ashFade()
++    let shrink = ashShrink()
++    ZStack(alignment: .topLeading) {
++        for row, y in sweep.rows key y {
++            for filled, x in row key x {
++                if filled {
++                    for j in range(ashCount(sweep, x, y)) key j {
++                        let p = particle([x, y], j, unit, sweep)
++                        ZStack { QrStudioParticle(spark: p.spark, ink: p.ink, size: p.size) }.frame(width: p.size, height: p.size)
++                            .margin(leading: p.x, top: p.y).opacity(0).pixelSnap(false)
++                            .keyframes(x: p.dx, y: p.dy, opacity: fade, scale: shrink, times: p.times, duration: ashLife, curve: "linear")
++                    }
++                }
++            }
+         }
+-    }
+-}.frame(width: side, height: side)
++    }.frame(width: side, height: side)
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.test.loom
+index f436ac59c..d99db278c 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ash.test.loom
+@@ -1,7 +1,7 @@
+ test "a module gives one or two particles with stable endpoints" {
+-    set(cells: [[0, 0], [1, 1]], births: [0.1, 0.2], modules: 2)
+-    expect(count(fade) == 14)
+-    expect(fade[0] == 0 && fade[2] == 1 && last(fade) == 0)
+-    expect(last(shrink) == 0.6)
+-    expect(count(particle([1, 1], 1, 120).times) == 14)
++    expect(count(ashFade()) == 14)
++    expect(ashFade()[0] == 0 && ashFade()[2] == 1 && last(ashFade()) == 0)
++    expect(last(ashShrink()) == 0.6)
++    expect(count(particle([1, 1], 1, 120, ["plan": ["births": [0.1, 0.2]], "ink": "#050506", "pastel": "#c2c2d6"]).times) == 14)
++    expect(ashCount(["dark": 601], 3, 4) == 1)
+ }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ink.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ink.loom
+new file mode 100644
+index 000000000..5ce490868
+--- /dev/null
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ink.loom
+@@ -0,0 +1,52 @@
++func hexNibble(ch) = max(0, indexOf("0123456789abcdef", ch))
++func hexChannel(h, i) = (hexNibble(substring(h, i, i + 1)) * 16 + hexNibble(substring(h, i + 1, i + 2))) / 255
++func hexRgb(color) {
++    let h = lower(color ?? "#1c1d1e")
++    return count(h) >= 7 ? [hexChannel(h, 1), hexChannel(h, 3), hexChannel(h, 5)] : [0.1098, 0.1137, 0.1176]
++}
++func hexByte(v) = padStart(lower(hex(round(clamp(v, 0, 1) * 255))), 2, "0")
++func hexInk(c) = "#" + hexByte(c[0]) + hexByte(c[1]) + hexByte(c[2])
++
++func pastel(color) {
++    let c = hexRgb(color)
++    let high = max(c[0], max(c[1], c[2]))
++    let low = min(c[0], min(c[1], c[2]))
++    let spread = high - low
++    let saturation = spread == 0 ? 0 : min(0.8, high + low > 1 ? spread / (2 - high - low) : spread / (high + low))
++    return hexInk(map(c, v => spread == 0 ? 0.8 : 0.8 - 0.2 * saturation + 0.4 * saturation * (v - low) / spread))
++}
++
++func linearLight(c) = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
++func displayLight(c) = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, 1 / 2.4) - 0.055
++
++func oklab(color) {
++    let c = map(hexRgb(color), v => linearLight(v))
++    let l = pow(0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2], 1 / 3)
++    let m = pow(0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2], 1 / 3)
++    let s = pow(0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2], 1 / 3)
++    return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
++        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
++        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s]
++}
++
++func labInk(lab) {
++    let l = pow(lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2], 3)
++    let m = pow(lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2], 3)
++    let s = pow(lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2], 3)
++    let c = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
++        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
++        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s]
++    return hexInk(map(c, v => displayLight(clamp(v, 0, 1))))
++}
++
++func mixInk(from, to, t) {
++    let a = oklab(from)
++    let b = oklab(to)
++    return labInk([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
++}
++
++func inkFade(from, to) {
++    let steps = map(range(16), i => i / 15)
++    return ["colors": map(steps, u => mixInk(from, to, u * u * (3 - 2 * u))),
++        "times": map(steps, u => u * (1.26 * (1 - u) * (1 - u) + 1.74 * u * (1 - u) + u * u))]
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ink.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ink.test.loom
+new file mode 100644
+index 000000000..0285bb396
+--- /dev/null
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.ink.test.loom
+@@ -0,0 +1,14 @@
++test "the pastel of an ink keeps its hue" {
++    expect(pastel("#ff0000") == "#f5a3a3")
++    expect(pastel("#808080") == "#cccccc")
++    expect(pastel("#ad6b50") == "#dfc4b9")
++    expect(pastel("#050506") == "#c7c7d1")
++}
++
++test "an ink fades to the next one through Lab" {
++    expect(mixInk("#9662d4", "#1e7e66", 0) == "#9662d4")
++    expect(mixInk("#9662d4", "#1e7e66", 0.5) == "#67759e")
++    expect(mixInk("#9662d4", "#1e7e66", 1) == "#1e7e66")
++    expect(count(inkFade("#9662d4", "#1e7e66").colors) == 16)
++    expect(inkFade("#9662d4", "#1e7e66").times[0] == 0 && inkFade("#9662d4", "#1e7e66").times[15] == 1)
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom
+index 5cac749a6..1d50bd08d 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom
+@@ -1,5 +1,3 @@
+-import "./qr.noise.loom"
+-
+ state result = nil
+ state qrFade = nil
+ state qrReveal = nil
+@@ -17,10 +15,6 @@ on frames(n, period, group, groups, epoch, now, paused, first) {
+               "repeat": true, "since": first ? epoch - offset + ceil(cycles) * period : epoch, "offset": first ? 0 : offset]
+ }
+ 
+-on ink() {
+-    result = ["duration": 0.5, "timelineCurve": "easeInOut", "params": ["color": map(range(16), i => i / 15)]]
+-}
+-
+ func radiusAt(t, center, size, feather) {
+     let dx = max(center[0], size[0] - center[0])
+     let dy = max(center[1], size[1] - center[1])
+@@ -51,46 +45,4 @@ on reveal(center, size, since) {
+               "disc": [...clock, "absolute": true, "width": sides, "height": sides, "side": last(sides)]]
+ }
+ 
+-func smoothStep(v) = v * v * (3 - 2 * v)
+-func interpolatedNoise(x, y) {
+-    let i = floor(x)
+-    let j = floor(y)
+-    let u = smoothStep(x - i)
+-    let v = smoothStep(y - j)
+-    let a = hashUnit(i, j) * (1 - u) + hashUnit(i + 1, j) * u
+-    let b = hashUnit(i, j + 1) * (1 - u) + hashUnit(i + 1, j + 1) * u
+-    return a * (1 - v) + b * v
+-}
+-
+-func sweepFront(side, t) {
+-    let p = clamp(t / 0.49, 0, 1)
+-    let eased = p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p)
+-    return side + 9 - (side + 74) * eased
+-}
+-
+-func birth(side, y) {
+-    let c = clamp((side + 9 - y) / (side + 74), 0, 1)
+-    return (c < 0.5 ? sqrt(c / 2) : 1 - sqrt((1 - c) / 2)) * 0.49
+-}
+-
+-func edgeY(x, front, t) = front + 9 * (0.6 * interpolatedNoise(x / 9 + 3, t * 3) + 0.4 * interpolatedNoise(x / 3.5 + 7, t * 6))
+-func edgePoint(p, offset) = str(p[0]) + " " + str(p[1] + offset)
+-
+-func wipeFrame(side, t) {
+-    let front = sweepFront(side, t)
+-    let points = map(range(41), i => [side * i / 40, edgeY(side * i / 40, front, t)])
+-    let stripe = "M" + join(map(points, p => edgePoint(p, 0)), "L")
+-    let back = reverse(points)
+-    return ["move": front + 65, "stripe": stripe,
+-        "cut": "M-2 -2H" + str(side + 2) + "L" + join(map(back, p => edgePoint(p, 0)), "L") + "Z",
+-        "ember": stripe + "L" + join(map(back, p => edgePoint(p, -9)), "L") + "Z"]
+-}
+-
+-on sweep(side, modules) {
+-    let frames = map(range(31), i => wipeFrame(side, 0.49 * i / 30))
+-    result = ["duration": 0.49, "lifetime": 2.2, "offset": -side - 65, "motion": map(frames, f => f.move),
+-        "stripe": map(frames, f => f.stripe), "cut": map(frames, f => f.cut), "ember": map(frames, f => f.ember),
+-        "births": map(range(modules), i => birth(side, (i + 0.5) * side / modules - 4.5))]
+-}
+-
+ Spacer()
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom
+index 1ad0f523c..5eef45493 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom
+@@ -15,10 +15,7 @@ test "a paused group freezes at the phased frame and resumes on the common epoch
+     expect(state("result").duration == 0)
+ }
+ 
+-test "the ink runs over sixteen colour samples and the label uses the short fade" {
+-    handle("ink")
+-    expect(count(state("result").params.color) == 16)
+-    expect(state("result").params.color[15] == 1)
++test "the label uses the short fade" {
+     handle("fade", args: [true])
+     expect(state("result").duration == 0.2)
+     set(qrFade: 120)
+@@ -36,17 +33,3 @@ test "the background wave covers the far corner and its feather, the ring goes d
+     expect(abs(state("result").ring.opacity[30]) < 0.00001)
+     expect(abs(state("result").disc.side - 570 * 2 / 0.72) < 0.00001)
+ }
+-
+-test "a code change travels bottom to top and module birth inverts its curve" {
+-    expect(sweepFront(200, 0) == 209)
+-    expect(sweepFront(200, 0.49) == -65 && sweepFront(200, 5) == -65)
+-    expect(abs(sweepFront(200, birth(200, 0))) < 0.01)
+-    expect(abs(sweepFront(200, birth(200, 100)) - 100) < 0.01)
+-    expect(abs(sweepFront(200, birth(200, 200)) - 200) < 0.01)
+-    expect(sweepFront(200, 0.1) > sweepFront(200, 0.24) && sweepFront(200, 0.24) > sweepFront(200, 0.4))
+-    expect(edgeY(35, 100, 0.2) > 100 && edgeY(35, 100, 0.2) < 109)
+-    expect(abs(hashUnit(0, 1) * 65535 - 54134) < 0.01)
+-    handle("sweep", args: [200, 33])
+-    expect(count(state("result").stripe) == 31 && count(state("result").births) == 33)
+-    expect(first(state("result").motion) == 274 && last(state("result").motion) == 0)
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index 459ee774b..fd83e1100 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -18,9 +18,14 @@ import peers
+ import gifts
+ import navigate
+ import text
++import theme
+ import "./qr.username.place.loom"
++import "./qr.ink.loom"
++import "./qr.sweep.loom"
++import "./qr.ash.loom"
+ 
+ state modalSize = nil
++state screenScale = 2 from theme.scale()
+ state sharePeer = ""
+ state ownCard = false
+ state contactOnly = false
+@@ -50,7 +55,9 @@ state data = [
+     "palettes": [],
+     "profilePalettes": [],
+     "gifts": [],
+-    "stillGifts": false
++    "stillGifts": false,
++    "code": nil,
++    "plane": ""
+ ] from app.cardSurface()
+ 
+ state pill = [
+@@ -210,7 +217,10 @@ on chooseArtwork(kind, id) {
+ }
+ 
+ state sheetOpen = false
+-state logoDipRun = 0
++state codeSweep = nil
++state codeSweepTimer = nil
++state codeFade = nil
++state codeFadeTimer = nil
+ state sheetPull = 0
+ state activeTab = "color"
+ state kindTimer = nil
+@@ -228,13 +238,6 @@ let slashedStarPath = "M0 0L0 0M5.52052 0.695024C5.63025 0.430602 5.93372 0.3052
+ 
+ let placeholderContactLink = "https://t.me/contact/aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zC"
+ 
+-func hexNibble(ch) = max(0, indexOf("0123456789abcdef", ch))
+-func hexChannel(h, i) = (hexNibble(substring(h, i, i + 1)) * 16 + hexNibble(substring(h, i + 1, i + 2))) / 255
+-func hexRgb(color) {
+-    let h = lower(color ?? "#1c1d1e")
+-    return count(h) >= 7 ? [hexChannel(h, 1), hexChannel(h, 3), hexChannel(h, 5)] : [0.1098, 0.1137, 0.1176]
+-}
+-
+ func findById(items, id) = id == nil ? nil : first(filter(items, item => item.id == id))
+ func paletteRecord(kind, item) = ["kind": kind, "id": item.id, "colors": item.colors, "ink": item.ink ?? "#050506"]
+ func activePalette() {
+@@ -269,7 +272,6 @@ func glassBlend(base) = rgbLightness(base[0], base[1], base[2]) > 0.8 ? 1 : 0
+ func glassR(base) = glassOverlay(base[0], glassBlend(base))
+ func glassG(base) = glassOverlay(base[1], glassBlend(base))
+ func glassB(base) = glassOverlay(base[2], glassBlend(base))
+-func hexByte(v) = padStart(lower(hex(round(clamp(v, 0, 1) * 255))), 2, "0")
+ func glassTint() {
+     let base = cardGlassBase()
+     return "#\(hexByte(glassR(base)))\(hexByte(glassG(base)))\(hexByte(glassB(base)))"
+@@ -300,7 +302,7 @@ func sheetHeight() = round(screenHeight() * 342 / 874)
+ func cardOpenScale() = min(1, max(0.4, (screenHeight() - sheetHeight() - 183) / cardHeight()))
+ func cardOpenLift() = min(0, screenHeight() / 2 - sheetHeight() - cardHeight() / 2 - 45.5)
+ func cardOpenCenterY() = cardCenterY() + cardOpenLift() + cardHeight() * (1 - cardOpenScale()) * 0.5
+-func cardRestY() = cardCenterY() - cardHeight() * 0.5
++func cardRestY() = floor((cardCenterY() - cardHeight() * 0.5) * max(1, screenScale)) / max(1, screenScale)
+ func cardOpenY() = cardOpenCenterY() - cardHeight() * 0.5
+ func pillRestY() = cardCenterY() + cardHeight() * 0.5 + 16
+ func pillOpenY() = cardOpenCenterY() + cardHeight() * cardOpenScale() * 0.5 + 16
+@@ -516,7 +518,21 @@ func codeMenuItems() = !codeRemoveFee ? [] : (
+ func logoDipScale() = [1.0] + motion.springSamples(0.86, 1, 13.964240043768941, 0.5499762232622845, 73, 0.6)
+ func logoDipTimes() = [0.0] + map(range(73), i => (0.14 + 0.6 * i / 72) / 0.74)
+ 
+-on logoDip() { logoDipRun += 1 }
++func sweepCode(old) {
++    let ink = cardInk()
++    let modules = count(old.rows)
++    codeSweepTimer.cancel()
++    codeSweep = ["run": (codeSweep?.run ?? 0) + 1, "ink": ink, "pastel": pastel(ink), "shape": old.shape, "rows": old.rows,
++        "dark": sum(map(old.rows, row => count(filter(row, filled => filled)))), "plan": sweepPlan(200, modules),
++        "dip": logoDipScale(), "dipTimes": logoDipTimes()]
++    codeSweepTimer = after(ashLife) { codeSweep = nil }
++}
++
++func fadeCode(old) {
++    codeFadeTimer.cancel()
++    codeFade = inkFade(old, cardInk())
++    codeFadeTimer = after(0.5) { codeFade = nil }
++}
+ 
+ on saveArtwork() { peers.saveShareStyle() }
+ 
+@@ -824,13 +840,22 @@ component QrCard() {
+     ZStack(alignment: .topLeading) {
+         QrStudioCardPlate(height: cardH, glow: 0, animated: cardAnimates)
+             .accessibility(role: "none")
+-        Media("qrStudio.code")
+-            .frame(width: 200, height: 200)
+-            .offset(x: 50, y: 50)
+-            .accessibility(role: "none")
+-        ZStack {}.frame(width: 0, height: 0)
+-            .keyframes(scale: logoDipRun > 0 ? logoDipScale() : [], times: logoDipTimes(), curves: ["easeOut", "linear"], duration: 0.74, restart: logoDipRun)
+-            .accessibility(role: "none").id("code.logo-dip")
++        if data.code != nil {
++            ZStack(alignment: .topLeading) {
++                QrStudioLiveCode(side: 200, shape: data.code.shape, logo: data.code.logo, ink: ink, fade: codeFade, sweep: codeSweep) {
++                    if data.plane != "" {
++                        TintedMedia(name: "frames:" + data.plane + ":loop:tint", ink: "white").frame(width: data.code.logo + 8, height: data.code.logo + 8)
++                    }
++                }
++                if codeSweep != nil {
++                    QrCodeAsh(sweep: codeSweep, side: 200).id("code-ash-\(codeSweep.run)")
++                }
++            }
++                .frame(width: 200, height: 200)
++                .offset(x: 50, y: 50)
++                .accessibility(role: "none")
++                .id("code")
++        }
+         if address != "" && line != nil && line.size != nil {
+             ZStack(alignment: .topLeading) {
+                 CardUsername(identity: "card-username-\(ink)", line: line, ink: ink)
+@@ -1141,3 +1166,9 @@ QrStudioCanvas(color: cardBaseColor()) {
+     .fillWidth()
+     .fillHeight()
+     .clip()
++    .onChange(of: data.code) {
++        if oldValue != nil && newValue != nil { sweepCode(oldValue) }
++    }
++    .onChange(of: cardInk()) {
++        if cardAnimates && data.code != nil { fadeCode(oldValue) }
++    }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+index 17c84e4f1..9c7119bb2 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+@@ -368,3 +368,31 @@ test "the card of somebody else has its link from the first record of the app" {
+     handle("change", args: ["data"])
+     expectCall("app.setCardLink", args: ["https://t.me/durov", nil, nil, false], count: 1)
+ }
++
++test "a new link wipes the old code away and a new ink fades in" {
++    set(revealed: true, editable: true, artworkKind: "color", backdrop: 1, cardAnimates: false, data: [
++        "screenHeight": 740, "panelIsDark": false, "scale": 2, "profilePalettes": [], "gifts": [], "plane": "",
++        "palettes": [["id": 1, "colors": ["#ffffff"], "ink": "#ad6b50"], ["id": 2, "colors": ["#ffffff"], "ink": "#448593"]],
++        "code": ["rows": [[true, false], [false, true]], "shape": ["M0 0H24V24H0Z"], "logo": 50]
++    ])
++    expect(element("code").exists && element("code").frame.width == 200)
++    expect(codeSweep == nil && codeFade == nil)
++    set(data: [
++        "screenHeight": 740, "panelIsDark": false, "scale": 2, "profilePalettes": [], "gifts": [], "plane": "",
++        "palettes": [["id": 1, "colors": ["#ffffff"], "ink": "#ad6b50"], ["id": 2, "colors": ["#ffffff"], "ink": "#448593"]],
++        "code": ["rows": [[false, true], [true, true]], "shape": ["M0 0H12V12H0Z"], "logo": 50]
++    ])
++    expect(codeSweep.run == 1 && codeSweep.dark == 2 && codeSweep.shape[0] == "M0 0H24V24H0Z")
++    expect(codeSweep.ink == "#ad6b50" && count(codeSweep.plan.births) == 2)
++    expect(element("code-ash-1").exists)
++    advance(2199)
++    expect(element("code-ash-1").exists)
++    advance(1)
++    expect(codeSweep == nil && !element("code-ash-1").exists)
++    set(backdrop: 2)
++    expect(codeFade == nil)
++    set(cardAnimates: true, backdrop: 1)
++    expect(last(codeFade.colors) == "#ad6b50" && first(codeFade.colors) == "#448593")
++    advance(500)
++    expect(codeFade == nil)
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.loom
+index 354f9b3c0..50852705e 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.loom
+@@ -1,9 +1,43 @@
+-state part = "new"
+-state side = 240
+-state ink = "#2481cc"
+-state pastel = "#a0d0f8"
+-state plan = nil
+-
+-if plan != nil {
+-    QrStudioWipe(part: part, side: side, plan: plan, ink: ink, pastel: pastel).id("wipe")
++import "./qr.noise.loom"
++
++func smoothStep(v) = v * v * (3 - 2 * v)
++func interpolatedNoise(x, y) {
++    let i = floor(x)
++    let j = floor(y)
++    let u = smoothStep(x - i)
++    let v = smoothStep(y - j)
++    let a = hashUnit(i, j) * (1 - u) + hashUnit(i + 1, j) * u
++    let b = hashUnit(i, j + 1) * (1 - u) + hashUnit(i + 1, j + 1) * u
++    return a * (1 - v) + b * v
++}
++
++func sweepFront(side, t) {
++    let p = clamp(t / 0.49, 0, 1)
++    let eased = p < 0.5 ? 2 * p * p : 1 - 2 * (1 - p) * (1 - p)
++    return side + 9 - (side + 74) * eased
++}
++
++func birth(side, y) {
++    let c = clamp((side + 9 - y) / (side + 74), 0, 1)
++    return (c < 0.5 ? sqrt(c / 2) : 1 - sqrt((1 - c) / 2)) * 0.49
++}
++
++func edgeY(x, front, t) = front + 9 * (0.6 * interpolatedNoise(x / 9 + 3, t * 3) + 0.4 * interpolatedNoise(x / 3.5 + 7, t * 6))
++func edgePoint(p, offset) = str(p[0]) + " " + str(p[1] + offset)
++
++func wipeFrame(side, t) {
++    let front = sweepFront(side, t)
++    let points = map(range(41), i => [side * i / 40, edgeY(side * i / 40, front, t)])
++    let stripe = "M" + join(map(points, p => edgePoint(p, 0)), "L")
++    let back = reverse(points)
++    return ["move": front + 65, "stripe": stripe,
++        "cut": "M-2 -2H" + str(side + 2) + "L" + join(map(back, p => edgePoint(p, 0)), "L") + "Z",
++        "ember": stripe + "L" + join(map(back, p => edgePoint(p, -9)), "L") + "Z"]
++}
++
++func sweepPlan(side, modules) {
++    let frames = map(range(31), i => wipeFrame(side, 0.49 * i / 30))
++    return ["duration": 0.49, "offset": -side - 65, "motion": map(frames, f => f.move),
++        "stripe": map(frames, f => f.stripe), "cut": map(frames, f => f.cut), "ember": map(frames, f => f.ember),
++        "births": map(range(modules), i => birth(side, (i + 0.5) * side / modules - 4.5))]
+ }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.test.loom
+index 6f88e91e1..ea981605f 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.sweep.test.loom
+@@ -1,7 +1,13 @@
+-test "the mask is installed only after the code has a sweep" {
+-    expect(!element("wipe").exists)
+-    set(side: 120, plan: ["duration": 0.49, "offset": -185, "motion": [194, 0], "cut": ["M0 0H120V120Z", "M0 0H120V0Z"]])
+-    expect(element("wipe").exists)
+-    set(part: "old")
+-    expect(element("wipe").exists)
++test "a code change travels bottom to top and module birth inverts its curve" {
++    expect(sweepFront(200, 0) == 209)
++    expect(sweepFront(200, 0.49) == -65 && sweepFront(200, 5) == -65)
++    expect(abs(sweepFront(200, birth(200, 0))) < 0.01)
++    expect(abs(sweepFront(200, birth(200, 100)) - 100) < 0.01)
++    expect(abs(sweepFront(200, birth(200, 200)) - 200) < 0.01)
++    expect(sweepFront(200, 0.1) > sweepFront(200, 0.24) && sweepFront(200, 0.24) > sweepFront(200, 0.4))
++    expect(edgeY(35, 100, 0.2) > 100 && edgeY(35, 100, 0.2) < 109)
++    expect(abs(hashUnit(0, 1) * 65535 - 54134) < 0.01)
++    expect(count(sweepPlan(200, 33).stripe) == 31 && count(sweepPlan(200, 33).births) == 33)
++    expect(first(sweepPlan(200, 33).motion) == 274 && last(sweepPlan(200, 33).motion) == 0)
++    expect(sweepPlan(200, 33).offset == -265 && sweepPlan(200, 33).duration == 0.49)
+ }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCode.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCode.swift
+index d254c9c73..290b8d401 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCode.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCode.swift
+@@ -6,19 +6,20 @@ private let qrStudioCodeTrace = LoomMotionPlan("qr.code", bundle: .module)
+ 
+ struct QrStudioCode {
+     let matrix: QrCodeMatrix
+-    let shape: Value
++    let rows, shape: Value
+     let logoDiameter: CGFloat
+ 
+     init(matrix: QrCodeMatrix) {
+-        let rows = (0 ..< matrix.size).map { y in Value.list((0 ..< matrix.size).map { .bool(matrix[$0, y]) }) }
++        let rows = Value.list((0 ..< matrix.size).map { y in .list((0 ..< matrix.size).map { .bool(matrix[$0, y]) }) })
+         var bands: [Value] = [], logo = 0.0, end = 0
+         while end < matrix.size {
+-            let plan = qrStudioCodeTrace("trace", .list(rows), .double(QrStudioCardMetrics.codeSide), .int(end))
++            let plan = qrStudioCodeTrace("trace", rows, .double(QrStudioCardMetrics.codeSide), .int(end))
+             guard let band = plan["shape"], let next = plan["end"]?.asInt, next > end else { break }
+             bands.append(band)
+             (logo, end) = (plan["logo"]?.asDouble ?? 0.0, next)
+         }
+         self.matrix = matrix
++        self.rows = rows
+         self.shape = .list(bands)
+         self.logoDiameter = CGFloat(logo)
+     }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCodeView.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCodeView.swift
+deleted file mode 100644
+index fc8ab109d..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioCodeView.swift
++++ /dev/null
+@@ -1,172 +0,0 @@
+-import Foundation
+-import FoundationUtils; import Colors
+-import LoomApp; import LoomUI
+-import LoomCore
+-import TelegramTheme
+-
+-private func qrStudioCodeMask(_ code: QrStudioCode) -> LoomLayerHost? {
+-    LoomArtwork.document("qr.code", bundle: .module).map {
+-        LoomArtwork.host("qr.code", document: $0, state: ["shape": code.shape, "side": .double(QrStudioCardMetrics.codeSide)], size: QrStudioCodeView.size, scale: System.backingScale)
+-    }
+-}
+-
+-private final class QrStudioCodeInk {
+-    let layer = SimpleLayer()
+-    let ink = SimpleLayer()
+-    private var shape: LoomLayerHost?
+-
+-    init() { self.layer.addSublayer(self.ink) }
+-
+-    func update(code: QrStudioCode?, isChanged: Bool, color: LoomColor) {
+-        let frame = CGRect(origin: .zero, size: QrStudioCodeView.size)
+-        self.layer.frame = frame
+-        self.ink.frame = frame
+-        self.ink.backgroundColor = color
+-        self.ink.isHidden = code == nil
+-        guard isChanged else { return }
+-        self.shape = code.flatMap(qrStudioCodeMask)
+-        self.ink.mask = self.shape?.layer
+-    }
+-}
+-
+-private final class QrStudioCodeSweep {
+-    let codeMask: LoomLayerHost
+-    let overlays: [LoomLayerHost]
+-    let ash: LoomLayerHost
+-    let masks: [LoomLayerHost]
+-    let lifetime: Double
+-
+-    init?(old: QrStudioCode, new: QrStudioCode, ink: QrStudioColor) {
+-        let oldMatrix = old.matrix, side = QrStudioCardMetrics.codeSide
+-        guard oldMatrix.size > 0,
+-              let wipe = LoomArtwork.document("qr.sweep", bundle: .module),
+-              let particles = LoomArtwork.document("qr.ash", bundle: .module) else { return nil }
+-        let plan = qrStudioMotion("sweep", .double(side), .int(oldMatrix.size))
+-        guard let lifetime = plan["lifetime"]?.asDouble, let births = plan["births"] else { return nil }
+-        self.lifetime = lifetime
+-        let size = CGSize(width: side, height: side)
+-        let palette: [String: Value] = ["side": .double(side), "ink": .string(ink.hex), "pastel": .string(ink.pastel.hex)]
+-        var masks: [LoomLayerHost] = []
+-        func surface(_ part: String, mask: QrStudioCode? = nil) -> LoomLayerHost {
+-            var state = palette
+-            state["part"] = .string(part)
+-            state["plan"] = .record(plan)
+-            let host = LoomArtwork.host("qr.sweep", document: wipe, state: state, size: size, scale: System.backingScale)
+-            if let shape = mask.flatMap(qrStudioCodeMask) {
+-                masks.append(shape)
+-                host.layer.mask = shape.layer
+-            }
+-            return host
+-        }
+-        codeMask = surface("new")
+-        overlays = [surface("hot", mask: new), surface("old", mask: old), surface("ember", mask: old), surface("line")]
+-        self.masks = masks
+-        var cells: [Value] = []
+-        for y in 0 ..< oldMatrix.size {
+-            for x in 0 ..< oldMatrix.size where oldMatrix[x, y] {
+-                cells.append([.int(x), .int(y)])
+-            }
+-        }
+-        var state = palette
+-        state["modules"] = .int(oldMatrix.size)
+-        state["cells"] = .list(cells)
+-        state["births"] = births
+-        state["lifetime"] = .double(lifetime)
+-        ash = LoomArtwork.host("qr.ash", document: particles, state: state, size: size, scale: System.backingScale)
+-    }
+-}
+-
+-final class QrStudioCodeView {
+-    static let size = CGSize(width: QrStudioCardMetrics.codeSide, height: QrStudioCardMetrics.codeSide)
+-
+-    let layer = qrStudioMakeRootLayer(masksToBounds: false)
+-
+-    private let codeLayer = QrStudioCodeInk()
+-    private let logoBackgroundLayer = SimpleLayer()
+-    private let planeLayer = QrStudioPlaneLayer()
+-
+-    private var appliedLink: String?
+-    private(set) var code: QrStudioCode?
+-    private var ink: QrStudioColor?
+-    private var sweep: QrStudioCodeSweep?
+-    var playsLogoDip: (([SimpleLayer]) -> Void)?
+-
+-    var planeImage: LoomPixelImage? { self.planeLayer.sticker?.frames.first }
+-
+-    init() {
+-        for sublayer in [self.codeLayer.layer, self.logoBackgroundLayer, self.planeLayer] {
+-            self.layer.addSublayer(sublayer)
+-        }
+-    }
+-
+-    private func endSweep() {
+-        guard let sweep else { return }
+-        codeLayer.layer.mask = nil
+-        for host in sweep.overlays { host.layer.removeFromSuperlayer() }
+-        sweep.ash.layer.removeFromSuperlayer()
+-        self.sweep = nil
+-    }
+-
+-    private func startSweep(old: QrStudioCode, new: QrStudioCode, ink: QrStudioColor) {
+-        endSweep()
+-        guard let sweep = QrStudioCodeSweep(old: old, new: new, ink: ink) else { return }
+-        self.sweep = sweep
+-        codeLayer.layer.mask = sweep.codeMask.layer
+-        for host in sweep.overlays.reversed() { layer.insertSublayer(host.layer, above: codeLayer.layer) }
+-        layer.addSublayer(sweep.ash.layer)
+-        playsLogoDip?([logoBackgroundLayer, planeLayer])
+-        DispatchQueue.main.asyncAfter(deadline: .now() + sweep.lifetime) { [weak self, weak sweep] in
+-            guard let self, self.sweep === sweep else { return }
+-            qrStudioNoActions { self.endSweep() }
+-        }
+-    }
+-
+-    func exportPlanePixelSide(scale: CGFloat) -> Int? {
+-        guard let code else { return nil }
+-        let side = Int(ceil((code.logoDiameter + 8.0) * scale))
+-        return side > 0 ? side : nil
+-    }
+-
+-    func apply(link: String, ink: QrStudioColor, animates: Bool) {
+-        let animated = self.appliedLink != nil && animates
+-        let size = Self.size
+-        let previousCode = self.code
+-        if self.appliedLink != link {
+-            self.appliedLink = link
+-            if !link.isEmpty, let matrix = qrCodeMatrix(string: link, ecl: "Q"), matrix != previousCode?.matrix {
+-                self.code = QrStudioCode(matrix: matrix)
+-            }
+-        }
+-        let previousInk = self.ink
+-        self.ink = ink
+-        let hasCode = self.code != nil, isChanged = self.code?.matrix != previousCode?.matrix
+-        let logoDiameter = self.code?.logoDiameter ?? 0.0
+-        let planeSide = logoDiameter + 8.0
+-
+-        qrStudioNoActions {
+-            let inkColor = ink.cgColor
+-            if let previousInk, previousInk != ink, animated {
+-                let motion = Value.record(qrStudioMotion("ink"))
+-                for layer in [self.codeLayer.ink, self.logoBackgroundLayer] {
+-                    LoomHostedKeyframes.run(motion, on: layer, key: "ink", color: { QrStudioColor.mixLab(previousInk, ink, $0).cgColor })
+-                }
+-            }
+-            self.codeLayer.update(code: self.code, isChanged: isChanged, color: inkColor)
+-
+-            self.logoBackgroundLayer.bounds = CGRect(x: 0.0, y: 0.0, width: logoDiameter, height: logoDiameter)
+-            self.logoBackgroundLayer.position = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+-            self.logoBackgroundLayer.cornerRadius = logoDiameter * 0.5
+-            self.logoBackgroundLayer.isHidden = !hasCode
+-            self.logoBackgroundLayer.backgroundColor = inkColor
+-
+-            if isChanged, let previousCode, let code {
+-                self.startSweep(old: previousCode, new: code, ink: ink)
+-            }
+-
+-            self.planeLayer.bounds = CGRect(x: 0.0, y: 0.0, width: planeSide, height: planeSide)
+-            self.planeLayer.position = CGPoint(x: size.width * 0.5, y: size.height * 0.5 - 1.0)
+-            self.planeLayer.isHidden = !hasCode
+-        }
+-        self.planeLayer.update(pointSize: CGSize(width: planeSide, height: planeSide))
+-    }
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioColorRust.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioColorRust.swift
+index 12c503381..b08d5636d 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioColorRust.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioColorRust.swift
+@@ -12,8 +12,6 @@ extension QrStudioColor {
+ 
+     var ink: QrStudioColor { Self.color(0, [r, g, b]) }
+ 
+-    var pastel: QrStudioColor { Self.color(1, [r, g, b]) }
+-
+     static func mixLab(_ x: QrStudioColor, _ y: QrStudioColor, _ t: CGFloat) -> QrStudioColor {
+         color(2, [x.r, x.g, x.b, y.r, y.g, y.b, t])
+     }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
+index 535a455f4..3e8fe4ebb 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
+@@ -116,7 +116,11 @@ public enum QrCard {
+ 
+         var modalSize = CGSize(width: 400, height: 740)
+         let stage = QrStudioBackgroundStage()
+-        let codeView = QrStudioCodeView()
++        private var code: QrStudioCode?, codeLink = ""
++        private let plane = FrameSource.shared?.register(FrameSourceDescriptor(contentId: "qr/plane", tintable: true)) { done in
++            done(LoomAssets.data("PlaneLogoPlain").map { FrameSourceLoaded(data: $0) })
++            return nil
++        }
+         let pillEffects = QrStudioPillEffects()
+         private var emojiPickers: [Bool: QrStudioEmojiPickerSlot] = [:]
+         private let availableEmoji = Atomic<QrStudioEmojiNames?>(value: nil)
+@@ -188,10 +192,6 @@ public enum QrCard {
+             self.canEdit = editable
+             self.analyticsContext = analyticsContext
+ 
+-            self.codeView.playsLogoDip = { [weak self] layers in
+-                guard let loom = self?.screen?.loomView, loom.handle("logoDip") else { return }
+-                for layer in layers { loom.mirrorKeyframes(of: "code.logo-dip", onto: layer) }
+-            }
+             self.stage.makeContent = { [weak self] backdrop in
+                 guard let self else { return QrStudioMeshBackgroundView(palette: .fallback) }
+                 switch backdrop {
+@@ -517,12 +517,6 @@ public enum QrCard {
+                             self.publish(animated: false)
+                         }
+                     }
+-                case "qrStudio.code":
+-                    let layer = self.codeView.layer
+-                    return QrStudioHostedLayer(layer) { _, scale, _ in
+-                        qrStudioEnsureTopDown(layer)
+-                        layer.contentsScale = scale
+-                    }
+                 case "qrStudio.noGifts":
+                     return Bundle.module.url(forResource: "QrStudioNoGifts", withExtension: "tgs").flatMap { try? Data(contentsOf: $0) }.map { LottieLoomLayer(name: "qr_studio_no_gifts", data: $0, loops: true, colors: { [] }) }
+                 case "qrStudio.pillEffects":
+@@ -716,7 +710,7 @@ public enum QrCard {
+ 
+         private func makeExportScene(canvas: QrStudioExportCanvas, completion: @escaping (QrStudioExportScene?) -> Void) -> Disposable {
+             let build: (LoomPixelImage?) -> Disposable = { [weak self] plane in
+-                guard let self, let state = self.cardState, let cardImage = qrStudioCardImage(state: state, code: self.codeView.code, plane: plane ?? self.codeView.planeImage, scale: canvas.scale * 1.5) else {
++                guard let self, let state = self.cardState, let cardImage = qrStudioCardImage(state: state, code: self.code, plane: plane, scale: canvas.scale * 1.5) else {
+                     completion(nil)
+                     return EmptyDisposable
+                 }
+@@ -744,7 +738,8 @@ public enum QrCard {
+                     })
+                 }
+             }
+-            guard let pixelSide = self.codeView.exportPlanePixelSide(scale: canvas.scale * 1.5) else { return build(nil) }
++            guard let code else { return build(nil) }
++            let pixelSide = Int(ceil((code.logoDiameter + 8) * canvas.scale * 1.5))
+             let scene = MetaDisposable()
+             let plane = (qrStudioDecodeExportPlaneSignal(pixelSide: pixelSide) |> deliverOnMainQueue).start(next: { scene.set(build($0)) })
+             return ActionDisposable { plane.dispose(); scene.dispose() }
+@@ -845,7 +840,10 @@ public enum QrCard {
+                 self.stage.forEachContent { ($0 as? QrStudioEmojiPatternView)?.templateTintColor = inkColor }
+             }
+ 
+-            self.codeView.apply(link: codeLink, ink: ink, animates: animates)
++            if self.codeLink != codeLink {
++                self.codeLink = codeLink
++                if !codeLink.isEmpty, let matrix = qrCodeMatrix(string: codeLink, ecl: "Q"), matrix != self.code?.matrix { self.code = QrStudioCode(matrix: matrix) }
++            }
+             self.cardState = QrStudioCardState(size: card.size, ink: ink, username: username)
+ 
+             self.publishPill()
+@@ -863,6 +861,8 @@ public enum QrCard {
+                 "profilePalettes": .list(Self.paletteRecords(self.profilePalettes)),
+                 "gifts": .list(gifts),
+                 "stillGifts": .bool(context.isLite(.stickers)),
++                "code": self.code.map { .record(["rows": $0.rows, "shape": $0.shape, "logo": .double($0.logoDiameter)]) } ?? .null,
++                "plane": .string(self.plane?.key ?? ""),
+             ]))
+             self.updateDisplayLink()
+         }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioExportStickers.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioExportStickers.swift
+index c7691863c..4a43b7aeb 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioExportStickers.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioExportStickers.swift
+@@ -30,27 +30,15 @@ private let qrStudioExportRenderTimeout: TimeInterval = 10.0
+ private let qrStudioExportDecodeQueue = Queue(name: "org.telegram.QrStudioExportDecode", qos: .userInitiated)
+ private let qrStudioPreviewDecodeQueue = Queue(name: "org.telegram.QrStudioPreviewDecode", qos: .userInteractive)
+ 
+-func qrStudioDecodeExportPlane(pixelSide: Int, firstFrameOnly: Bool = false) -> QrStudioExportSticker? {
+-    assert(!Thread.isMainThread)
++private func qrStudioDecodeExportPlane(pixelSide: Int) -> LoomPixelImage? {
+     guard pixelSide > 0, let data = LoomAssets.data("PlaneLogoPlain") else { return nil }
+     let animation = LottieAnimation(compressed: data, key: LottieAnimationEntryKey(key: .bundle("qr_studio_plane"), size: CGSize(width: CGFloat(pixelSide), height: CGFloat(pixelSide)), backingScale: 1), type: .lottie, cachePurpose: .none)
+     guard let renderer = animation.initialize() else { return nil }
+-    let frameCount = Int(renderer.endFrame - renderer.startFrame)
+-    guard frameCount > 0 else { return nil }
+-    let frameRate = max(1, renderer.mainFps)
+-    let step = QrStudioExportMotion.frameStep(frameDuration: 1.0 / Double(frameRate))
+-    var frames: [LoomPixelImage] = []
+-    for index in stride(from: 0, to: firstFrameOnly ? 1 : frameCount, by: step) {
+-        guard let image = renderer.renderWaiting(at: renderer.startFrame + Int32(index), timeout: qrStudioExportRenderTimeout)?.image, let tinted = qrStudioTinted(image, color: .white) else {
+-            return nil
+-        }
+-        frames.append(tinted)
+-    }
+-    return frames.isEmpty ? nil : QrStudioExportSticker(frames: frames, period: Double(frameCount) / Double(frameRate))
++    return renderer.renderWaiting(at: renderer.startFrame, timeout: qrStudioExportRenderTimeout)?.image.flatMap { qrStudioTinted($0, color: .white) }
+ }
+ 
+ func qrStudioDecodeExportPlaneSignal(pixelSide: Int) -> Signal<LoomPixelImage?, NoError> {
+-    deferred { .single(qrStudioDecodeExportPlane(pixelSide: pixelSide, firstFrameOnly: true)?.frames.first) } |> runOn(qrStudioExportDecodeQueue)
++    deferred { .single(qrStudioDecodeExportPlane(pixelSide: pixelSide)) } |> runOn(qrStudioExportDecodeQueue)
+ }
+ 
+ private func qrStudioExportFrame(_ image: LoomPixelImage, side: Int, tint: PlatformColor?) -> LoomPixelImage? {
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioStickerFrames.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioStickerFrames.swift
+index 433fceb47..0203b520a 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioStickerFrames.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioStickerFrames.swift
+@@ -121,45 +121,3 @@ final class QrStudioPhasedAnimation {
+         layer.removeAnimation(forKey: Self.animationKey)
+     }
+ }
+-
+-private let qrStudioPlaneFrames = NSMapTable<NSNumber, QrStudioExportSticker>.strongToWeakObjects()
+-
+-final class QrStudioPlaneLayer: SimpleLayer {
+-    private static let animationKey = "frames"
+-
+-    private var pixelSide = 0
+-    private(set) var sticker: QrStudioExportSticker?
+-    private var disposable: Disposable?
+-
+-    override init() {
+-        super.init()
+-        self.contentsGravity = .resizeAspect
+-    }
+-
+-    override init(layer: Any) { super.init(layer: layer) }
+-    required convenience init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+-    deinit { self.disposable?.dispose() }
+-
+-    func update(pointSize: CGSize) {
+-        let pixelSide = Int(floor(min(pointSize.width, pointSize.height) * System.backingScale))
+-        guard pixelSide != self.pixelSide, pixelSide > 0 else { return }
+-        self.pixelSide = pixelSide
+-        if let sticker = qrStudioPlaneFrames.object(forKey: NSNumber(value: pixelSide)) {
+-            self.apply(sticker)
+-            return
+-        }
+-        self.disposable?.dispose()
+-        self.disposable = (deferred { Signal<QrStudioExportSticker?, NoError>.single(qrStudioDecodeExportPlane(pixelSide: pixelSide)) } |> runOn(Queue.concurrentDefaultQueue()) |> deliverOnMainQueue).start(next: { [weak self] sticker in
+-            guard let self, let sticker, self.pixelSide == pixelSide else { return }
+-            qrStudioPlaneFrames.setObject(sticker, forKey: NSNumber(value: pixelSide))
+-            self.apply(sticker)
+-        })
+-    }
+-
+-    private func apply(_ sticker: QrStudioExportSticker) {
+-        self.sticker = sticker
+-        qrStudioNoActions {
+-            sticker.play(on: self, key: Self.animationKey, group: 0, epoch: QrStudioClock.uptime, paused: false, first: false)
+-        }
+-    }
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCardTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCardTests.swift
+index c573d0796..d2be53b4e 100644
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCardTests.swift
++++ b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCardTests.swift
+@@ -6,10 +6,5 @@ final class QrStudioCardTests: XCTestCase {
+     func testCodeOriginCentresTheCodeInTheCardWidth() {
+         XCTAssertEqual(QrStudioCardMetrics.codeOrigin.x, (QrStudioCardMetrics.width - QrStudioCardMetrics.codeSide) * 0.5, accuracy: 0.001)
+         XCTAssertEqual(QrStudioCardMetrics.codeOrigin.y, 50.0, accuracy: 0.001)
+-        XCTAssertEqual(QrStudioCodeView.size, CGSize(width: QrStudioCardMetrics.codeSide, height: QrStudioCardMetrics.codeSide))
+-    }
+-
+-    func testExportPlanePixelSideNeedsADrawnCode() {
+-        XCTAssertNil(QrStudioCodeView().exportPlanePixelSide(scale: 2.0))
+     }
+ }
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCodeTracksTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCodeTracksTests.swift
+deleted file mode 100644
+index 8ee496641..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioCodeTracksTests.swift
++++ /dev/null
+@@ -1,20 +0,0 @@
+-import Foundation
+-import XCTest
+-@testable import QrStudioUI
+-
+-final class QrStudioCodeTracksTests: XCTestCase {
+-    func testCodeChangeBindsShapeAndParticleTracks() {
+-        let view = QrStudioCodeView()
+-        for link in ["https://t.me/telegram", "https://t.me/durov"] {
+-            view.apply(link: link, ink: QrStudioColor(rgb: 0x2481cc), animates: false)
+-        }
+-        func tracks(_ layer: CALayer) -> [String] {
+-            (layer.animationKeys() ?? []) + (layer.sublayers ?? []).flatMap(tracks)
+-        }
+-        let keys = tracks(view.layer)
+-        XCTAssertTrue(keys.contains("loom.kf.path"))
+-        XCTAssertTrue(keys.contains("loom.kf.opacity"))
+-        XCTAssertTrue(keys.contains("loom.kf.scale"))
+-        XCTAssertTrue(keys.contains("loom.kf.x"))
+-    }
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioColorTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioColorTests.swift
+index db1228682..520241a18 100644
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioColorTests.swift
++++ b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioColorTests.swift
+@@ -36,9 +36,7 @@ final class QrStudioColorTests: XCTestCase {
+         XCTAssertTrue(qrStudioSwatchPixels(colors: [], side: 8).isEmpty)
+     }
+ 
+-    func testPastelAndBackdropInk() {
+-        XCTAssertEqual(QrStudioColor(rgb: 0xFF0000).pastel.hex, "#f5a3a3")
+-        XCTAssertEqual(QrStudioColor(rgb: 0x808080).pastel.hex, "#cccccc")
++    func testBackdropInk() {
+         let black = QrStudioPalette.backdrop(id: 0, center: 0x363738, edge: 0x0e0f0f, pattern: 0x6c6868, text: 0x8c8f91)
+         XCTAssertEqual(black.ink, QrStudioColor(0.02, 0.02, 0.025))
+         let colored = QrStudioPalette.backdrop(id: 3, center: 0x6ec2b7, edge: 0x4891ad, pattern: 0x112233, text: 0xffffff)
+diff --git a/tools/lint-swift-size.baseline.json b/tools/lint-swift-size.baseline.json
+index 4b6c90703..16884afe0 100644
+--- a/tools/lint-swift-size.baseline.json
++++ b/tools/lint-swift-size.baseline.json
+@@ -1,6 +1,6 @@
+ {
+  "policy": "Owner rule (2026-12-19): Swift only shrinks. Every unit (a package's sources, a package's tests, the app target, a tool) keeps at most its recorded line count, and the total keeps shrinking. Moving code to another package grows that package and fails; delete the old code instead. A unit that has to grow needs a reason in tools/lint-swift-size.allow.json. Since 2026-12-26 the total never rises, whatever the reason: a change that adds Swift removes at least as much elsewhere, and the same tests keep passing. --update-baseline only lowers ceilings, drops deleted units and records new ones.",
+- "total": 940470,
++ "total": 940216,
+  "units": {
+   "Telegram-Mac": 10698,
+   "TelegramShare": 1906,
+@@ -164,8 +164,8 @@
+   "packages/PreviewSenderUI:tests": 1042,
+   "packages/PrivateCallScreen:sources": 1114,
+   "packages/PrivateCallScreen:tests": 2090,
+-  "packages/QrStudioUI:sources": 3011,
+-  "packages/QrStudioUI:tests": 995,
++  "packages/QrStudioUI:sources": 2784,
++  "packages/QrStudioUI:tests": 968,
+   "packages/RichTextEditorViews:sources": 8280,
+   "packages/RichTextEditorViews:tests": 9424,
+   "packages/SceneEffects:sources": 1333,
