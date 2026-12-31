@@ -1,0 +1,13 @@
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index db57427fc..37700bdae 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -300,7 +300,7 @@ func sheetHeight() = round(screenHeight() * 342 / 874)
+ func cardOpenScale() = min(1, max(0.4, (screenHeight() - sheetHeight() - 183) / cardHeight()))
+ func cardOpenLift() = min(0, screenHeight() / 2 - sheetHeight() - cardHeight() / 2 - 45.5)
+ func cardOpenCenterY() = cardCenterY() + cardOpenLift() + cardHeight() * (1 - cardOpenScale()) * 0.5
+-func cardRestY() = cardCenterY() - cardHeight() * 0.5
++func cardRestY() = floor((cardCenterY() - cardHeight() * 0.5) * max(1, data.scale ?? 2)) / max(1, data.scale ?? 2)
+ func cardOpenY() = cardOpenCenterY() - cardHeight() * 0.5
+ func pillRestY() = cardCenterY() + cardHeight() * 0.5 + 16
+ func pillOpenY() = cardOpenCenterY() + cardHeight() * cardOpenScale() * 0.5 + 16
