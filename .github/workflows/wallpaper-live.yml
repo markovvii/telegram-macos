@@ -1,0 +1,113 @@
+name: Run the two wallpaper tests on live layers with both Loom versions
+on:
+  push:
+    branches: [codex/qa28-wallpaper-live]
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: github.repository == 'markovvii/telegram-macos' && github.event.created && github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pin
+            loom: d2ee9e8677ba2ddcd521f0f41e1d11f31cbc86e9
+          - name: rust
+            loom: 17aed35f3022e8d69730b4c8038606443a05d3fa
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '3'
+      APP: b6694cb06f06eed8be34055cb7fbe9d9aa90f7b2
+      LOOM: ${{ matrix.loom }}
+      TG_ISOLATED_PROFILE: test-wall-${{ github.run_id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: {path: checks, persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          path: app
+          ref: ${{ env.APP }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: app/packages/Loom
+          repository: TelegramMessenger/Loom
+          ref: ${{ env.LOOM }}
+          persist-credentials: false
+      - name: Build the engine library
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$APP"
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          echo 'cadd9847d7d989a48e94487bfad9fc7f3fbfa61dc507dbda2d121dda3880636b  ../checks/backgrounds.patch' | shasum -a 256 --check
+          out="$RUNNER_TEMP/records"
+          mkdir -p "$out"
+          f=packages/LoomTelegram/Tests/LoomTelegramUITests/BackgroundsTests.swift
+          cp "$f" "$out/old.swift"
+          git apply --whitespace=error ../checks/backgrounds.patch
+          test "$(git diff --name-only -- packages/LoomTelegram)" = "$f"
+          cp "$f" "$out/new.swift"
+          rustup default stable
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; git rev-parse HEAD; git -C packages/Loom rev-parse HEAD; } | tee "$out/metadata.txt"
+          echo "LOOM_RUST_LIBRARY=$PWD/rust/app/build" >> "$GITHUB_ENV"
+          if [ '${{ matrix.name }}' = rust ]; then sed -i '' 's/ --locked --offline//' rust/app/build.sh; fi
+          bash rust/app/build.sh
+          test -s rust/app/build/libloom_bridge.dylib
+      - name: Run the two tests with their own helpers, new and old
+        timeout-minutes: 75
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/records"
+          export DYLD_LIBRARY_PATH="$LOOM_RUST_LIBRARY"
+          pkg=packages/LoomTelegram
+          dir="$pkg/Tests/LoomTelegramUITests"
+          f="$dir/BackgroundsTests.swift"
+          filter='BackgroundsTests[./]test(WallpaperModesFollowBackgroundView|ThemeWallpaperFollowsTheThemesBackgroundMode)'
+          mv "$dir" "$RUNNER_TEMP/app-ui-tests"
+          mv "$pkg/Tests/LoomTelegramTests" "$RUNNER_TEMP/app-non-ui-tests"
+          mkdir -p "$dir/Portable" "$pkg/Tests/LoomTelegramTests"
+          touch "$pkg/Tests/LoomTelegramTests/Empty.swift" "$dir/Portable/PortableTestHost.swift"
+          cp "$RUNNER_TEMP/app-ui-tests/Portable/TestViews.swift" "$dir/Portable/TestViews.swift"
+          sed -n '1,22p;26,64p' "$RUNNER_TEMP/app-ui-tests/WindowTestCase.swift" > "$dir/WindowTestCase.swift"
+          pick() {
+            python3 -I - "$out/$1.swift" "$f" "$out/$1-selected.txt" <<'PY'
+          from pathlib import Path
+          import sys
+          s=Path(sys.argv[1]).read_text()
+          chosen=s[:s.index('    func testEdgeShadow')].rstrip()+'\n'
+          for part in ('private func wallpaper(', 'private func apply(', 'func testWallpaperModesFollowBackgroundView(', 'private func themed(', 'private func hex(', 'func testThemeWallpaperFollowsTheThemesBackgroundMode(', 'private func picture(', 'private func phase('):
+              if '    '+part not in s: continue
+              a=s.index('    '+part)
+              b=s.index('\n',a)
+              if not s[a:b].endswith('}'): b=s.index('\n    }',a)+6
+              chosen+='\n'+s[a:b]+'\n'
+          chosen+='}\n'
+          assert chosen.count('    func test')==2
+          for output in sys.argv[2:]: Path(output).write_text(chosen)
+          PY
+            code=0
+            swift test --disable-swift-testing -j 3 -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --package-path "$pkg" --filter "$filter" > "$out/$1.log" 2>&1 || code=$?
+            echo "$1 $code" | tee -a "$out/status"
+            grep -E "error:|Test Case|Executed [0-9]+ test|[Ss]ignal [0-9]+" "$out/$1.log" | LC_ALL=C sort -u | head -40 || true
+            tail -8 "$out/$1.log"
+          }
+          pick new
+          pick old
+          git -C packages/Loom diff --exit-code
+          test "$(head -1 "$out/status")" = 'new 0'
+          test "$(grep -c "Test Case .*passed" "$out/new.log")" = 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-live-${{ matrix.name }}
+          path: ${{ runner.temp }}/records/
+          retention-days: 7
+          if-no-files-found: warn
