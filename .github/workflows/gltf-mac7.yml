@@ -1,0 +1,79 @@
+name: Models on macOS with Loom 8050
+on:
+  push:
+    branches: [codex/qa28-gltf-mac-7]
+permissions:
+  contents: read
+env:
+  SOURCE: c599aca3a2a00296c1c14f6b0d1ceb2fd981318c
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+jobs:
+  sources:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Generated sources of the engine
+        run: |
+          set -euo pipefail
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git checkout --quiet origin/loom
+          git rev-parse HEAD
+          grep -c GLTFWriter packages/ModelPreviewUI/Tests/ModelPreviewMessagesTests/*.swift || true
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach origin/loom-macos-pin
+          git -C submodules/telegram-ios log -1 --format=%H
+          python3 scripts/prepare-telegram-api.py
+          python3 scripts/prepare-flat-serialization.py
+          python3 scripts/prepare-lean-sync-core.py
+          tar -czf ../generated.tgz submodules/telegram-ios/submodules/TelegramApi submodules/telegram-ios/submodules/TelegramCore submodules/telegram-ios/submodules/Postbox
+          ls -l ../generated.tgz
+      - uses: actions/upload-artifact@v4
+        with: {name: generated, path: generated.tgz, retention-days: 2}
+  models:
+    needs: sources
+    runs-on: macos-26-intel
+    timeout-minutes: 200
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - uses: actions/download-artifact@v4
+        with: {name: generated, path: generated}
+      - name: App with the change and Loom beside it
+        run: |
+          set -euo pipefail
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git checkout --quiet origin/loom
+          git rev-parse HEAD
+          grep -c GLTFWriter packages/ModelPreviewUI/Tests/ModelPreviewMessagesTests/*.swift || true
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach origin/loom-macos-pin
+          git -C submodules/telegram-ios log -1 --format=%H
+          tar -xzf ../generated/generated.tgz
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          git -C packages/Loom checkout --quiet "$SOURCE"
+          swift --version
+      - name: Rust library of the app
+        run: |
+          cd app/rust/app
+          sed -i '' 's/ --locked --offline//' build.sh
+          bash build.sh
+      - name: Models of the app
+        if: always() && !cancelled()
+        run: |
+          set -euo pipefail
+          export LOOM_RUST_LIBRARY="$PWD/app/rust/app/build" DYLD_LIBRARY_PATH="$PWD/app/rust/app/build"
+          cd app
+          swift test --disable-swift-testing -Xswiftc -Xfrontend -Xswiftc -disable-round-trip-debug-types --package-path packages/ModelPreviewUI --filter 'ModelPreviewCoreTests|ModelPreviewMessagesTests' > ../app.log 2>&1 || { grep -aE 'error:|failed|ld:' ../app.log | head -40; exit 1; }
+          grep -aE "Test Case .*(passed|failed)|Executed [0-9]+ test" ../app.log | sort -u
