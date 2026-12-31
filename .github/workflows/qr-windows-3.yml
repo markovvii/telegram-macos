@@ -1,0 +1,160 @@
+name: QR Studio on Windows
+on:
+  push:
+    branches: [codex/qa28-qr-windows-3]
+permissions:
+  contents: read
+env:
+  SOURCE: 07a9ed40f3edcdf69272f70dc5594f3602ffd799
+  ENGINE_PIN: ddab7481048eeec8411ffd583d2d51854ec76842
+  LOOM_PIN: 2432c97e28c556e8b8717e3916e98d4467e08bb6
+  CARGO_INCREMENTAL: "0"
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_HTTP_LOW_SPEED_LIMIT: "512"
+  GIT_HTTP_LOW_SPEED_TIME: "150"
+  PYTHONUTF8: "1"
+jobs:
+  package:
+    name: ${{ matrix.kind }} ${{ matrix.change }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, os: windows-2022, name: x86_64, kind: debug, change: before}
+          - {arch: x64, os: windows-2022, name: x86_64, kind: debug, change: after}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Swift and the tools
+        shell: pwsh
+        run: |
+          git config --global core.longpaths true; git config --global core.symlinks true; git config --global core.autocrlf false
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, Free
+          $kind = if ('${{ matrix.arch }}' -eq 'arm64') { 'windows10-arm64' } else { 'windows10' }
+          curl.exe --retry 3 --retry-all-errors -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/$kind/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-$kind.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          if ($p.ExitCode -notin 0,3010) { throw "installer: $($p.ExitCode)" }; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          Get-ChildItem "$swift\Toolchains" | Select-Object -ExpandProperty Name
+          python -c "import platform, sys; print(platform.machine(), sys.version)"
+          python -m pip install -q meson==1.10.1 ninja==1.13.0
+          if ($LASTEXITCODE) { exit 1 }
+          choco install make -y --no-progress | Select-Object -Last 1
+          if ('${{ matrix.arch }}' -eq 'x64') { choco install nasm -y --no-progress | Select-Object -Last 1; "C:\Program Files\NASM" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH }
+          'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin', "$env:ProgramData\chocolatey\bin", 'C:\Program Files\Git\cmd', "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "SDKROOT=$swift\Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Sources
+        shell: pwsh
+        run: |
+          git config --global http.version HTTP/1.1
+          git init -q C:\tg30
+          Set-Location C:\tg30
+          git remote add origin https://github.com/TelegramMessenger/telegram-macos.git
+          git fetch -q --depth 1 origin $env:SOURCE
+          if ($LASTEXITCODE) { exit 1 }
+          git checkout -q --detach FETCH_HEAD
+          if ($LASTEXITCODE -or (git rev-parse HEAD) -ne $env:SOURCE) { throw 'Wrong source' }
+          git log -1 --format='%H %s'
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          foreach ($path in 'packages/Loom', 'submodules/libprisma', 'submodules/tlottie', 'submodules/tinyasr', 'submodules/tg_owt', 'submodules/tgcalls', 'third-party/widget-sandbox', 'third-party/twidget', 'tools/agent-harness') { git submodule update --init --depth 1 -- $path; if ($LASTEXITCODE) { exit 1 } }
+          git -C submodules/tg_owt submodule update --init --recursive --depth 1 --jobs 3
+          if ($LASTEXITCODE) { exit 1 }
+          git clone -q --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach $env:ENGINE_PIN
+          if ($LASTEXITCODE) { exit 1 }
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          if ($LASTEXITCODE) { exit 1 }
+          if ((git -C packages/Loom rev-parse HEAD) -ne $env:LOOM_PIN) { throw 'Unexpected Loom' }
+          if ((git -C submodules/telegram-ios rev-parse HEAD) -ne $env:ENGINE_PIN) { throw 'Unexpected engine' }
+          git submodule status
+          $v = swift --version
+          $v
+          if (($v -join ' ') -notmatch '6\.4\.4') { throw 'Unexpected Swift' }
+          if ((Get-Command swift.exe).Source -notmatch 'NoAsserts') { throw 'Swift toolchain with assertions' }
+          rustc --version
+          cargo --version
+          python -B -c "import platform; assert platform.machine().lower() in ('amd64','x86_64')"
+          if ($LASTEXITCODE) { exit 1 }
+          where.exe git sh make perl clang meson ninja swift
+          if ('${{ matrix.change }}' -eq 'after') {
+            git apply --index --ignore-whitespace "$env:GITHUB_WORKSPACE\check\qr.patch"
+            if ($LASTEXITCODE) { throw "The patch doesn't fit" }
+          }
+          python -B "$env:GITHUB_WORKSPACE\check\QrFixture.py" .
+          if ($LASTEXITCODE) { exit 1 }
+          git diff --stat | Select-Object -Last 2
+          git diff --cached --stat | Select-Object -Last 1
+      - name: Build this revision of the call engine into a fresh output directory
+        shell: pwsh
+        run: |
+          Set-Location C:\tg30
+          if (Test-Path core-xprojects\calls\build\x64) { throw 'Unexpected previous output' }
+          python -B core-xprojects/calls/calls_windows.py core-xprojects/calls/build --arch x64 --jobs 4 *> C:\calls.log
+          if ($LASTEXITCODE) {
+            Get-Content C:\calls.log -Tail 22
+            @'
+          from pathlib import Path
+          import re
+          for dll in Path('core-xprojects/calls/build/x64/lib').glob('call_*.dll'):
+              data=dll.read_bytes().lower().replace(b'\\',b'/')
+              for prefix in (b'c:/tg30', b'c:/w'):
+                  found=[m.start() for m in re.finditer(re.escape(prefix),data)]
+                  print(dll.name, prefix, len(found))
+                  for i in found[:6]:
+                      print(re.match(rb'[-_./:a-z0-9+]{0,156}',data[i:]).group().decode())
+          '@ | python -B -
+            exit 1
+          }
+          Get-Content C:\calls.log -Tail 10
+          python -B -c "from pathlib import Path; import re; data=Path('core-xprojects/calls/build/x64/lib/call_engine.dll').read_bytes().lower().replace(b'\\',b'/'); print('Old prefix matches:', [m.group().decode() for m in re.finditer(rb'c:/w[-_.a-z0-9]{0,28}',data)][:8])"
+          if (!(Test-Path core-xprojects\calls\build\x64\SHA256SUMS)) { throw 'Missing completed call engine' }
+          Get-PSDrive C | Select-Object Name,Free
+      - name: Build the debug app
+        if: matrix.kind == 'debug'
+        shell: pwsh
+        run: |
+          Set-Location C:\tg30
+          python -Bu tools/engine/stage.py C:\e *> C:\engine.log
+          if ($LASTEXITCODE) { Get-Content C:\engine.log -Tail 30; exit 1 }
+          foreach ($try in 1, 2, 3) {
+            python -Bu packages/TelegramHost/build.py --engine C:\e *> C:\debug.log
+            $code = $LASTEXITCODE
+            "attempt ${try}: $code"
+            if ($code -eq 0 -or -not (Select-String -Quiet -Path C:\debug.log -Pattern 'being used by another process')) { break }
+          }
+          Select-String -Path C:\debug.log -Pattern 'error:|error LNK|Traceback|undefined symbol|Stack dump|requires' | Select-Object -ExpandProperty Line | Select-Object -Unique -Last 30
+          '--- tail'; Get-Content C:\debug.log -Tail 25
+          Get-PSDrive C | Select-Object Free
+          exit $code
+      - name: Open QR Studio with the sample account
+        shell: pwsh
+        run: |
+          Set-Location C:\tg30
+          $program = Get-ChildItem packages\TelegramHost\.build -Recurse -Filter Telegram.exe | Where-Object { $_.FullName -match 'debug' } | Select-Object -First 1
+          $program.FullName
+          python -Bu "$env:GITHUB_WORKSPACE\check\WinShots.py" $program.FullName C:\shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-${{ matrix.change }}
+          retention-days: 3
+          path: |
+            C:\shots
+            C:\debug.log
+      - name: Keep the debug app
+        if: always() && matrix.kind == 'debug'
+        shell: pwsh
+        run: |
+          Set-Location C:\tg30
+          $program = Get-ChildItem packages\TelegramHost\.build -Recurse -Filter Telegram.exe | Where-Object { $_.FullName -match 'debug' } | Select-Object -First 1
+          $program.FullName
+          tar.exe -czf C:\app.tgz --exclude=*.pdb --exclude=*.build --exclude=*.swiftmodule --exclude=*.o --exclude=*.obj --exclude=*.lib --exclude=*.ilk -C $program.DirectoryName .
+          Get-Item C:\app.tgz | Select-Object Length
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.kind == 'debug'
+        with: {name: "app-${{ matrix.change }}", retention-days: 3, compression-level: 0, path: 'C:\app.tgz'}
