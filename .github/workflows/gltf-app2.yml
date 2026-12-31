@@ -1,0 +1,63 @@
+name: Model preview messages without the Swift glTF writer
+on:
+  push:
+    branches: [codex/qa28-gltf-app-2]
+permissions:
+  contents: read
+env:
+  APP: 0216318b5c31ce47a79fb02e68547977cca4815d
+  CARGO_PROFILE_RELEASE_LTO: 'off'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  messages:
+    if: github.repository == 'markovvii/telegram-macos'
+    name: messages (${{ matrix.loom }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        loom: [pin, c599aca3a2a00296c1c14f6b0d1ceb2fd981318c]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: check
+      - name: App with the change and Loom beside it
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout --depth 1 --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git fetch --quiet --depth 1 --filter=blob:none origin "$APP"
+          git checkout --quiet "$APP"
+          pin=$(git rev-parse HEAD:packages/Loom)
+          git apply --index --whitespace=error ../check/gltf-app.patch ../check/pdf.patch
+          git clone --quiet --filter=blob:none --no-checkout https://github.com/TelegramMessenger/Loom.git packages/Loom
+          wanted=${{ matrix.loom }}; [ "$wanted" = pin ] && wanted=$pin
+          git -C packages/Loom checkout --quiet "$wanted"
+          git -C packages/Loom log -1 --format='%H %s'
+      - name: Linux libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y libcurl4-openssl-dev libssl-dev libxml2-dev libicu-dev libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config clang lld nasm
+          curl --fail --silent --show-error --location --compressed https://www.swift.org/keys/all-keys.asc | gpg --batch --import -
+      - uses: swift-actions/setup-swift@v3
+        with:
+          swift-version: '6.2.3'
+      - name: Rust library of the app
+        run: |
+          cd app/rust/app
+          sed -i 's/ --locked --offline//' build.sh
+          bash build.sh
+      - name: Tests
+        run: |
+          cd app
+          export LOOM_RUST_LIBRARY="$PWD/rust/app/build" LD_LIBRARY_PATH="$PWD/rust/app/build"
+          swift build --package-path packages/ModelPreviewUI --build-tests -j 4 > build.log 2>&1 || { grep -aE 'error:' build.log | sort -u | head -40; tail -20 build.log; exit 1; }
+          swift test --package-path packages/ModelPreviewUI --skip-build --filter ModelPreviewMessagesTests > test.log 2>&1 || { grep -aE 'error:|failed' test.log | head -40; tail -20 test.log; exit 1; }
+          grep -aE "Test Case .*(passed|failed)|Executed [0-9]+ test" test.log | sort -u
+          grep -q 'testTriangleAndInvalidImports.* passed' test.log
