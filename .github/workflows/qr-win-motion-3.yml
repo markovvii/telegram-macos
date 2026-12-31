@@ -1,0 +1,45 @@
+name: QR Studio on Windows with animations on
+on:
+  push:
+    branches: [codex/qa28-qr-win-motion-3]
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONUTF8: "1"
+jobs:
+  look:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - name: Swift runtime
+        shell: pwsh
+        run: |
+          curl.exe --retry 3 --retry-all-errors -fsSLo "$env:RUNNER_TEMP\swift.exe" "https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe"
+          if ((Get-AuthenticodeSignature "$env:RUNNER_TEMP\swift.exe").Status -ne 'Valid') { throw 'the installer is not signed' }
+          $p = Start-Process -Wait -PassThru "$env:RUNNER_TEMP\swift.exe" -ArgumentList '/install', '/quiet', '/norestart', 'OptionsInstallAssertsToolchain=0', 'OptionsInstallNoAssertsToolchain=1'
+          if ($p.ExitCode -notin 0,3010) { throw "installer: $($p.ExitCode)" }; Remove-Item "$env:RUNNER_TEMP\swift.exe"
+          $swift = @("$env:LOCALAPPDATA\Programs\Swift", "$env:ProgramFiles\Swift", 'C:\Library\Developer') | Where-Object { Test-Path "$_\Toolchains" } | Select-Object -First 1
+          "$swift\Runtimes\6.4.4\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-after
+          run-id: 53023694356
+          github-token: ${{ github.token }}
+          path: C:\saved
+      - name: Open QR Studio with the sample account
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory C:\app | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xzf C:\saved\app.tgz -C C:\app
+          Remove-Item C:\saved -Recurse
+          Get-Item C:\app\Telegram.exe | Select-Object Length
+          python -Bu "$env:GITHUB_WORKSPACE\check\WinLive.py" C:\app\Telegram.exe C:\shots after
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-motion
+          retention-days: 3
+          path: C:\shots
