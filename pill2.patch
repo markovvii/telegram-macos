@@ -1,0 +1,198 @@
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+index 4bc240bca..9c061d184 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+@@ -9619,8 +9619,8 @@
+     },
+     "QrStudioPillBurn": {
+       "family": "containers", "version": 1, "protected": false,
+-      "summary": "The light layer of the fee button of the QR editor that pours in and burns down with its code, and the sparks at its edge. The caller supplies the ink of the layer as content; since is a media time.",
+-      "parameters": ["width", "since", "pour", "lifetime"],
++      "summary": "The light layer of the fee button of the QR editor that pours in and burns down with its code, and the sparks at its edge. The caller supplies the ink of the layer as content; since is a media time. still is the age of the layer in seconds when motion is reduced: it burns down without sparks.",
++      "parameters": ["width", "since", "pour", "lifetime", "still = 0"],
+       "events": {}, "ids": [], "roles": ["none"], "sizes": {},
+       "sample": "width: 158, since: 1, pour: 0, lifetime: 60"
+     },
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+index baea0d044..464a95571 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+@@ -567,11 +567,13 @@ float qrPillNoise(float x, float y) {
+ }
+ LOOM_LAYER_EFFECT(qrPillCut) {
+     float4 burn = u.args[0];
+-    float since = u.time;
++    float since = max(u.time, u.args[1].x);
+     float t = since < 0.86 ? since : floor(since * 20.0) / 20.0;
+     float x = saturate(t / 0.36);
+     float pour = burn.x + (1.0 - burn.x) * (0.55 * x + 0.45 * x * x);
+     float front = (burn.z + 10.0) * min(max(burn.y - t, 0.0) / burn.y, pour);
++    if (position.x < front - 9.0) { return layer.sample(position); }
++    if (position.x > front + 2.0) { return half4(0.0); }
+     float settle = saturate((t - 0.36) / 0.15);
+     float liquid = 1.0 - settle * settle * (3.0 - 2.0 * settle);
+     float y = position.y;
+@@ -622,18 +624,20 @@ float qrPillFront(float4 burn, float t) {
+     float pour = burn.x + (1.0 - burn.x) * (0.55 * x + 0.45 * x * x);
+     return (burn.z + 10.0) * min(max(burn.y - t, 0.0) / burn.y, pour);
+ }
+-float4x4 qrPillPlace(float2 at, float radius, float alpha, float halo) {
++float4x4 qrPillPlace(float2 at, float radius, float alpha, float4 view) {
+     float side = 2.0 * radius + 2.0;
+-    float level = halo > 0.5 ? 1.0 : (min(floor(alpha * 5.0), 4.0) + 0.5) / 5.0;
+-    return float4x4(float4(at + float2(90.0, 76.0), alpha > 0.0 ? side : 0.0, 0.0), float4(side, radius, 0.0, 0.0), float4(0.0), float4(level, 0.0, 0.0, 0.0));
++    float level = view.x > 0.5 ? 1.0 : (min(floor(alpha * 5.0), 4.0) + 0.5) / 5.0;
++    return float4x4(float4(at - view.yz, alpha > 0.0 ? side : 0.0, 0.0), float4(side, radius, 0.0, 0.0), float4(0.0), float4(level, 0.0, 0.0, 0.0));
+ }
+ LOOM_PLACE(qrPillDust) {
+     float4 burn = u.args[0];
+-    float halo = u.args[1].x;
++    float4 view = u.args[1];
++    float halo = view.x;
++    int held = int(view.w);
+     float w = burn.z;
+     float h = burn.w;
+     float t = u.time;
+-    float4x4 none = qrPillPlace(float2(0.0), 0.0, 0.0, 0.0);
++    float4x4 none = qrPillPlace(float2(0.0), 0.0, 0.0, view);
+     int slot = int(instance.index);
+     if (slot < 18) {
+         float born = 0.36 * float(slot) / 18.0;
+@@ -646,7 +650,7 @@ LOOM_PLACE(qrPillDust) {
+         float k = tau / life;
+         float radius = (0.5 + 0.9 * qrPillHash(seed, 8)) * (1.0 - 0.5 * k);
+         float2 at = float2(x + (32.0 * qrPillHash(seed, 4) - 14.0) * tau, y - (20.0 + 40.0 * qrPillHash(seed, 5)) * tau + 18.0 * tau * tau);
+-        return qrPillPlace(at, halo > 0.5 ? radius * 3.2 : radius, pow(1.0 - k, 1.2), halo);
++        return qrPillPlace(at, halo > 0.5 ? radius * 3.2 : radius, pow(1.0 - k, 1.2), view);
+     }
+     if (slot < 44) {
+         int seed = slot - 18 + 7000;
+@@ -659,7 +663,7 @@ LOOM_PLACE(qrPillDust) {
+         float y = h * (0.12 + 0.76 * qrPillHash(seed, 2));
+         float radius = (0.7 + 1.4 * qrPillHash(seed, 8)) * (1.0 - 0.6 * k);
+         float2 at = float2(qrPillRight(y, w, h) - 2.0 + cos(angle) * far, y + sin(angle) * far - 10.0 * dt);
+-        return qrPillPlace(at, halo > 0.5 ? radius * 3.2 : radius, pow(1.0 - k, 1.3), halo);
++        return qrPillPlace(at, halo > 0.5 ? radius * 3.2 : radius, pow(1.0 - k, 1.3), view);
+     }
+     if (t <= 0.36) { return none; }
+     if (slot < 52) {
+@@ -668,12 +672,12 @@ LOOM_PLACE(qrPillDust) {
+         float y = 2.0 + (h - 4.0) * j / 7.0;
+         float x = now - 4.0 * qrPillRagged(y, t);
+         if (halo < 0.5 || now <= 1.0 || x >= qrPillRight(y, w, h) - 0.5) { return none; }
+-        return qrPillPlace(float2(x, y), 1.8 + 1.2 * qrPillNoise(j * 3.1, t * 3.2), 1.0, halo);
++        return qrPillPlace(float2(x, y), 1.8 + 1.2 * qrPillNoise(j * 3.1, t * 3.2), 1.0, view);
+     }
+     int newest = int(floor((t - 0.36) * 90.0));
+     int ring = slot - 52;
+-    int back = (newest - ring) % 200;
+-    int k = newest - (back < 0 ? back + 200 : back);
++    int back = (newest - ring) % held;
++    int k = newest - (back < 0 ? back + held : back);
+     if (k < 0) { return none; }
+     float born = 0.36 + float(k) / 90.0;
+     float tau = t - born;
+@@ -691,8 +695,8 @@ LOOM_PLACE(qrPillDust) {
+         y - (4.0 + 14.0 * qrPillHash(k, 5)) * speed * tau - 6.0 * tau * tau + 1.8 * cos(3.3 * tau + 6.283 * qrPillHash(k, 7)) * tau);
+     float radius = (spark ? 0.6 : 0.45 + 1.3 * pow(qrPillHash(k, 8), 2.2)) * (1.0 - 0.5 * part);
+     float heat = max(0.0, 1.0 - part * (spark ? 1.4 : 2.5));
+-    if (halo > 0.5) { return heat > 0.05 ? qrPillPlace(at, radius * 3.0 * (0.6 + 0.4 * heat), 1.0, halo) : none; }
+-    return qrPillPlace(at, radius, min(tau * 12.0, 1.0) * pow(1.0 - part, 1.4) * 0.95, halo);
++    if (halo > 0.5) { return heat > 0.05 ? qrPillPlace(at, radius * 3.0 * (0.6 + 0.4 * heat), 1.0, view) : none; }
++    return qrPillPlace(at, radius, min(tau * 12.0, 1.0) * pow(1.0 - part, 1.4) * 0.95, view);
+ }
+ """
+ shader qrPillShatter """
+@@ -706,7 +710,8 @@ float qrPillHash(int x, int y) {
+ LOOM_PLACE(qrPillShatter) {
+     float front = u.args[0].x;
+     float w = u.args[0].y;
+-    float halo = u.args[1].x;
++    float4 view = u.args[1];
++    float halo = view.x;
+     float since = u.time;
+     float4x4 none = float4x4(float4(0.0), float4(0.0), float4(0.0), float4(0.0));
+     int seed = int(instance.index) + 5000;
+@@ -731,10 +736,10 @@ LOOM_PLACE(qrPillShatter) {
+         x + cos(angle) * travel + 2.4 * sin(5.0 * since + 6.283 * qrPillHash(seed, 6)) * since,
+         y + sin(angle) * travel - (10.0 + 16.0 * qrPillHash(seed, 7)) * since * since);
+     float level = halo > 0.5 ? 1.0 : (min(floor(pow(1.0 - k, 1.25) * 5.0), 4.0) + 0.5) / 5.0;
+-    return float4x4(float4(at + float2(90.0, 76.0), 2.0 * radius + 2.0, 0.0), float4(2.0 * radius + 2.0, radius, 0.0, 0.0), float4(0.0), float4(level, 0.0, 0.0, 0.0));
++    return float4x4(float4(at - view.yz, 2.0 * radius + 2.0, 0.0), float4(2.0 * radius + 2.0, radius, 0.0, 0.0), float4(0.0), float4(level, 0.0, 0.0, 0.0));
+ }
+ """
+-component QrStudioPillBurn(width, since, pour, lifetime) {
++component QrStudioPillBurn(width, since, pour, lifetime, still = 0) {
+     let burn = [pour, lifetime, width, 24]
+     ZStack(alignment: .topLeading) {
+         ZStack(alignment: .topLeading) {
+@@ -743,21 +748,30 @@ component QrStudioPillBurn(width, since, pour, lifetime) {
+                 .keyframes(opacity: [0, 0.7, 0.343, 0.168, 0.082, 0.04, 0], times: [0, 0.0909, 0.2424, 0.3939, 0.5455, 0.697, 1], duration: 0.33, curve: "linear", since: since + 0.33)
+             content
+         }.frame(width: width, height: 24).cornerRadius(12, curve: "circular").clip()
+-            .layerEffect("qrPillCut", burn, animated: true, fps: 60, clock: ["since": since])
+-        MetalView("qrPillDisc", instances: 252, place: "qrPillDust", burn, [1], animated: true, fps: 60, clock: ["since": since])
+-            .frame(width: width + 180, height: 176).opacity(0.34).blend("plusL")
+-            .keyframes(opacity: [0.6, 0.6, 0.34], times: [0, 0.42, 1], duration: 0.86, curve: "linear", since: since).offset(x: -90, y: -76)
+-        MetalView("qrPillDisc", instances: 252, place: "qrPillDust", burn, [0], animated: true, fps: 60, clock: ["since": since])
+-            .frame(width: width + 180, height: 176).offset(x: -90, y: -76)
++            .layerEffect("qrPillCut", burn, still, animated: true, fps: 60, clock: ["since": since])
++        if still == 0 {
++            MetalView("qrPillDisc", instances: 132, place: "qrPillDust", burn, [1, -8, -46, 80], animated: true, fps: 60, clock: ["since": since])
++                .frame(width: width + 62, height: 110).opacity(0.34).blend("plusL")
++                .keyframes(opacity: [0.6, 0.6, 0.34], times: [0, 0.42, 1], duration: 0.86, curve: "linear", since: since).offset(x: -8, y: -46)
++            for column in range(ceil((width + 94) / 128)) key column {
++                MetalView("qrPillDisc", instances: 252, place: "qrPillDust", burn, [0, column * 128 - 4, -70, 200], animated: true, fps: 60, clock: ["since": since])
++                    .frame(width: 128, height: 128).offset(x: column * 128 - 4, y: -70)
++            }
++        }
+     }.frame(width: width, height: 24).accessibility(role: "none")
+ }
+ component QrStudioPillShatter(width, front, since) {
++    let sparks = floor(70 + 230 * front / width)
+     ZStack(alignment: .topLeading) {
+-        MetalView("qrPillDisc", instances: floor(70 + 230 * front / width), place: "qrPillShatter", [front, width], [1], animated: true, fps: 60, clock: ["since": since])
++        MetalView("qrPillDisc", instances: sparks, place: "qrPillShatter", [front, width], [1, -90, -76], animated: true, fps: 60, clock: ["since": since])
+             .frame(width: width + 180, height: 176).opacity(0).blend("plusL")
+             .keyframes(opacity: [0.56, 0], duration: 0.2, curve: "linear", since: since).offset(x: -90, y: -76)
+-        MetalView("qrPillDisc", instances: floor(70 + 230 * front / width), place: "qrPillShatter", [front, width], [0], animated: true, fps: 60, clock: ["since": since])
+-            .frame(width: width + 180, height: 176).offset(x: -90, y: -76)
++        for tile in range(2 * ceil((width + 160) / 128)) key tile {
++            let x = floor(tile / 2) * 128 - 80
++            let y = tile % 2 * 128 - 116
++            MetalView("qrPillDisc", instances: sparks, place: "qrPillShatter", [front, width], [0, x, y], animated: true, fps: 60, clock: ["since": since])
++                .frame(width: 128, height: 128).offset(x: x, y: y)
++        }
+     }.frame(width: width, height: 24).accessibility(role: "none")
+ }
+ component QrStudioCardInk(ink, height, shape, logo, line) {
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index 6d0301aff..e3e828935 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -380,6 +380,7 @@ func renderLink() {
+     app.setCardLink(shareURL())
+ }
+ 
++func burnAge(tick) = max(0.86, time.media() - burn.since)
+ func burnLeft(at) = max(0, burn.lifetime - (at - burn.since))
+ func burnLevel(at) {
+     let x = clamp((at - burn.since) / 0.36, 0, 1)
+@@ -818,7 +819,7 @@ component CodePill() {
+             .contentTransition("fade")
+             .animation(duration: 0.2, curve: "easeInOut")
+         if pill.kind == 2 {
+-            QrStudioPillBurn(width: w, since: burn.since, pour: burn.pour, lifetime: burn.lifetime) {
++            QrStudioPillBurn(width: w, since: burn.since, pour: burn.pour, lifetime: burn.lifetime, still: env.reduceMotion ? burnAge(clock) : 0) {
+                 ZStack(alignment: .topLeading) {
+                     if pillInkBefore != nil {
+                         PillBurnInk(at: pillInkBefore).opacity(0).keyframes(opacity: [1, 0], duration: 0.2, curve: "easeInOut").id("pill-burn-ink-before")
+@@ -827,7 +828,7 @@ component CodePill() {
+                 }.frame(width: w, height: 24)
+             }
+         }
+-        if shatter != nil {
++        if shatter != nil && !env.reduceMotion {
+             QrStudioPillShatter(width: shatter.width, front: shatter.front, since: shatter.since)
+         }
+     }
