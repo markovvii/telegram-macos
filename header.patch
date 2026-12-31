@@ -1,0 +1,227 @@
+diff --git a/packages/ChatHeaderPanels/Package.swift b/packages/ChatHeaderPanels/Package.swift
+index 9d3f87fce..304ddefaa 100644
+--- a/packages/ChatHeaderPanels/Package.swift
++++ b/packages/ChatHeaderPanels/Package.swift
+@@ -26,7 +26,6 @@ let deps: [(String, String)] = [
+     ("ChatModeTypes", "../ChatModeTypes"),
+     ("FeatureNavigation", "../FeatureNavigation"),
+     ("HiddenChats", "../HiddenChats"),
+-    ("InlineStickerLayer", "../InlineStickerLayer"),
+     ("InputDataUI", "../InputDataUI"),
+     ("NeuralActivityViews", "../NeuralActivityViews"),
+     ("TelegramContext", "../TelegramContext"),
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift
+index c909de42c..2c75bedd7 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderPanelContentLoom.swift
+@@ -1,12 +1,12 @@
+ import Foundation
+ import InputDataUI
+-import InlineStickerLayer
+ import LoomTelegram
+ import Localization
+ import Strings
+ import ChatCore
+ import ChatHistoryModel
+ import ChatInputText
++import LoomApp
+ import LoomCore
+ import LoomUI
+ import TelegramMedia
+@@ -20,42 +20,35 @@ import PlatformServices; import Colors
+ final class ChatHeaderPanelContentImages: LoomLayeredImageSource {
+     let named = ChatHeaderClusterImages()
+     let media: LoomMediaImages
+-    var emojis: [String: TextInputTextCustomEmojiAttribute] = [:]
+-    weak var context: (any AccountContextProtocol)?
+ 
+-    init(fallback: LoomImageSource?, context: (any AccountContextProtocol)? = nil) {
+-        media = LoomMediaImages(fallback: fallback)
+-        self.context = context
+-    }
++    init(fallback: LoomImageSource?) { media = LoomMediaImages(fallback: fallback) }
+ 
+     var fallback: LoomImageSource? { media }
+     func below(_ name: String) -> LoomImageSource? { named.handles(name) ? named : media }
+ 
+     var inline: [String: (CGSize, LoomColor) -> LoomInlineMedia?] = [:]
+ 
+-    func topic(id: Int64, file: TelegramMediaFile?, icon: Int64 = 0, context: any AccountContextProtocol) -> String {
+-        let key = file.map { "monoforum.topic.\(id).\($0.fileId.id)" } ?? "monoforum.emoji.\(icon)"
+-        inline[key] = { [weak context] size, tint in
+-            guard let context else { return nil }
+-            if let file { return LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, file: file, size: size, playPolicy: .framesCount(1), tint: tint)) }
+-            return LoomAnimatedEmoji(InlineStickerItemLayer(account: context.account, inlinePacksContext: context.inlinePacksContext, emoji: .init(fileId: icon, file: nil, emoji: clown), size: size, playPolicy: .framesCount(1), tint: tint))
+-        }
+-        return key
++    var topics: [String: TelegramMediaFile] = [:]
++    func owns(_ name: String) -> Bool { topics[name] != nil }
++    func loadOwn(_ name: String, size: CGSize, scale: CGFloat, options: LoomImageOptions, update: @escaping (LoomPixelImage?, Bool) -> Void) -> LoomImageRequest? {
++        let side = min(size.width, size.height), square = CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2, width: side, height: side)
++        return topics[name].flatMap { ChatHeaderTitlePartsImages.topicImage($0, side: side, scale: scale) { image, isPreview in
++            var drawing = LoomPictureDrawing(size: size, scale: scale)
++            if let image { drawing.draw(image, in: square) }
++            update(drawing.render()?.displayImage(content: true), isPreview)
++        } }
+     }
+ 
+     func inlineMedia(_ id: String, size: CGSize, tint: LoomColor) -> LoomInlineMedia? {
+         if let make = inline[id] { return make(size, tint) }
+-        if let emoji = emojis[id], let context {
+-            return LoomAnimatedEmoji.make(InlineStickerItem(source: .attribute(emoji)), size: size, tint: tint, context: context)
+-        }
+-        return media.inlineMedia(id, size: size, tint: tint)
++        let accessory = "chatAccessory:emoji:"
++        return media.inlineMedia(id.hasPrefix(accessory) ? String(id.dropFirst(accessory.count)) : id, size: size, tint: tint)
+     }
+ }
+ 
+ class ChatMediaPanel: ChatHeaderLoomPanelView {
+     override class func makeImages(_ chatInteraction: ChatInteraction) -> LoomImageSource? {
+-        let context = chatInteraction.interactionContext
+-        return ChatHeaderPanelContentImages(fallback: (context as? LoomUIContextProviding)?.loomImages, context: context)
++        ChatHeaderPanelContentImages(fallback: (chatInteraction.interactionContext as? LoomUIContextProviding)?.loomImages)
+     }
+ 
+ }
+@@ -143,8 +136,7 @@ final class ChatPinnedLoomView: ChatMediaPanel {
+         guard width > 0, let current, case let .pinned(_, _, unpins)? = headerState.pinnedValue, let images = images as? ChatHeaderPanelContentImages,
+               let layout = document?.request("pinnedLayout", actions.merging(["width": .double(width)])),
+               let preview = layout["previewWidth"]?.asFiniteDouble else { return nil }
+-        images.emojis.removeAll(keepingCapacity: true)
+-        let rows = replies.map { $0.measure(preview, images: images) }
++        let rows = replies.map { $0.measure(preview) }
+         guard let content = document?.request("pinnedRows", ["motion": .record(motion), "layout": .record(layout), "rows": .list(rows)]) else { return nil }
+         let icon = current.totalCount <= 1 ? theme.icons[.chat_header_dismiss] : theme.icons[.chat_header_pinned_list]
+         return .record(content.merging(actions).merging([
+@@ -186,22 +178,37 @@ final class ChatPinnedLoomView: ChatMediaPanel {
+ 
+ final class ChatTopicTabs: ChatMediaPanel {
+     override class var screenId: String { "chat.header.monoforum" }
++    private var frames: [Int64: EmojiFrameRegistration] = [:]
++
++    override func prepare(_ state: ChatHeaderState, animated: Bool) {
++        document?.view.set("pinnedOrder", .null)
++    }
++
+     override func stateRecord() -> Value {
+         guard let data = headerState.monoforumHorizontal, let images = images as? ChatHeaderPanelContentImages else { return .record(["items": .list([])]) }
+-        document?.view.set("pinnedOrder", .null)
+         let context = chatInteraction.interactionContext
+         images.inline.removeAll(keepingCapacity: true)
+-        return .record(data.records(chatInteraction) { item, id in
++        images.topics.removeAll(keepingCapacity: true)
++        var icons: [Int64: EmojiFrameRegistration] = [:]
++        let records = data.records(chatInteraction) { item, id in
+             if let info = item.threadData?.info {
+-                let icon = info.icon ?? 0
+-                let file = icon == 0 ? TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1) : nil
+-                return images.topic(id: id, file: file, icon: icon, context: context)
++                if let icon = info.icon, icon != 0,
++                   let frame = icons[icon] ?? frames[icon] ?? EmojiFrames.register(fileId: icon, context: context) {
++                    icons[icon] = frame
++                    return frame.source(mode: "still:tint")
++                }
++                let file = TopicIcon.file(title: info.title, iconColor: info.iconColor, isGeneral: id == 1)
++                let key = "monoforum.topic.\(id).\(file.fileId.id).\(ChatHeaderTitleParts.themeKey())"
++                images.topics[key] = file
++                return documentKey + "|" + key
+             }
+             guard let peer = item.renderedPeer.chatMainPeer else { return nil }
+             let key = "monoforum.avatar.\(peer.id.toInt64())"
+             images.inline[key] = { [account = context.account] size, _ in LoomPeerAvatars.inline(account: account, peer: peer._asPeer(), side: max(1, size.width - 3)) }
+             return key
+-        })
++        }
++        frames = icons
++        return .record(records)
+     }
+ 
+     override func perform(_ action: LoomChatHeaderAction, arguments: [Value]) {
+@@ -224,9 +231,7 @@ final class ChatBotAdContent: ChatMediaPanel {
+ 
+     override func prepare(_ state: ChatHeaderState, animated: Bool) {
+         guard let message = state.botAd?.message else { return }
+-        let source = images as? ChatHeaderPanelContentImages
+-        source?.emojis = Self.emojis(message)
+-        update(message: message, images: source, context: chatInteraction.interactionContext)
++        update(message: message, images: images as? ChatHeaderPanelContentImages, context: chatInteraction.interactionContext)
+         if let ad = message.adAttribute { chatInteraction.markAdAsSeen(ad.opaqueId) }
+     }
+ 
+@@ -364,16 +369,6 @@ final class ChatBotAdContent: ChatMediaPanel {
+         return nil
+     }
+ 
+-    static func emojis(_ message: EngineMessage) -> [String: TextInputTextCustomEmojiAttribute] {
+-        var result: [String: TextInputTextCustomEmojiAttribute] = [:]
+-        for entity in message._asMessage().entities {
+-            guard case let .CustomEmoji(_, id) = entity.type, let range = Range(NSRange(entity.range), in: message.text) else { continue }
+-            let file = message.associatedMedia[EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: id)] as? TelegramMediaFile
+-            result[String(id)] = TextInputTextCustomEmojiAttribute(fileId: id, file: file, emoji: String(message.text[range]))
+-        }
+-        return result
+-    }
+-
+     override func stateRecord() -> Value {
+         guard let message = headerState.botAd?.message else { return .null }
+         let icon = theme.icons[.chat_header_story_close]
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift
+index c0b930e64..90eb051eb 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatHeaderScene.swift
+@@ -32,7 +32,7 @@ public final class ChatHeaderSceneSources: LoomRoutedImages {
+ 
+     public static func claims(_ element: any LoomMediaSlot) -> Bool {
+         let image = element.image
+-        return image.hasPrefix("title:") || image.hasPrefix("pinned:") || image.hasPrefix("searchtag:")
++        return image.hasPrefix("title:") || image.hasPrefix("pinned:")
+     }
+ 
+     public func media(_ element: any LoomMediaSlot) -> LoomNativeControl? { document?.media(element) }
+@@ -46,6 +46,7 @@ public final class ChatHeaderSceneSources: LoomRoutedImages {
+ 
+     override public func route(_ name: String) -> (source: LoomImageSource, name: String)? {
+         if let routed = panel(name) { return routed }
++        if name.hasPrefix("emoji:"), let routed = panel(String(name.dropFirst("emoji:".count))) { return routed }
+         let shared = [scene, fallback].compactMap { $0 }.first { $0.handles(name) }
+         return (shared ?? document?.imageSources.first { $0.handles(name) }).map { ($0, name) }
+     }
+diff --git a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatPinnedPreviewLayers.swift b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatPinnedPreviewLayers.swift
+index b74b9f6c7..ef6510f23 100644
+--- a/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatPinnedPreviewLayers.swift
++++ b/packages/ChatHeaderPanels/Sources/ChatHeaderPanels/ChatPinnedPreviewLayers.swift
+@@ -33,7 +33,6 @@ final class ReplyLayerBinding {
+     private(set) var node: ReplyModel
+     private let ready = MetaDisposable(), fetch = MetaDisposable()
+     private var fields = LoomRecord()
+-    private var emojis: [String: TextInputTextCustomEmojiAttribute] = [:]
+     private var thumbnail: String?
+     private weak var images: ChatHeaderPanelContentImages?
+ 
+@@ -63,7 +62,7 @@ final class ReplyLayerBinding {
+     }
+ 
+     private func refresh() {
+-        emojis.removeAll()
++        var emojis: [String: TextInputTextCustomEmojiAttribute] = [:]
+         let heading = node.headerSpans?.displayRecords(emojis: &emojis) ?? .list([])
+         let body = node.messageSpans?.displayRecords(emojis: &emojis) ?? .list([])
+         let media = node.updatedMedia
+@@ -89,7 +88,7 @@ final class ReplyLayerBinding {
+         ]
+     }
+ 
+-    func measure(_ width: CGFloat, images: ChatHeaderPanelContentImages) -> Value {
++    func measure(_ width: CGFloat) -> Value {
+         if node.width != width || fields["height"] == nil {
+             node.measureSize(width)
+             let title = node.measuredHistoryHeader?.layout.size ?? .zero, body = node.measuredHistoryMessage?.layout.size ?? .zero
+@@ -97,7 +96,6 @@ final class ReplyLayerBinding {
+                 "headerWidth": .double(title.width), "headerHeight": .double(title.height),
+                 "messageWidth": .double(body.width), "messageHeight": .double(body.height)])
+         }
+-        images.emojis.merge(emojis) { _, new in new }
+         return .record(fields)
+     }
+ }
