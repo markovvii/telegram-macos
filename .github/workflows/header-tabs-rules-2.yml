@@ -1,0 +1,71 @@
+name: Header pages and repository rules
+on:
+  push:
+    branches: [codex/qa28-header-tabs-rules-2]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 5e8b55192caede12592af1f31301eea081e56f3c
+  ENGINE: cec2f144badab87d6fd6cc60404d7c8671591429
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Desktop command of the pinned Loom and its page tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          git apply --check ../checks/header.patch
+          rules() {
+            for lint in lint-skin-coverage lint-skin-branches lint-libraries lint-screen-registrations lint-swift-size lint-deps lint-linux lint-platform lint-platform-gates lint-portable lint-postbox lint-native-ui; do
+              case $lint in lint-native-ui) extra="--base $SOURCE";; *) extra="";; esac
+              code=0; python3 -B tools/$lint --ci $extra > "$out/$1-$lint.log" 2>&1 || code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || tail -8 "$out/$1-$lint.log" | cut -c1-400
+            done
+          }
+          rules before
+          git apply --index --whitespace=error ../checks/header.patch
+          rules after
+          git apply -R --index ../checks/header.patch
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: header-rules
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
