@@ -1,0 +1,803 @@
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+index 40f534db4..5ded2c099 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+@@ -4328,11 +4328,11 @@
+       "sample": "width: 380, height: 356, phone: [\"width\": 236, \"height\": 486], outline: \"premium-features:phone\", video: \"premiumVideo:more_upload\", decoration: \"premiumScene:dataRain\""
+     },
+     "PremiumStickerCarousel": {
+-      "family": "premium", "version": 1, "protected": true,
+-      "summary": "The scrollable orbit of premium stickers and their one-shot effects.",
+-      "parameters": ["width", "height", "items", "position", "selected", "label"],
+-      "events": {}, "ids": [], "roles": ["image"], "sizes": {},
+-      "sample": "width: 380, height: 356, items: 15, position: 0, selected: 0, label: \"Sticker\""
++      "family": "premium", "version": 2, "protected": true,
++      "summary": "The scrollable orbit of premium stickers and the effects that play once over them.",
++      "parameters": ["width", "height", "stickers", "effects", "position", "label"],
++      "events": {"stickerEffectEnded": [1]}, "ids": [], "roles": ["image"], "sizes": {},
++      "sample": "width: 380, height: 356, stickers: map(range(15), i => \"frames:app.duck_empty:still\"), effects: [[\"sticker\": 0, \"run\": 1, \"source\": \"frames:app.premium_gift_3:still\"]], position: 0, label: \"Sticker\""
+     },
+     "PremiumFeaturesHeader": {
+       "family": "premium", "version": 1, "protected": false,
+@@ -5203,7 +5203,7 @@
+       "family": "webapp", "version": 1, "protected": false,
+       "summary": "The selected tab of the in-app browser: icon, title with the peer's marks, and the subtitle or the page address as tone spans, within the host's measured widths. The caller adds the id, selection, menu and shake.",
+       "parameters": ["tab", "title", "initial = \"\"", "ink = \"text\"", "badge = \"\"", "url = []", "maxTextWidth = 1", "maxTitleWidth = 1"],
+-      "events": {}, "ids": [], "roles": [], "sizes": {},
++      "events": {"peerBadgeLoaded": [2]}, "ids": [], "roles": [], "sizes": {},
+       "sample": "tab: [\"selected\": true, \"subtitle\": \"mini app\", \"isSite\": false, \"siteIcon\": \"\", \"origin\": [\"kind\": \"bot\"], \"loadingState\": \"none\", \"peer\": [\"id\": \"1\", \"emojiStatus\": false, \"scam\": false, \"fake\": false]], title: \"Example\", maxTextWidth: 200, maxTitleWidth: 200"
+     },
+     "BrowserButton": {
+@@ -7919,12 +7919,19 @@
+       "events": {}, "ids": [], "roles": [], "sizes": {},
+       "sample": "title: \"Required\""
+     },
++    "ProfilePreviewPattern": {
++      "family": "profile", "version": 1, "protected": false,
++      "summary": "Places the shared profile pattern glyphs around the preview avatar using a single frame source. With a cover, the pattern darkens the cover. Otherwise it uses translucent text ink.",
++      "parameters": ["source", "darken", "glyphs"],
++      "events": {}, "ids": ["preview_profile_pattern"], "roles": [], "sizes": {},
++      "sample": "source: \"\", darken: false, glyphs: []"
++    },
+     "ProfilePreviewIdentity": {
+       "family": "profile", "version": 1, "protected": false,
+-      "summary": "The identity block of the colour-picker profile preview: a 120 point avatar, the peer name in medium 18 point with optional status media beside it, and the status line in 15 point, centred, with caller-supplied text colours.",
+-      "parameters": ["avatar", "title", "status", "titleColor", "statusColor", "maxWidth", "statusMedia", "statusWidth"],
++      "summary": "The identity block of the colour-picker profile preview: a 120 point avatar, the peer name in medium 18 point with an optional shared name badge beside it, and the status line in 15 point, centred, with caller-supplied text colours.",
++      "parameters": ["avatar", "title", "status", "titleColor", "statusColor", "maxWidth", "badge"],
+       "events": {}, "ids": ["preview_profile_name", "preview_profile_status"], "roles": [], "sizes": {},
+-      "sample": "avatar: \"\", title: \"Name\", status: \"recently\", titleColor: \"text\", statusColor: \"listGray\", maxWidth: 300, statusMedia: \"\", statusWidth: 0"
++      "sample": "avatar: \"\", title: \"Name\", status: \"recently\", titleColor: \"text\", statusColor: \"listGray\", maxWidth: 300, badge: [\"width\": 0]"
+     },
+     "VoiceStatusDisc": {
+       "family": "media", "version": 1, "protected": false,
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom
+index a9c37a9a9..9a2850c97 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom
+@@ -440,23 +440,33 @@ component GiftBoostsLine(before, after) {
+         Span(after).weight(.medium)
+     }.font(size: 13).color(.text).lineLimit(1).textAlign(.center).fillWidth()
+ }
+-component PremiumStickerCarousel(width, height, items, position, selected, label) {
+-    let side = 220
++func stickerCarouselPlace(slot, position, width, height, side) {
+     let turn = 6.283185307179586
++    let angle = (slot - position) * turn
++    let x = -width - side / 2 - 30 + cos(angle) * floor(width * 4) / 2
++    let y = height / 2 + sin(angle) * height * 1.1
++    let isInView = x > -side / 2 && x < width + side / 2 && y > -side / 2 && y < height + side / 2
++    return isInView ? ["x": x, "y": y, "distance": min(abs(angle), turn - abs(angle))] : nil
++}
++component PremiumStickerCarousel(width, height, stickers, effects, position, label) {
++    let side = 220
++    let effectSide = side * 1.3
+     ZStack(alignment: .topLeading) {
+-        for effect in [false, true] key effect {
+-            let size = effect ? side * 1.3 : side
+-            for i in range(items) key i {
+-                let angle = (i / items - position) * turn
+-                let distance = min(abs(angle), turn - abs(angle))
+-                let x = -width - side / 2 - 30 + cos(angle) * floor(width * 4) / 2
+-                let y = height / 2 + sin(angle) * height * 1.1
+-                if x > -side / 2 && x < width + side / 2 && y > -side / 2 && y < height + side / 2 {
+-                    Media((effect ? "premiumFeatures:effect:" : "premiumFeatures:sticker:") + str(i))
+-                        .frame(width: size, height: size).scale(1 - distance * 0.75)
+-                        .opacity(effect ? 1 : 1 - distance * 0.6).value(effect && i == selected ? 1 : 0)
+-                        .offset(x: x - size / 2, y: y - size / 2).accessibility(role: "none")
+-                }
++        for i in range(count(stickers)) key i {
++            let place = stickerCarouselPlace(i / count(stickers), position, width, height, side)
++            if place != nil {
++                Media(stickers[i]).frame(width: side, height: side)
++                    .scale(1 - place.distance * 0.75).opacity(1 - place.distance * 0.6)
++                    .offset(x: place.x - side / 2, y: place.y - side / 2).accessibility(role: "none")
++            }
++        }
++        for effect in effects key effect.run {
++            let place = stickerCarouselPlace(effect.sticker / count(stickers), position, width, height, side)
++            if place != nil {
++                Media(effect.source).frame(width: effectSide, height: effectSide).scale(1 - place.distance * 0.75)
++                    .offset(x: place.x - effectSide / 2, y: place.y - effectSide / 2).accessibility(role: "none")
++                    .onChange { if newValue.event == "end" || newValue.event == "failed" { emit("stickerEffectEnded", effect.run) } }
++                    .onDisappear { emit("stickerEffectEnded", effect.run) }
+             }
+         }
+     }.frame(width: width, height: height).clip().accessibility(label, role: "image")
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom
+index eae2d31a4..2d9eb450e 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom
+@@ -154,13 +154,27 @@ component PeerInfoPillWaveform(color) {
+         }
+     }.frame(width: 8, height: 8, alignment: .bottom)
+ }
+-component ProfilePreviewIdentity(avatar, title, status, titleColor, statusColor, maxWidth, statusMedia, statusWidth) {
++component ProfilePreviewPattern(source, darken, glyphs) {
++    ZStack(alignment: .topLeading) {
++        for spot, index in glyphs key index {
++            let box = spot.frame
++            TintedMedia(name: source, tint: darken ? "black" : "text@0.3")
++                .frame(width: 64, height: 64).scale(box[2] / 64)
++                .offset(x: 90 + box[0] + box[2] / 2 - 32, y: 90 + box[1] + box[3] / 2 - 32)
++                .opacity(spot.alpha).blend(darken ? "overlay" : "sourceOver")
++        }
++    }.frame(width: 180, height: 180).accessibility(role: "none").id("preview_profile_pattern")
++}
++
++component ProfilePreviewIdentity(avatar, title, status, titleColor, statusColor, maxWidth, badge) {
+     VStack(spacing: 0, alignment: .center) {
+         Avatar(image: avatar, size: 120, shape: .circle).margin(top: 30)
+         HStack(spacing: 0, alignment: .top) {
+-            if statusMedia != "" { Spacer().frame(width: statusWidth + 4) }
++            if badge.width > 0 { Spacer().frame(width: badge.width + 4) }
+             Text(title).font(size: 18, weight: "medium").color(titleColor).lineLimit(1).frame(maxWidth: maxWidth).id("preview_profile_name")
+-            if statusMedia != "" { Media(statusMedia).frame(width: statusWidth + 4, height: 20) }
++            if badge.width > 0 {
++                PeerNameBadge(badge: badge, id: "preview_profile_badge").frame(width: badge.width + 4, height: 20)
++            }
+         }.margin(top: 20)
+         Text(status).font(size: 15).color(statusColor).frame(maxWidth: maxWidth).margin(top: 4).id("preview_profile_status")
+     }.pixelCenter().fillWidth()
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom
+index 0cc732f70..8f0d5944a 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom
+@@ -1 +1,36 @@
+ func avatarLetters(name, points) = contains(name, "peer:") && !contains(name, ":letters:") ? name + ":letters:" + str(points) : name
++
++let patternRings = [
++    [24, 18, 24, 19, 25, 22, 20, 20],
++    [20, 25, 19, 18, 18, 18, 20, 18],
++    [22, 18, 22, 24, 21, 18, 22, 23],
++    [20, 18, 23, 20, 19, 22, 25, 20]
++]
++
++func patternSpread(fraction, distance) {
++    let x = clamp((min(1, distance / 140) - ((1 - fraction) * -0.8 + fraction)) / 0.8, 0, 1)
++    let t = reduce(range(4), x, (v, _) => v - (((1.6 * v - 2.4) * v + 1.8) * v - x) / ((4.8 * v - 4.8) * v + 1.8))
++    let y = (3 - 2 * t) * t * t
++    return y >= 0.997 ? 1 : y
++}
++
++func patternSpot(size, angle, radius, darken, alpha, visible) {
++    let x = cos(angle) * radius
++    let y = sin(angle) * radius
++    let ellipse = sqrt((x / 190) * (x / 190) + (y / 90) * (y / 90))
++    let shade = darken ? 0.6 * max(0, 1 - ellipse / sqrt(2)) * visible : alpha
++    return ["frame": [x - size / 2, y - size / 2, size, size], "alpha": shade]
++}
++
++func patternRing(row, fraction, darken, opacity, scale) {
++    let sizes = patternRings[row]
++    let step = 3.141592653589793 * 2 / count(sizes)
++    let distance = 80 + 28 * row
++    let visible = patternSpread(fraction, distance)
++    let radius = (distance * visible + 20 * (1 - visible)) * scale
++    let alpha = opacity ?? (1 - row / 5) * visible
++    return map(sizes, (size, i) => patternSpot(size * scale, step * i - 3.141592653589793 / 2 + row % 2 * step / 2,
++        radius, darken, alpha, visible))
++}
++
++func profileGlyphs(fraction, darken, opacity, scale) = reduce(range(count(patternRings)), [], (items, row) => items + patternRing(row, fraction, darken, opacity, scale))
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom
+index f82061ec0..482486453 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom
+@@ -85,6 +85,14 @@ test "the icon before the name is as wide as its picture" {
+     expect(markWidth(["scam": true], true) == nil && markWidth(["scam": true], false) == 36)
+ }
+ 
++test "author verification reserves the small leading badge width even with another peer mark" {
++    expect(nameBadge(["verified": true, "scam": true], true, false, true, false, true).width == 0)
++    expect(markWidth(["verificationIconId": "42", "scam": true], true)
++        == nameBadge(["verificationIconId": "42", "scam": true], true, false, true, false, true).width)
++    expect(markWidth(["verificationIconId": "42", "verified": true, "emojiStatusId": "7"], true)
++        == nameBadge(["verificationIconId": "42", "verified": true, "emojiStatusId": "7"], true, false, true, false, true).width)
++}
++
+ test "each mark has its spoken word" {
+     expect(spokenName("Paul", ["scam": true, "verified": true]) == "Paul, Scam" && spokenName("Paul", ["premium": true]) == "Paul")
+     expect(spoken("scam") == "Scam" && spoken("fake") == "Fake" && spoken("verified") == "Verified")
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
+index 1f32d4c2a..5eedacd22 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
+@@ -2076,7 +2076,7 @@ component TrimTimelineHandle(id, left, top, width, height) {
+         .onDrag { if !ended { emit("trimPointer", id, "drag", dx) } }
+         .accessibility(role: "none")
+ }
+-let contractsVersion = 11
++let contractsVersion = 12
+ let listTitleRoles = ["text": "primary", "secondary": "secondary", "accent": "accent", "red": "destructive"]
+ let listTitleInks = ["primary": "text", "secondary": "secondary", "accent": "accent", "destructive": "red"]
+ component Switch(on, enabled = true) { Toggle(value: on).disabled(!enabled) }
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift
+index e6fe6db9b..7b67b229b 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ import XCTest
+-@testable import LoomCore
++import LoomApp
+ import LoomCompiler
+ import LoomTelegram
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift
+index 16735f0e5..c70343763 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift
+@@ -1,5 +1,5 @@
++import LoomApp
+ import LoomCompiler
+-import LoomCore
+ import LoomTelegram
+ import XCTest
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift
+index 26e8bf7f3..4fdb0f026 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ import LoomCompiler
+-import LoomCore
++import LoomApp
+ import LoomTelegram
+ 
+ func featureLoomFile(_ path: String) -> URL {
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift
+index 3693335b4..5a1bad79a 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift
+@@ -4,7 +4,7 @@ import Foundation
+ import LoomAssetClient
+ import LoomAssetWire
+ #endif
+-import LoomCore
++import LoomApp
+ import LoomTelegram
+ import XCTest
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift
+index e3c523fbf..92c74a638 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift
+@@ -1,6 +1,5 @@
+ import Foundation
+ import LoomCompiler
+-@testable import LoomCore
+ import LoomTelegram
+ import XCTest
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift
+index 674c90a75..b18c75d28 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift
+@@ -1,6 +1,5 @@
+ import XCTest
+ import LoomCompiler
+-import LoomCore
+ import LoomTelegram
+ import LoomTools
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift
+index 13be88983..7c580f107 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift
+@@ -1,5 +1,5 @@
+ import Foundation
+-import LoomCore
++import LoomApp
+ import XCTest
+ import LoomTelegram
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift
+index e94bb004c..8eb245cd2 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift
+@@ -1,6 +1,7 @@
+ import Darwin
+ import XCTest
+-@testable import LoomCore
++import LoomCompiler
++import LoomApp
+ import LoomTelegram
+ 
+ extension RegistrySharingTests {
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index 11cd71907..459ee774b 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -439,7 +439,7 @@ on change(slot) {
+         applyArtwork(false)
+     }
+     if slot == "activeTab" || slot == "sheetOpen" { app.animateCard("picker") }
+-    if slot == "price" || slot == "contact" || slot == "codeRemoveFee" || slot == "codeExpires" {
++    if slot == "price" || slot == "contact" || slot == "data" || slot == "codeRemoveFee" || slot == "codeExpires" {
+         renderLink(nil)
+         if codeRemoveFee && price > 0 && (codeExpires ? expiring : permanent) == nil {
+             requestLink(codeExpires, false)
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+index c0b257497..17c84e4f1 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+@@ -362,3 +362,9 @@ test "a refused reset keeps the old code and says so" {
+     expectCall("account.exportMessageLink", args: [false, true], count: 1)
+     expect(permanent.token == "old" && toast.kind == "somethingWentWrong")
+ }
++
++test "the card of somebody else has its link from the first record of the app" {
++    set(editable: false, ownCard: false, contactOnly: false, address: "durov", price: nil, contact: nil)
++    handle("change", args: ["data"])
++    expectCall("app.setCardLink", args: ["https://t.me/durov", nil, nil, false], count: 1)
++}
+diff --git a/rust/app/Cargo.toml b/rust/app/Cargo.toml
+index d3af4bf6e..1217c9dcf 100644
+--- a/rust/app/Cargo.toml
++++ b/rust/app/Cargo.toml
+@@ -55,7 +55,6 @@ telegram-plugin-rules = { path = "../plugin-rules" }
+ telegram-document-text = { path = "../document-text" }
+ telegram-speech-features = { path = "../speech-features" }
+ telegram-jpeg-writer = { path = "../jpeg-writer" }
+-telegram-windows-capture-devices = { path = "../windows-capture-devices" }
+ telegram-assistant-motion = { path = "../assistant-motion" }
+ telegram-sticker-colors = { path = "../sticker-colors" }
+ telegram-document-records = { path = "../document-records" }
+diff --git a/rust/app/src/lib.rs b/rust/app/src/lib.rs
+index 1b144fc9b..caeaeb707 100644
+--- a/rust/app/src/lib.rs
++++ b/rust/app/src/lib.rs
+@@ -43,7 +43,6 @@ mod photo_editing;
+ mod document_text;
+ mod drawn_effects;
+ mod speech_features;
+-mod windows_capture_devices;
+ mod assistant_motion;
+ mod sticker;
+ mod document_records;
+@@ -198,9 +197,6 @@ loom_bridge::border! {
+     answer telegram_jpeg_encode = jpeg_writer::encode;
+     answer telegram_jpeg_photo_start = jpeg_writer::photo_start;
+     answer telegram_jpeg_photo_finish = jpeg_writer::photo_finish;
+-    answer telegram_windows_capture_audio = windows_capture_devices::audio;
+-    answer telegram_windows_capture_cameras = windows_capture_devices::cameras;
+-    answer telegram_windows_capture_sample_rate = windows_capture_devices::sample_rate;
+     answer telegram_sticker_open = sticker::open;
+     answer telegram_sticker_prepare = sticker::prepare;
+     answer telegram_document_records_cards = document_records::contact_cards;
+diff --git a/rust/app/src/media_mix.rs b/rust/app/src/media_mix.rs
+index bf2cadf33..8eab2cd39 100644
+--- a/rust/app/src/media_mix.rs
++++ b/rust/app/src/media_mix.rs
+@@ -1,6 +1,9 @@
+ use loom_bridge::{LoomBridgeAnswer, find, keep};
+ use std::sync::Mutex;
+-use telegram_media_mix::{Resampler, Size, Track, Transform, place_into};
++use telegram_media_mix::{
++    Circle, Color, Decoration, Matrix, Order, Picture, Resampler, Size, Track, Transform, Turn,
++    place_into,
++};
+ 
+ type KeptResampler = Mutex<(Option<Resampler>, Vec<[f32; 2]>)>;
+ 
+@@ -301,7 +304,96 @@ fn place_run(id: u64, input: &[u8], output: &mut [u8]) -> bool {
+     place_into(input, req.src, req.dst, req.transform, output)
+ }
+ 
++fn frame_size(id: u64) -> Size {
++    Size {
++        width: (id & 0xffff) as usize,
++        height: ((id >> 16) & 0xffff) as usize,
++    }
++}
++
++fn nv12(id: u64, input: &[u8], output: &mut [u8]) -> bool {
++    let stride = (id >> 32) as usize;
++    frame_size(id)
++        .unpack_nv12(input, (stride != 0).then_some(stride), output)
++        .is_some()
++}
++
++fn frame_format(id: u64) -> Option<(Size, Color, Order, usize)> {
++    let [_, _, _, _, matrix, full, blue, processors] = id.to_le_bytes();
++    if matrix > 1 || full > 1 || blue > 1 || !(1..=4).contains(&processors) {
++        return None;
++    }
++    let color = Color {
++        matrix: if matrix == 0 {
++            Matrix::Bt601
++        } else {
++            Matrix::Bt709
++        },
++        full_range: full == 1,
++    };
++    let order = if blue == 1 { Order::Bgra } else { Order::Rgba };
++    Some((frame_size(id), color, order, processors.into()))
++}
++
++fn pixels(id: u64, input: &[u8], output: &mut [u8]) -> bool {
++    frame_format(id).is_some_and(|(size, color, order, processors)| {
++        color
++            .pixels(input, size, order, processors, output)
++            .is_some()
++    })
++}
++
++fn planes(id: u64, input: &[u8], output: &mut [u8]) -> bool {
++    frame_format(id).is_some_and(|(size, color, order, processors)| {
++        color
++            .planes(input, size, order, processors, output)
++            .is_some()
++    })
++}
++
++fn decoration(input: &[u8]) -> Option<Decoration<'_>> {
++    let (header, pixels) = input.split_at_checked(20)?;
++    let [frames, width, height, columns, rows] = u32s::<5>(header)?.map(|number| number as usize);
++    let (watermark, planes) = pixels.split_at_checked(width.checked_mul(height)?.checked_mul(4)?)?;
++    Some(Decoration {
++        watermark: Picture { size: Size { width, height }, rgba: watermark },
++        planes: Picture { size: Size { width: columns, height: rows }, rgba: planes },
++        frames,
++    })
++}
++
++fn circle_open(id: u64, input: &[u8]) -> LoomBridgeAnswer {
++    keep(|_| 0, || {
++        let (size, color, ..) = frame_format(id)?;
++        Some(Mutex::new(Circle::new(size.width, color, decoration(input))?))
++    })
++}
++
++fn circle_aim(id: u64, input: &[u8], output: &mut [u8]) -> bool {
++    let (Some([width, height, turn, frame]), [done]) = (u32s::<4>(input), output) else {
++        return false;
++    };
++    let turns = [Turn::None, Turn::Quarter, Turn::Half, Turn::ThreeQuarters];
++    let (Some(&turn), Some(kept)) = (turns.get(turn as usize), find::<Mutex<Circle>>(id)) else {
++        return false;
++    };
++    let Ok(mut circle) = kept.lock() else {
++        return false;
++    };
++    let size = Size { width: width as usize, height: height as usize };
++    *done = circle.aim(size, turn, frame as usize).is_some().into();
++    *done == 1
++}
++
++fn circle_draw(id: u64, input: &[u8], output: &mut [u8]) -> bool {
++    let Some(kept) = find::<Mutex<Circle>>(id) else {
++        return false;
++    };
++    kept.lock().is_ok_and(|circle| circle.draw(input, output).is_some())
++}
++
+ loom_bridge::border! {
++    answer telegram_media_mix_circle_open = circle_open;
+     answer telegram_media_mix_resample_open = resample_open;
+     answer telegram_media_mix_track_open = track_open;
+     answer telegram_media_mix_buffer_open = buffer_open;
+@@ -317,12 +409,61 @@ loom_bridge::border! {
+     fill telegram_media_mix_add = mix_add;
+     fill telegram_media_mix_take = mix_take;
+     fill telegram_media_mix_place_run = place_run;
++    fill telegram_media_mix_pixels = pixels;
++    fill telegram_media_mix_planes = planes;
++    fill telegram_media_mix_nv12 = nv12;
++    fill telegram_media_mix_circle_aim = circle_aim;
++    fill telegram_media_mix_circle_draw = circle_draw;
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn nv12_accepts_packed_rows_and_a_short_last_row() {
++        let size = 3 | (3 << 16);
++        let input = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 11, 21, 12, 22, 13, 23];
++        let padded = [
++            1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0, 10, 20, 11, 21, 12, 22, 13, 23,
++        ];
++        let mut result = [0; 17];
++        for (id, source) in [(size, &input[..]), (size | (4 << 32), &padded[..])] {
++            assert!(nv12(id, source, &mut result));
++            assert_eq!(
++                result,
++                [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 20, 21, 22, 23]
++            );
++            assert!(!nv12(id, &source[1..], &mut result));
++            assert!(!nv12(id, source, &mut result[..16]));
++        }
++        for stride in [1, 3, u32::MAX] {
++            assert!(!nv12(
++                size | (u64::from(stride) << 32),
++                &padded,
++                &mut result
++            ));
++        }
++    }
++
++    #[test]
++    fn conversion_uses_the_whole_frame_and_the_given_channel_order() {
++        let rgba = u64::from_le_bytes([1, 0, 1, 0, 0, 1, 0, 1]);
++        let bgra = u64::from_le_bytes([1, 0, 1, 0, 0, 1, 1, 4]);
++        let mut yuv = [0; 3];
++        assert!(planes(rgba, &[255, 0, 0, 255], &mut yuv));
++        assert_eq!(yuv, [76, 85, 255]);
++        let mut out = [0; 4];
++        assert!(pixels(bgra, &yuv, &mut out));
++        assert_eq!(out, [0, 0, 254, 255]);
++        for bad in [0, rgba + 1, rgba | 2 << 32, bgra | 2 << 48, bgra | 1 << 56] {
++            assert!(!planes(bad, &out, &mut yuv));
++            assert!(!pixels(bad, &yuv, &mut out));
++        }
++        assert!(!planes(rgba, &out[..3], &mut yuv));
++        assert!(!pixels(bgra, &yuv, &mut out[..3]));
++    }
++
+     fn id(answer: LoomBridgeAnswer) -> Option<u64> {
+         let text = format!("{answer:?}");
+         let id = text.split(['{', ':', ',']).nth(2)?.trim().parse().ok();
+diff --git a/rust/app/src/windows_capture_devices.rs b/rust/app/src/windows_capture_devices.rs
+deleted file mode 100644
+index f1d6d92b0..000000000
+--- a/rust/app/src/windows_capture_devices.rs
++++ /dev/null
+@@ -1,254 +0,0 @@
+-use loom_bridge::{LoomBridgeAnswer, bytes};
+-use telegram_windows_capture_devices::{
+-    AudioDevice, AudioFlow, DirectShow, PhysicalCamera, Reference, cameras_split,
+-    contains_ignoring_case, endpoints_for_calls, sample_rate as parse_sample_rate,
+-};
+-
+-const VERSION: u8 = 1;
+-
+-fn read_u32(input: &[u8], at: &mut usize) -> Option<u32> {
+-    let bytes = input.get(*at..(*at).checked_add(4)?)?.try_into().ok()?;
+-    *at += 4;
+-    Some(u32::from_le_bytes(bytes))
+-}
+-
+-fn read_text<'a>(input: &'a [u8], at: &mut usize) -> Option<&'a str> {
+-    let length = usize::try_from(read_u32(input, at)?).ok()?;
+-    let end = (*at).checked_add(length)?;
+-    let text = std::str::from_utf8(input.get(*at..end)?).ok()?;
+-    *at = end;
+-    Some(text)
+-}
+-
+-fn read_optional_text<'a>(input: &'a [u8], at: &mut usize) -> Option<Option<&'a str>> {
+-    let present = *input.get(*at)?;
+-    *at += 1;
+-    match present {
+-        0 => Some(None),
+-        1 => read_text(input, at).map(Some),
+-        _ => None,
+-    }
+-}
+-
+-fn read_blob<'a>(input: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+-    let length = usize::try_from(read_u32(input, at)?).ok()?;
+-    let end = (*at).checked_add(length)?;
+-    let bytes = input.get(*at..end)?;
+-    *at = end;
+-    Some(bytes)
+-}
+-
+-fn write_u32(output: &mut Vec<u8>, value: u32) {
+-    output.extend_from_slice(&value.to_le_bytes());
+-}
+-
+-fn write_text(output: &mut Vec<u8>, text: &str) -> Option<()> {
+-    write_u32(output, u32::try_from(text.len()).ok()?);
+-    output.extend_from_slice(text.as_bytes());
+-    Some(())
+-}
+-
+-fn write_optional_text(output: &mut Vec<u8>, text: Option<&str>) -> Option<()> {
+-    match text {
+-        None => output.push(0),
+-        Some(text) => {
+-            output.push(1);
+-            write_text(output, text)?;
+-        }
+-    }
+-    Some(())
+-}
+-
+-fn write_device_list(
+-    output: &mut Vec<u8>,
+-    devices: impl IntoIterator<Item = (String, String)>,
+-) -> Option<()> {
+-    let devices: Vec<_> = devices.into_iter().collect();
+-    write_u32(output, u32::try_from(devices.len()).ok()?);
+-    for (id, name) in devices {
+-        write_text(output, &id)?;
+-        write_text(output, &name)?;
+-    }
+-    Some(())
+-}
+-
+-fn write_devices(
+-    output: &mut Vec<u8>,
+-    devices: impl IntoIterator<Item = (String, String)>,
+-    preferred: Option<&str>,
+-) -> Option<()> {
+-    write_optional_text(output, preferred)?;
+-    write_device_list(output, devices)
+-}
+-
+-pub fn audio(_: u64, input: &[u8]) -> LoomBridgeAnswer {
+-    bytes(|| {
+-        let (&version, input) = input.split_first()?;
+-        if version != VERSION {
+-            return None;
+-        }
+-        let (&flow, input) = input.split_first()?;
+-        let flow = match flow {
+-            0 => AudioFlow::Render,
+-            1 => AudioFlow::Capture,
+-            _ => return None,
+-        };
+-        let mut at = 0;
+-        let communications = read_optional_text(input, &mut at)?;
+-        let wave = read_optional_text(input, &mut at)?;
+-        let count = usize::try_from(read_u32(input, &mut at)?).ok()?;
+-        let mut rows = Vec::new();
+-        for _ in 0..count {
+-            let key = read_text(input, &mut at)?;
+-            let state = read_u32(input, &mut at)?;
+-            let friendly_name = read_optional_text(input, &mut at)?;
+-            let description = read_optional_text(input, &mut at)?;
+-            let adapter = read_optional_text(input, &mut at)?;
+-            let roles = [
+-                read_blob(input, &mut at)?,
+-                read_blob(input, &mut at)?,
+-                read_blob(input, &mut at)?,
+-            ];
+-            let levels = [
+-                read_u32(input, &mut at)?,
+-                read_u32(input, &mut at)?,
+-                read_u32(input, &mut at)?,
+-            ];
+-            rows.push(AudioDevice {
+-                key,
+-                state,
+-                friendly_name,
+-                description,
+-                adapter,
+-                roles,
+-                levels,
+-            });
+-        }
+-        if at != input.len() {
+-            return None;
+-        }
+-        let result = endpoints_for_calls(
+-            flow,
+-            &rows,
+-            communications,
+-            wave,
+-            str::cmp,
+-            contains_ignoring_case,
+-        );
+-        let preferred = result
+-            .preferred
+-            .and_then(|i| result.devices.get(i))
+-            .map(|d| d.id.clone());
+-        let mut output = Vec::new();
+-        write_devices(
+-            &mut output,
+-            result.devices.into_iter().map(|d| (d.id, d.name)),
+-            preferred.as_deref(),
+-        )?;
+-        Some(output)
+-    })
+-}
+-
+-pub fn cameras(_: u64, input: &[u8]) -> LoomBridgeAnswer {
+-    bytes(|| {
+-        let (&version, input) = input.split_first()?;
+-        if version != VERSION {
+-            return None;
+-        }
+-        let mut at = 0;
+-        let physical_count = usize::try_from(read_u32(input, &mut at)?).ok()?;
+-        let mut physical_storage = Vec::new();
+-        for _ in 0..physical_count {
+-            let key = read_text(input, &mut at)?;
+-            let instance = read_optional_text(input, &mut at)?;
+-            let references = [Reference {
+-                linked: true,
+-                friendly_name: read_optional_text(input, &mut at)?,
+-                parameter_name: read_optional_text(input, &mut at)?,
+-            }];
+-            let friendly_name = read_optional_text(input, &mut at)?;
+-            let instance_name = read_optional_text(input, &mut at)?;
+-            let instance_description = read_optional_text(input, &mut at)?;
+-            physical_storage.push((
+-                key,
+-                instance,
+-                references,
+-                friendly_name,
+-                instance_name,
+-                instance_description,
+-            ));
+-        }
+-        let virtual_count = usize::try_from(read_u32(input, &mut at)?).ok()?;
+-        let mut virtual_storage = Vec::new();
+-        for _ in 0..virtual_count {
+-            let key = read_text(input, &mut at)?;
+-            let friendly_name = read_optional_text(input, &mut at)?;
+-            let path = read_optional_text(input, &mut at)?;
+-            virtual_storage.push((key, friendly_name, path));
+-        }
+-        if at != input.len() {
+-            return None;
+-        }
+-        let physical: Vec<_> = physical_storage
+-            .iter()
+-            .map(
+-                |(
+-                    key,
+-                    instance,
+-                    references,
+-                    friendly_name,
+-                    instance_name,
+-                    instance_description,
+-                )| PhysicalCamera {
+-                    key,
+-                    instance: *instance,
+-                    references,
+-                    friendly_name: *friendly_name,
+-                    instance_name: *instance_name,
+-                    instance_description: *instance_description,
+-                },
+-            )
+-            .collect();
+-        let virtuals: Vec<_> = virtual_storage
+-            .iter()
+-            .map(|(key, friendly_name, path)| DirectShow {
+-                key,
+-                friendly_name: *friendly_name,
+-                path: *path,
+-            })
+-            .collect();
+-        let (physical, virtuals) = cameras_split(&physical, &virtuals, |a, b| {
+-            a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id))
+-        });
+-        let mut output = Vec::new();
+-        write_optional_text(&mut output, None)?;
+-        write_device_list(&mut output, physical.into_iter().map(|d| (d.id, d.name)))?;
+-        write_device_list(&mut output, virtuals.into_iter().map(|d| (d.id, d.name)))?;
+-        Some(output)
+-    })
+-}
+-
+-pub fn sample_rate(_: u64, input: &[u8]) -> LoomBridgeAnswer {
+-    bytes(|| parse_sample_rate(input).map(|rate| rate.to_le_bytes().to_vec()))
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn malformed_payloads_are_refused() {
+-        assert_ne!(audio(0, &[VERSION, 0]).state, 0);
+-        assert_ne!(cameras(0, &[VERSION, 0]).state, 0);
+-        assert_ne!(sample_rate(0, &[0; 15]).state, 0);
+-    }
+-
+-    #[test]
+-    fn case_insensitive_device_name_matching_expands_sharp_s() {
+-        assert!(contains_ignoring_case("Straße", "STRASSE"));
+-        assert!(contains_ignoring_case("STRASSE", "Straße"));
+-        assert!(contains_ignoring_case("Cafe\u{301}", "CAFÉ"));
+-        assert!(contains_ignoring_case("Φως", "ΦΩΣ"));
+-        assert!(!contains_ignoring_case("Mic", "Mıc"));
+-    }
+-}
