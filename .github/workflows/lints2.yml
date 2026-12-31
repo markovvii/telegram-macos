@@ -1,0 +1,29 @@
+name: Lints of the Windows removal
+on:
+  push:
+    branches: [codex/qa28-windows-lints-2]
+permissions:
+  contents: read
+jobs:
+  lints:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: check}
+      - run: |
+          git clone --quiet --filter=blob:none --no-checkout --branch loom https://github.com/TelegramMessenger/telegram-macos.git app
+          cd app
+          git checkout --quiet 45cd692d7b9db90c591af435d1911767da8fb797
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness || true
+          cat ../check/lintb-*.patch > ../all.patch
+          run() {
+            for lint in lint-swift-size lint-linux; do
+              case $lint in lint-native-ui) extra="--base 45cd692d7b9db90c591af435d1911767da8fb797";; *) extra="";; esac
+              code=0; python3 -B tools/$lint --ci $extra > ../$lint.log 2>&1 || code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || tail -8 ../$lint.log | cut -c1-400
+            done
+          }
+          git apply --index ../all.patch
+          run after
