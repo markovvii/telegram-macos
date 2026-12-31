@@ -1,0 +1,83 @@
+name: Header pages and repository rules
+on:
+  push:
+    branches: [codex/qa28-header-pages-1]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: d0659e2251fe6eb5f8d8800092f4500ee6b59358
+  ENGINE: 6458d6b3449344ccd35268f26c08156e1bf02de0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Desktop command of the pinned Loom and its page tests
+        working-directory: app
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          git apply --check ../checks/header.patch
+          if ! (cd packages/Loom && bash Devkit/desktop/package.sh) > "$out/build.log" 2>&1; then grep -aE 'error:' "$out/build.log" | head -20; tail -30 "$out/build.log"; exit 1; fi
+          d="$PWD/packages/Loom/Devkit/desktop/dist/LoomDesktop"; export LD_LIBRARY_PATH="$d"
+          pages() {
+            for t in title searchtags search monoforum search-field; do
+              doc="$PWD/packages/ChatUI/Sources/ChatUI/Loom/chat.header.$t.loom"; code=0
+              xvfb-run -a dbus-run-session -- "$d/LoomDesktop" --test "$doc" --prelude "$PWD/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom" --strings "$PWD/Telegram-Mac/en.lproj/Localizable.strings" > "$out/$1-$t.log" 2>&1 || code=$?
+              echo "$1 $t exit=$code $(tail -1 "$out/$1-$t.log" | cut -c1-160)"; [ $code = 0 ] || grep -E '\.loom:|error|FAIL|failed' "$out/$1-$t.log" | head -8 | cut -c1-240
+            done
+          }
+          rules() {
+            for lint in lint-skin-coverage lint-skin-branches lint-libraries lint-screen-registrations lint-swift-size lint-deps lint-linux lint-platform lint-portable lint-native-ui; do
+              case $lint in lint-native-ui) extra="--base $SOURCE";; *) extra="";; esac
+              code=0; python3 -B tools/$lint --ci $extra > "$out/$1-$lint.log" 2>&1 || code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || tail -8 "$out/$1-$lint.log" | cut -c1-400
+            done
+          }
+          pages before; rules before
+          git apply --index --whitespace=error ../checks/header.patch
+          pages after; rules after
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: header-pages
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
