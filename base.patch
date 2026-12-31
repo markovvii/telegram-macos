@@ -1,0 +1,335 @@
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+index 40f534db4..5ded2c099 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+@@ -4328,11 +4328,11 @@
+       "sample": "width: 380, height: 356, phone: [\"width\": 236, \"height\": 486], outline: \"premium-features:phone\", video: \"premiumVideo:more_upload\", decoration: \"premiumScene:dataRain\""
+     },
+     "PremiumStickerCarousel": {
+-      "family": "premium", "version": 1, "protected": true,
+-      "summary": "The scrollable orbit of premium stickers and their one-shot effects.",
+-      "parameters": ["width", "height", "items", "position", "selected", "label"],
+-      "events": {}, "ids": [], "roles": ["image"], "sizes": {},
+-      "sample": "width: 380, height: 356, items: 15, position: 0, selected: 0, label: \"Sticker\""
++      "family": "premium", "version": 2, "protected": true,
++      "summary": "The scrollable orbit of premium stickers and the effects that play once over them.",
++      "parameters": ["width", "height", "stickers", "effects", "position", "label"],
++      "events": {"stickerEffectEnded": [1]}, "ids": [], "roles": ["image"], "sizes": {},
++      "sample": "width: 380, height: 356, stickers: map(range(15), i => \"frames:app.duck_empty:still\"), effects: [[\"sticker\": 0, \"run\": 1, \"source\": \"frames:app.premium_gift_3:still\"]], position: 0, label: \"Sticker\""
+     },
+     "PremiumFeaturesHeader": {
+       "family": "premium", "version": 1, "protected": false,
+@@ -5203,7 +5203,7 @@
+       "family": "webapp", "version": 1, "protected": false,
+       "summary": "The selected tab of the in-app browser: icon, title with the peer's marks, and the subtitle or the page address as tone spans, within the host's measured widths. The caller adds the id, selection, menu and shake.",
+       "parameters": ["tab", "title", "initial = \"\"", "ink = \"text\"", "badge = \"\"", "url = []", "maxTextWidth = 1", "maxTitleWidth = 1"],
+-      "events": {}, "ids": [], "roles": [], "sizes": {},
++      "events": {"peerBadgeLoaded": [2]}, "ids": [], "roles": [], "sizes": {},
+       "sample": "tab: [\"selected\": true, \"subtitle\": \"mini app\", \"isSite\": false, \"siteIcon\": \"\", \"origin\": [\"kind\": \"bot\"], \"loadingState\": \"none\", \"peer\": [\"id\": \"1\", \"emojiStatus\": false, \"scam\": false, \"fake\": false]], title: \"Example\", maxTextWidth: 200, maxTitleWidth: 200"
+     },
+     "BrowserButton": {
+@@ -7919,12 +7919,19 @@
+       "events": {}, "ids": [], "roles": [], "sizes": {},
+       "sample": "title: \"Required\""
+     },
++    "ProfilePreviewPattern": {
++      "family": "profile", "version": 1, "protected": false,
++      "summary": "Places the shared profile pattern glyphs around the preview avatar using a single frame source. With a cover, the pattern darkens the cover. Otherwise it uses translucent text ink.",
++      "parameters": ["source", "darken", "glyphs"],
++      "events": {}, "ids": ["preview_profile_pattern"], "roles": [], "sizes": {},
++      "sample": "source: \"\", darken: false, glyphs: []"
++    },
+     "ProfilePreviewIdentity": {
+       "family": "profile", "version": 1, "protected": false,
+-      "summary": "The identity block of the colour-picker profile preview: a 120 point avatar, the peer name in medium 18 point with optional status media beside it, and the status line in 15 point, centred, with caller-supplied text colours.",
+-      "parameters": ["avatar", "title", "status", "titleColor", "statusColor", "maxWidth", "statusMedia", "statusWidth"],
++      "summary": "The identity block of the colour-picker profile preview: a 120 point avatar, the peer name in medium 18 point with an optional shared name badge beside it, and the status line in 15 point, centred, with caller-supplied text colours.",
++      "parameters": ["avatar", "title", "status", "titleColor", "statusColor", "maxWidth", "badge"],
+       "events": {}, "ids": ["preview_profile_name", "preview_profile_status"], "roles": [], "sizes": {},
+-      "sample": "avatar: \"\", title: \"Name\", status: \"recently\", titleColor: \"text\", statusColor: \"listGray\", maxWidth: 300, statusMedia: \"\", statusWidth: 0"
++      "sample": "avatar: \"\", title: \"Name\", status: \"recently\", titleColor: \"text\", statusColor: \"listGray\", maxWidth: 300, badge: [\"width\": 0]"
+     },
+     "VoiceStatusDisc": {
+       "family": "media", "version": 1, "protected": false,
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom
+index a9c37a9a9..9a2850c97 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/premium.loom
+@@ -440,23 +440,33 @@ component GiftBoostsLine(before, after) {
+         Span(after).weight(.medium)
+     }.font(size: 13).color(.text).lineLimit(1).textAlign(.center).fillWidth()
+ }
+-component PremiumStickerCarousel(width, height, items, position, selected, label) {
+-    let side = 220
++func stickerCarouselPlace(slot, position, width, height, side) {
+     let turn = 6.283185307179586
++    let angle = (slot - position) * turn
++    let x = -width - side / 2 - 30 + cos(angle) * floor(width * 4) / 2
++    let y = height / 2 + sin(angle) * height * 1.1
++    let isInView = x > -side / 2 && x < width + side / 2 && y > -side / 2 && y < height + side / 2
++    return isInView ? ["x": x, "y": y, "distance": min(abs(angle), turn - abs(angle))] : nil
++}
++component PremiumStickerCarousel(width, height, stickers, effects, position, label) {
++    let side = 220
++    let effectSide = side * 1.3
+     ZStack(alignment: .topLeading) {
+-        for effect in [false, true] key effect {
+-            let size = effect ? side * 1.3 : side
+-            for i in range(items) key i {
+-                let angle = (i / items - position) * turn
+-                let distance = min(abs(angle), turn - abs(angle))
+-                let x = -width - side / 2 - 30 + cos(angle) * floor(width * 4) / 2
+-                let y = height / 2 + sin(angle) * height * 1.1
+-                if x > -side / 2 && x < width + side / 2 && y > -side / 2 && y < height + side / 2 {
+-                    Media((effect ? "premiumFeatures:effect:" : "premiumFeatures:sticker:") + str(i))
+-                        .frame(width: size, height: size).scale(1 - distance * 0.75)
+-                        .opacity(effect ? 1 : 1 - distance * 0.6).value(effect && i == selected ? 1 : 0)
+-                        .offset(x: x - size / 2, y: y - size / 2).accessibility(role: "none")
+-                }
++        for i in range(count(stickers)) key i {
++            let place = stickerCarouselPlace(i / count(stickers), position, width, height, side)
++            if place != nil {
++                Media(stickers[i]).frame(width: side, height: side)
++                    .scale(1 - place.distance * 0.75).opacity(1 - place.distance * 0.6)
++                    .offset(x: place.x - side / 2, y: place.y - side / 2).accessibility(role: "none")
++            }
++        }
++        for effect in effects key effect.run {
++            let place = stickerCarouselPlace(effect.sticker / count(stickers), position, width, height, side)
++            if place != nil {
++                Media(effect.source).frame(width: effectSide, height: effectSide).scale(1 - place.distance * 0.75)
++                    .offset(x: place.x - effectSide / 2, y: place.y - effectSide / 2).accessibility(role: "none")
++                    .onChange { if newValue.event == "end" || newValue.event == "failed" { emit("stickerEffectEnded", effect.run) } }
++                    .onDisappear { emit("stickerEffectEnded", effect.run) }
+             }
+         }
+     }.frame(width: width, height: height).clip().accessibility(label, role: "image")
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom
+index eae2d31a4..2d9eb450e 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/profile.loom
+@@ -154,13 +154,27 @@ component PeerInfoPillWaveform(color) {
+         }
+     }.frame(width: 8, height: 8, alignment: .bottom)
+ }
+-component ProfilePreviewIdentity(avatar, title, status, titleColor, statusColor, maxWidth, statusMedia, statusWidth) {
++component ProfilePreviewPattern(source, darken, glyphs) {
++    ZStack(alignment: .topLeading) {
++        for spot, index in glyphs key index {
++            let box = spot.frame
++            TintedMedia(name: source, tint: darken ? "black" : "text@0.3")
++                .frame(width: 64, height: 64).scale(box[2] / 64)
++                .offset(x: 90 + box[0] + box[2] / 2 - 32, y: 90 + box[1] + box[3] / 2 - 32)
++                .opacity(spot.alpha).blend(darken ? "overlay" : "sourceOver")
++        }
++    }.frame(width: 180, height: 180).accessibility(role: "none").id("preview_profile_pattern")
++}
++
++component ProfilePreviewIdentity(avatar, title, status, titleColor, statusColor, maxWidth, badge) {
+     VStack(spacing: 0, alignment: .center) {
+         Avatar(image: avatar, size: 120, shape: .circle).margin(top: 30)
+         HStack(spacing: 0, alignment: .top) {
+-            if statusMedia != "" { Spacer().frame(width: statusWidth + 4) }
++            if badge.width > 0 { Spacer().frame(width: badge.width + 4) }
+             Text(title).font(size: 18, weight: "medium").color(titleColor).lineLimit(1).frame(maxWidth: maxWidth).id("preview_profile_name")
+-            if statusMedia != "" { Media(statusMedia).frame(width: statusWidth + 4, height: 20) }
++            if badge.width > 0 {
++                PeerNameBadge(badge: badge, id: "preview_profile_badge").frame(width: badge.width + 4, height: 20)
++            }
+         }.margin(top: 20)
+         Text(status).font(size: 15).color(statusColor).frame(maxWidth: maxWidth).margin(top: 4).id("preview_profile_status")
+     }.pixelCenter().fillWidth()
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom
+index 0cc732f70..8f0d5944a 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/avatar.loom
+@@ -1 +1,36 @@
+ func avatarLetters(name, points) = contains(name, "peer:") && !contains(name, ":letters:") ? name + ":letters:" + str(points) : name
++
++let patternRings = [
++    [24, 18, 24, 19, 25, 22, 20, 20],
++    [20, 25, 19, 18, 18, 18, 20, 18],
++    [22, 18, 22, 24, 21, 18, 22, 23],
++    [20, 18, 23, 20, 19, 22, 25, 20]
++]
++
++func patternSpread(fraction, distance) {
++    let x = clamp((min(1, distance / 140) - ((1 - fraction) * -0.8 + fraction)) / 0.8, 0, 1)
++    let t = reduce(range(4), x, (v, _) => v - (((1.6 * v - 2.4) * v + 1.8) * v - x) / ((4.8 * v - 4.8) * v + 1.8))
++    let y = (3 - 2 * t) * t * t
++    return y >= 0.997 ? 1 : y
++}
++
++func patternSpot(size, angle, radius, darken, alpha, visible) {
++    let x = cos(angle) * radius
++    let y = sin(angle) * radius
++    let ellipse = sqrt((x / 190) * (x / 190) + (y / 90) * (y / 90))
++    let shade = darken ? 0.6 * max(0, 1 - ellipse / sqrt(2)) * visible : alpha
++    return ["frame": [x - size / 2, y - size / 2, size, size], "alpha": shade]
++}
++
++func patternRing(row, fraction, darken, opacity, scale) {
++    let sizes = patternRings[row]
++    let step = 3.141592653589793 * 2 / count(sizes)
++    let distance = 80 + 28 * row
++    let visible = patternSpread(fraction, distance)
++    let radius = (distance * visible + 20 * (1 - visible)) * scale
++    let alpha = opacity ?? (1 - row / 5) * visible
++    return map(sizes, (size, i) => patternSpot(size * scale, step * i - 3.141592653589793 / 2 + row % 2 * step / 2,
++        radius, darken, alpha, visible))
++}
++
++func profileGlyphs(fraction, darken, opacity, scale) = reduce(range(count(patternRings)), [], (items, row) => items + patternRing(row, fraction, darken, opacity, scale))
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom
+index f82061ec0..482486453 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/modules/peerStatus.test.loom
+@@ -85,6 +85,14 @@ test "the icon before the name is as wide as its picture" {
+     expect(markWidth(["scam": true], true) == nil && markWidth(["scam": true], false) == 36)
+ }
+ 
++test "author verification reserves the small leading badge width even with another peer mark" {
++    expect(nameBadge(["verified": true, "scam": true], true, false, true, false, true).width == 0)
++    expect(markWidth(["verificationIconId": "42", "scam": true], true)
++        == nameBadge(["verificationIconId": "42", "scam": true], true, false, true, false, true).width)
++    expect(markWidth(["verificationIconId": "42", "verified": true, "emojiStatusId": "7"], true)
++        == nameBadge(["verificationIconId": "42", "verified": true, "emojiStatusId": "7"], true, false, true, false, true).width)
++}
++
+ test "each mark has its spoken word" {
+     expect(spokenName("Paul", ["scam": true, "verified": true]) == "Paul, Scam" && spokenName("Paul", ["premium": true]) == "Paul")
+     expect(spoken("scam") == "Scam" && spoken("fake") == "Fake" && spoken("verified") == "Verified")
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
+index 1f32d4c2a..5eedacd22 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/prelude.loom
+@@ -2076,7 +2076,7 @@ component TrimTimelineHandle(id, left, top, width, height) {
+         .onDrag { if !ended { emit("trimPointer", id, "drag", dx) } }
+         .accessibility(role: "none")
+ }
+-let contractsVersion = 11
++let contractsVersion = 12
+ let listTitleRoles = ["text": "primary", "secondary": "secondary", "accent": "accent", "red": "destructive"]
+ let listTitleInks = ["primary": "text", "secondary": "secondary", "accent": "accent", "destructive": "red"]
+ component Switch(on, enabled = true) { Toggle(value: on).disabled(!enabled) }
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift
+index e6fe6db9b..7b67b229b 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/BundledDepthTests.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ import XCTest
+-@testable import LoomCore
++import LoomApp
+ import LoomCompiler
+ import LoomTelegram
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift
+index 16735f0e5..c70343763 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/ClearBackgroundLintTests.swift
+@@ -1,5 +1,5 @@
++import LoomApp
+ import LoomCompiler
+-import LoomCore
+ import LoomTelegram
+ import XCTest
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift
+index 26e8bf7f3..4fdb0f026 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/FeatureLoomModules.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ import LoomCompiler
+-import LoomCore
++import LoomApp
+ import LoomTelegram
+ 
+ func featureLoomFile(_ path: String) -> URL {
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift
+index 3693335b4..5a1bad79a 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/LoomValueEncoderTests.swift
+@@ -4,7 +4,7 @@ import Foundation
+ import LoomAssetClient
+ import LoomAssetWire
+ #endif
+-import LoomCore
++import LoomApp
+ import LoomTelegram
+ import XCTest
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift
+index e3c523fbf..92c74a638 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/ScreenOverrideAccessTests.swift
+@@ -1,6 +1,5 @@
+ import Foundation
+ import LoomCompiler
+-@testable import LoomCore
+ import LoomTelegram
+ import XCTest
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift
+index 674c90a75..b18c75d28 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramHostProfileExportTests.swift
+@@ -1,6 +1,5 @@
+ import XCTest
+ import LoomCompiler
+-import LoomCore
+ import LoomTelegram
+ import LoomTools
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift
+index 13be88983..7c580f107 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramTests/TelegramLibraryCatalogTests.swift
+@@ -1,5 +1,5 @@
+ import Foundation
+-import LoomCore
++import LoomApp
+ import XCTest
+ import LoomTelegram
+ 
+diff --git a/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift b/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift
+index e94bb004c..8eb245cd2 100644
+--- a/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift
++++ b/packages/LoomTelegram/Tests/LoomTelegramUITests/RegistrySharingTests.swift
+@@ -1,6 +1,7 @@
+ import Darwin
+ import XCTest
+-@testable import LoomCore
++import LoomCompiler
++import LoomApp
+ import LoomTelegram
+ 
+ extension RegistrySharingTests {
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index 11cd71907..459ee774b 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -439,7 +439,7 @@ on change(slot) {
+         applyArtwork(false)
+     }
+     if slot == "activeTab" || slot == "sheetOpen" { app.animateCard("picker") }
+-    if slot == "price" || slot == "contact" || slot == "codeRemoveFee" || slot == "codeExpires" {
++    if slot == "price" || slot == "contact" || slot == "data" || slot == "codeRemoveFee" || slot == "codeExpires" {
+         renderLink(nil)
+         if codeRemoveFee && price > 0 && (codeExpires ? expiring : permanent) == nil {
+             requestLink(codeExpires, false)
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+index c0b257497..17c84e4f1 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+@@ -362,3 +362,9 @@ test "a refused reset keeps the old code and says so" {
+     expectCall("account.exportMessageLink", args: [false, true], count: 1)
+     expect(permanent.token == "old" && toast.kind == "somethingWentWrong")
+ }
++
++test "the card of somebody else has its link from the first record of the app" {
++    set(editable: false, ownCard: false, contactOnly: false, address: "durov", price: nil, contact: nil)
++    handle("change", args: ["data"])
++    expectCall("app.setCardLink", args: ["https://t.me/durov", nil, nil, false], count: 1)
++}

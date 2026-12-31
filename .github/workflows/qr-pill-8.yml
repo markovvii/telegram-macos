@@ -1,0 +1,84 @@
+name: Shader draft of the QR pill
+on:
+  push:
+    branches: [codex/qa28-qr-pill-8]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: e20266a2f043f252ab3f40a5758ea659c1e42eaa
+  ENGINE: 6458d6b3449344ccd35268f26c08156e1bf02de0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: built-tools
+          run-id: 53001438116
+          github-token: ${{ github.token }}
+          path: tools
+      - run: |
+          zstd -dc tools/app.tar.zst | tar -xf -
+          rm tools/app.tar.zst
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -q update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Page, shared components and tests of the change
+        working-directory: app
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"
+          git apply ../checks/base.patch && git apply --whitespace=error ../checks/qr.patch || exit 1
+          bad=0
+          for t in qr.studio qr.ink qr.motion qr.ash; do
+            bash tools/loom/loom test "$t" > "$out/code-$t.log" 2>&1 || echo "code $t exit $?"
+            grep -v 'no answer given' "$out/code-$t.log" | tail -12 | cut -c1-500
+          done
+          git apply --whitespace=error ../checks/pill.patch || exit 1
+          python3 -m json.tool packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json > /dev/null || bad=1
+          (cd rust && cargo check -p telegram-particles --tests) > "$out/rust.log" 2>&1 || { bad=1; tail -30 "$out/rust.log"; }
+          bash tools/loom/loom check packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom > "$out/check.log" 2>&1 || bad=1
+          tail -40 "$out/check.log" | cut -c1-500
+          for t in qr.studio qr.username; do
+            bash tools/loom/loom test "$t" > "$out/test-$t.log" 2>&1 || echo "$t exit $?"
+            grep -v 'no answer given' "$out/test-$t.log" | tail -40 | cut -c1-500
+          done
+          grep -hE '[0-9]+ passed' "$out"/test-qr.studio.log || bad=1
+          for lint in lint-skin-coverage lint-skin-branches lint-libraries lint-loom-check; do
+            code=0; python3 -B tools/$lint --ci > "$out/$lint.log" 2>&1 || code=$?
+            echo "$lint $code"; [ $code = 0 ] || { bad=1; tail -14 "$out/$lint.log" | cut -c1-400; }
+          done
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-burn
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
