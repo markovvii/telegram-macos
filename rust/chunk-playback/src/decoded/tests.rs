@@ -185,16 +185,74 @@ fn both_loops_wait_for_play_and_stop_and_action_only_fire_once() {
         p.step(Pause, 0.23, end);
         let at_end = p.step(decoded(g, Video, Eof), 0.25, end);
         assert_eq!((at_end.timer, at_end.rate), (None, 0.0));
-        assert_eq!(at_end.end, if end == Act { End::Act } else { End::None });
-        assert_eq!(p.step(Tick, 0.25, end).end, End::None);
-        if matches!(end, Loop | LoopWithoutSound) {
+        let finish = Finish { generation: g };
+        let again = if matches!(end, Loop | LoopWithoutSound) {
+            assert_eq!(at_end.end, End::None);
+            assert_eq!(p.step(Tick, 0.25, end).end, End::None);
             let looped = p.step(Play, 0.25, end);
-            assert_eq!(looped.end, End::Replay);
+            assert_eq!(looped.end, End::Confirm);
             assert_eq!(looped.report, if end == Loop { Report::Playing } else { Report::Paused });
-        }
-        let again = p.step(Play, 0.25, end);
+            let replay = p.step(finish, 0.25, end);
+            assert_eq!(replay.end, End::Act);
+            replay
+        } else {
+            assert_eq!(at_end.end, End::Confirm);
+            assert_eq!(p.step(finish, 0.25, end).end, if end == Act { End::Act } else { End::None });
+            assert_eq!(p.step(Tick, 0.25, end).end, End::None);
+            p.step(Play, 0.25, end)
+        };
+        assert_eq!(p.step(finish, 0.25, end).end, End::None);
         assert_eq!((again.position, again.action, again.seek_id), (0.0, Action::Open, 1));
     }
+}
+
+#[test]
+fn the_last_status_can_pause_seek_or_replace_the_loop_before_it_runs() {
+    for end in [Loop, LoopWithoutSound] {
+        for event in [Some(Pause), Some(Seek { to: 1.0, play: Some(true) }), None] {
+            let mut p = player(false, true);
+            let generation = video_at(&mut p, 0.0, true);
+            p.step(Tick, 0.23, end);
+            let last = p.step(decoded(generation, Video, Eof), 0.25, end);
+            assert_eq!(last.end, End::Confirm);
+            if let Some(event) = event {
+                p.step(event, 0.25, end);
+            }
+            let changed = if event.is_some() { end } else { Stop };
+            let next = p.step(Finish { generation }, 0.25, changed);
+            assert_eq!(next.end, End::None);
+            if event.is_none() {
+                assert_eq!((next.action, next.report), (Action::Tick, Report::Paused));
+            } else {
+                assert_eq!(next.action, Action::None);
+            }
+            assert_eq!(p.stopped, event.is_none());
+            assert_eq!(p.playing, matches!(event, Some(Seek { .. })));
+        }
+    }
+}
+
+#[test]
+fn a_failed_hidden_opening_is_not_a_paused_player() {
+    for automatic in [false, true] {
+        let mut p = Player::new(true, automatic, false, 1.0, 1.0);
+        let g = p.step(Play, 0.0, Stop).generation;
+        p.step(Visible(false), 0.0, Stop);
+        assert_eq!(p.step(decoded(g, Video, Failed), 0.0, Stop).action, Action::OpenFailed);
+        let shown = p.step(Visible(true), 0.0, Stop);
+        assert_eq!(shown.action, if automatic { Action::Open } else { Action::None });
+    }
+}
+
+#[test]
+fn a_failed_audio_flush_drops_the_new_clock_and_ignores_its_late_callback() {
+    let mut p = player(true, false);
+    let g = p.step(Play, 0.0, Stop).generation;
+    p.step(decoded(g, Audio, Opened { duration: 8.0 }), 0.0, Stop);
+    assert_eq!(p.step(decoded(g, Audio, frame(1.0, 0.1)), 0.0, Stop).action, Action::AudioClock);
+    let failed = p.step(decoded(g, Audio, Failed), 0.0, Stop);
+    assert_eq!((failed.action, failed.duration, failed.position), (Action::Failed, 8.0, 1.0));
+    assert_eq!(p.step(Flushed { generation: g }, 1.0, Stop).action, Action::None);
 }
 
 #[test]

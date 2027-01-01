@@ -98,6 +98,7 @@ fn next(id: u64, input: &[u8]) -> Option<(u64, Order)> {
         11 => Event::Tick,
         12 => Event::Flushed { generation },
         13 => Event::Take { generation, track },
+        21 => Event::Finish { generation },
         _ => {
             let reply = match event {
                 14 => Reply::Opened { duration },

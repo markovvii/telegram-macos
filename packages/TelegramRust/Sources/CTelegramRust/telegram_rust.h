@@ -715,7 +715,7 @@ typedef enum : uint64_t {
     TelegramPlayerCreate, TelegramPlayerPlay, TelegramPlayerPause, TelegramPlayerToggle, TelegramPlayerVisible, TelegramPlayerSleep,
     TelegramPlayerSeek, TelegramPlayerSound, TelegramPlayerPlayOnce, TelegramPlayerRate, TelegramPlayerVolume, TelegramPlayerTick,
     TelegramPlayerFlushed, TelegramPlayerTake, TelegramPlayerOpened, TelegramPlayerMissing, TelegramPlayerSought, TelegramPlayerBusy,
-    TelegramPlayerFrame, TelegramPlayerEof, TelegramPlayerError
+    TelegramPlayerFrame, TelegramPlayerEof, TelegramPlayerError, TelegramPlayerFinish
 } TelegramPlayerEvent;
 typedef enum : uint64_t { TelegramPlayerAudio, TelegramPlayerVideo } TelegramPlayerTrack;
 typedef enum : uint64_t {
@@ -726,7 +726,7 @@ typedef enum : uint64_t {
     TelegramPlayerNoReport, TelegramPlayerPaused, TelegramPlayerPlaying, TelegramPlayerWaiting,
     TelegramPlayerWaitingToPlay, TelegramPlayerReportFailure
 } TelegramPlayerReport;
-typedef enum : uint64_t { TelegramPlayerNoEnd, TelegramPlayerAct, TelegramPlayerReplay } TelegramPlayerEnd;
+typedef enum : uint64_t { TelegramPlayerNoEnd, TelegramPlayerAct, TelegramPlayerConfirm } TelegramPlayerEnd;
 typedef enum : uint64_t {
     TelegramPlayerNoRequest, TelegramPlayerOpenStream, TelegramPlayerSeekStream, TelegramPlayerRead
 } TelegramPlayerRequest;

@@ -66,6 +66,7 @@ final class IsolatedMediaFrameSource {
     }
 
     func perform(_ order: TelegramPlayerOrder) {
+        guard order.generation == generation else { return }
         if order.audio == TelegramPlayerOpenStream { request(order.audio, TelegramPlayerAudio, order) }
         if order.video != TelegramPlayerNoRequest { request(order.video, TelegramPlayerVideo, order) }
         if order.audio != TelegramPlayerNoRequest && order.audio != TelegramPlayerOpenStream { request(order.audio, TelegramPlayerAudio, order) }

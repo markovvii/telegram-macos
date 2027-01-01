@@ -26,6 +26,7 @@ pub enum Event {
     Decoded { generation: u64, track: Track, reply: Reply },
     Flushed { generation: u64 },
     Take { generation: u64, track: Track },
+    Finish { generation: u64 },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,7 +59,7 @@ pub enum End {
     #[default]
     None,
     Act,
-    Replay,
+    Confirm,
 }
 
 #[derive(Debug, Default)]
@@ -98,6 +99,7 @@ pub struct Player {
     playing: bool,
     hidden: bool,
     stopped: bool,
+    end_pending: bool,
     generation: u64,
     seek_id: u64,
     seeking_to: f64,
@@ -119,6 +121,7 @@ impl Player {
             playing: false,
             hidden: false,
             stopped: false,
+            end_pending: false,
             generation: 0,
             seek_id: 0,
             seeking_to: 0.0,
@@ -137,7 +140,8 @@ impl Player {
             Event::Toggle => self.play(!self.playing, false, &mut order),
             Event::Sleep if self.sound => self.play(false, false, &mut order),
             Event::Visible(visible) if !self.sound => {
-                if visible && !self.playing && (self.auto_play || self.hidden) {
+                let resume = self.auto_play || (self.phase != Phase::Empty && self.hidden);
+                if visible && !self.playing && resume {
                     self.play(true, false, &mut order);
                 } else if !visible && self.playing {
                     self.play(false, true, &mut order);
@@ -181,6 +185,26 @@ impl Player {
                     self.report_seek(&mut order);
                 }
                 self.volume = value;
+            }
+            Event::Finish { generation } if generation == self.generation && self.end_pending => {
+                self.end_pending = false;
+                match end {
+                    EndAction::Loop | EndAction::LoopWithoutSound if self.playing => {
+                        if end == EndAction::LoopWithoutSound {
+                            self.sound = false;
+                        }
+                        self.seek(0.0, true, &mut order);
+                        order.end = End::Act;
+                    }
+                    EndAction::Act | EndAction::Stop => {
+                        self.stopped = true;
+                        self.play(false, false, &mut order);
+                        if end == EndAction::Act {
+                            order.end = End::Act;
+                        }
+                    }
+                    _ => {}
+                }
             }
             Event::Tick if self.phase == Phase::Ready => order.action = Action::Tick,
             Event::Decoded { generation, track, reply } if self.current(generation) => {
@@ -269,6 +293,7 @@ impl Player {
         self.seeking_to = to;
         self.playing = play;
         self.stopped = false;
+        self.end_pending = false;
         self.phase = Phase::Opening;
         self.source = Source::open(to, self.sound, self.video, &mut order.decode);
         order.action = Action::Open;
@@ -297,15 +322,25 @@ impl Player {
             }
             _ => {}
         }
-        order.position = if self.seeking() { self.seeking_to } else { time }.max(0.0);
         order.report = Report::Failed;
-        order.action = if self.seeking() { Action::OpenFailed } else { Action::Failed };
+        order.action = if self.phase == Phase::Opening { Action::OpenFailed } else { Action::Failed };
+        order.position = match self.phase {
+            Phase::Opening => self.seeking_to,
+            Phase::Flushing => {
+                self.duration = self.source.duration();
+                self.source.start()
+            }
+            _ => time,
+        }
+        .max(0.0);
+        self.end_pending = false;
         self.source = Source::default();
         self.phase = Phase::Empty;
         self.playing = false;
     }
 
     fn tick(&mut self, time: f64, end: EndAction, order: &mut Order) {
+        self.end_pending = false;
         let first = order.action == Action::Begin;
         if first && !self.playing {
             order.action = Action::Tick;
@@ -339,26 +374,13 @@ impl Player {
             }
         }
         order.report = if order.rate == 0.0 { Report::Paused } else { Report::Playing };
-        if reached_end && !self.stopped {
-            match end {
-                EndAction::Loop | EndAction::LoopWithoutSound if self.playing => {
-                    if end == EndAction::Loop {
-                        order.report = Report::Playing;
-                    } else {
-                        self.sound = false;
-                    }
-                    order.end = End::Replay;
-                }
-                EndAction::Stop | EndAction::Act => {
-                    if end == EndAction::Act {
-                        order.end = End::Act;
-                    }
-                }
-                _ => return,
+        if reached_end && !self.stopped && (self.playing || matches!(end, EndAction::Act | EndAction::Stop)) {
+            // Publishing the last status can synchronously pause, seek or change the end action.
+            self.end_pending = true;
+            order.end = End::Confirm;
+            if end == EndAction::Loop {
+                order.report = Report::Playing;
             }
-            self.stopped = true;
-            self.playing = false;
-            self.hidden = false;
         }
     }
 }

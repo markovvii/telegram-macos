@@ -196,8 +196,8 @@ final class MediaPlayerContext {
             control = nil
             source = nil
             if order.action == TelegramPlayerStartAndOpen { _ = startAudio(order) }
-            publish(order)
             source = makeSource(self, order)
+            publish(order)
             return
         case TelegramPlayerAudioClock:
             let renderer: MediaPlayerAudioRenderer
@@ -246,9 +246,11 @@ final class MediaPlayerContext {
             break
         }
         publish(order)
-        if order.at_end != TelegramPlayerNoEnd {
+        if order.at_end == TelegramPlayerConfirm {
             let action = actionAtEnd
-            if order.at_end == TelegramPlayerReplay { play() }
+            let next = step(TelegramPlayerFinish, generation: order.generation)
+            if next.action != TelegramPlayerIdle { apply(next) }
+            guard next.at_end == TelegramPlayerAct else { return }
             switch action {
             case let .loop(f): f?()
             case let .action(f), let .loopDisablingSound(f): f()

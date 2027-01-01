@@ -17,6 +17,7 @@ final class MediaPlayerWithoutOutputTests: XCTestCase {
         private let packets: Int
         private var sound: Int64?
         private var packetIndex = 0
+        private var picture = 0
         private var opened: [Bool] = []
         var tracks: [Bool] { lock.withLock { opened } }
 
@@ -30,9 +31,11 @@ final class MediaPlayerWithoutOutputTests: XCTestCase {
                 }
                 let reply = lock.withLock { answer(command) }
                 #if os(macOS)
-                send(.message(IsolatedMessage(reply.data)))
+                guard let message = clipMessage(reply) else { return send(.failure(.malformedInput)) }
+                send(.message(message))
                 #else
-                send(.message(MediaDecodeFrames.message(reply)))
+                let pixels = reply.status == .frame ? MediaPlaneBuffer(format: .bgra, width: 2, height: 2, bytes: Array(repeating: 40, count: 16)) : nil
+                send(.message(MediaDecodeFrames.message(reply, pixels)))
                 #endif
             }
             let platform = Platform.headless(isolatedHelpers: backend)
@@ -50,7 +53,13 @@ final class MediaPlayerWithoutOutputTests: XCTestCase {
                 info.append(MediaDecodeWire.word(audio ? 0 : 30))
                 return MediaDecodeReply(.opened, info: info)
             case let .read(id, _):
-                guard id == sound, packetIndex < packets else { return MediaDecodeReply(.ended) }
+                if id != sound {
+                    guard picture < 2 else { return MediaDecodeReply(.ended) }
+                    let pts = Int64(picture * packets)
+                    picture += 1
+                    return MediaDecodeReply(.frame, values: [pts, Int64(packets), 20, Int64(picture), 0, 0, 0, 0, 0])
+                }
+                guard packetIndex < packets else { return MediaDecodeReply(.ended) }
                 let packet = MediaDecodeAudioBatch.Packet(data: Data(count: 4410 * PCMAudioChunk.bytesPerFrame), sampleCount: 4410,
                                                          ptsValue: Int64(packetIndex * 4410), ptsTimescale: 44100)
                 guard let bytes = MediaDecodeAudioBatch.encodePackets([packet], channels: 2) else { return MediaDecodeReply(.rejected) }
@@ -98,7 +107,18 @@ final class MediaPlayerWithoutOutputTests: XCTestCase {
         }
         wait(for: [ended], timeout: seconds + 5)
         XCTAssertGreaterThan(PlatformClock.now - started, seconds - 0.1)
-        queue.sync { player = nil }
+        queue.sync {
+            defer { player = nil }
+            if video {
+                guard let source = player?.source, case .frame(let first) = source.takeVideo(),
+                      case .frame(let last) = source.takeVideo(), case .finished = source.takeVideo() else {
+                    return XCTFail("The video did not reach its last frame")
+                }
+                XCTAssertEqual(first.positionSeconds, 0)
+                XCTAssertEqual(last.positionSeconds, seconds / 2)
+                XCTAssertEqual(last.endSeconds, seconds)
+            }
+        }
         XCTAssertEqual(clip.tracks, video ? [true, false] : [true])
     }
 
@@ -115,6 +135,27 @@ final class MediaPlayerWithoutOutputTests: XCTestCase {
                            resourceReference: .standalone(resource: LocalFileMediaResource(fileId: 1)), streamable: false, video: true, preferSoftwareDecoding: true,
                            playAutomatically: false, enableSound: enableSound, baseRate: 1, volume: 1, fetchAutomatically: false, playAndRecord: false, audioFeatureTap: nil,
                            resourceSize: clip == nil ? nil : 4096, appliesContentFilter: false, decoder: clip?.client() ?? .shared)
+    }
+
+    func testSeekingWhilePublishingTheFirstStatusKeepsTheReplacementSource() throws {
+        let queue = Queue(), storage = try openStorage()
+        queue.sync {
+            let status = ValuePromise<MediaPlayerStatus>(ignoreRepeated: true)
+            let player = makePlayer(queue: queue, status: status, storage: storage, enableSound: false)
+            weak var replacement: IsolatedMediaFrameSource?
+            var received = false
+            let watch = status.get().start(next: { value in
+                guard !received, value.status == .buffering(initial: false, whilePlaying: true) else { return }
+                received = true
+                player.seek(timestamp: 5)
+                replacement = player.source
+            })
+            player.play()
+            watch.dispose()
+            XCTAssertTrue(received)
+            XCTAssertNotNil(replacement)
+            XCTAssertTrue(player.source === replacement)
+        }
     }
 
     func testALateEndDoesNotLoopAPausedVideo() throws {
