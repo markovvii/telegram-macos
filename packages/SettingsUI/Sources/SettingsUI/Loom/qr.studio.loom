@@ -386,14 +386,19 @@ func syncUsernameLine() {
 func traceCode(rows) {
     let size = count(rows)
     let step = code.band(size)
-    let parts = ceil(size / step)
-    var shape = []
-    for i in range(parts) {
-        let path = code.outline(rows, i * step, min(size, (i + 1) * step))
-        if path != nil && path != "" { shape += [path] }
+    var next = nil
+    if size <= step {
+        next = code.trace(rows, 200)
+    } else {
+        var shape = []
+        for i in range(ceil(size / step)) {
+            let path = code.outline(rows, i * step, min(size, (i + 1) * step))
+            shape += [path]
+        }
+        next = code.drawing(rows, 200, shape)
     }
-    if count(shape) == parts {
-        cardCode = ["rows": rows, "shape": shape, "logo": code.logo(size, 200)]
+    if next != nil {
+        cardCode = next
         codeReady = true
     }
 }
