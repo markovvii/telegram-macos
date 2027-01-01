@@ -1,0 +1,68 @@
+diff --git a/packages/PlatformServices/Sources/PlatformLinux/DesktopNotificationError.swift b/packages/PlatformServices/Sources/PlatformLinux/DesktopNotificationError.swift
+new file mode 100644
+index 00000000000..b5981f966cc
+--- /dev/null
++++ b/packages/PlatformServices/Sources/PlatformLinux/DesktopNotificationError.swift
+@@ -0,0 +1,5 @@
++public enum DesktopNotificationError: Error {
++    case unavailable
++    case rejected
++    case cancelled
++}
+diff --git a/packages/PlatformServices/Sources/PlatformLinux/PortalAccessibility.swift b/packages/PlatformServices/Sources/PlatformLinux/PortalAccessibility.swift
+index a566b2c03b9..a11a6fda93e 100644
+--- a/packages/PlatformServices/Sources/PlatformLinux/PortalAccessibility.swift
++++ b/packages/PlatformServices/Sources/PlatformLinux/PortalAccessibility.swift
+@@ -1,4 +1,5 @@
+ import PlatformServices
+ 
+ public typealias LinuxAccessibilityState = DesktopAccessibilityState
++public typealias LinuxAccessibilitySource = DesktopAccessibilitySource
+ public typealias LinuxAccessibility = DesktopAccessibility
+diff --git a/packages/PlatformServices/Sources/PlatformLinux/PortalRGB.swift b/packages/PlatformServices/Sources/PlatformLinux/PortalRGB.swift
+new file mode 100644
+index 00000000000..9d1d383842d
+--- /dev/null
++++ b/packages/PlatformServices/Sources/PlatformLinux/PortalRGB.swift
+@@ -0,0 +1,11 @@
++public struct PortalRGB: Equatable, Sendable {
++    public let red: Double
++    public let green: Double
++    public let blue: Double
++
++    public init(red: Double, green: Double, blue: Double) {
++        self.red = red
++        self.green = green
++        self.blue = blue
++    }
++}
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsFeedback.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsFeedback.swift
+index a0429920219..efb79b54145 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsFeedback.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsFeedback.swift
+@@ -33,7 +33,9 @@ public protocol WindowsCursorHost: AnyObject {
+ }
+ 
+ public typealias WindowsHapticsHost = DesktopHapticsHost
++public typealias WindowsSoundPlayback = PlatformSound
+ public typealias WindowsSoundHost = DesktopSoundHost
++public typealias WindowsFeedback = DesktopFeedback<WindowsCursorResource>
+ 
+ public extension DesktopFeedback where Cursor == WindowsCursorResource {
+     convenience init(cursorHost: WindowsCursorHost, soundHost: WindowsSoundHost, hapticsHost: WindowsHapticsHost? = nil, maxSoundDataBytes: Int = defaultMaxSoundDataBytes) {
+diff --git a/packages/PlatformServices/Sources/PlatformWindows/WindowsWorkspace.swift b/packages/PlatformServices/Sources/PlatformWindows/WindowsWorkspace.swift
+index 2370034641c..de3a40d95b7 100644
+--- a/packages/PlatformServices/Sources/PlatformWindows/WindowsWorkspace.swift
++++ b/packages/PlatformServices/Sources/PlatformWindows/WindowsWorkspace.swift
+@@ -7,6 +7,11 @@ public protocol WindowsParentWindow: AnyObject {
+     func observeClose(_ handler: @escaping () -> Void) -> PlatformObservation
+ }
+ 
++public enum WindowsWorkspaceError: Error, Equatable {
++    case invalidPath
++    case recycleFailed
++}
++
+ public protocol WindowsShellBus: AnyObject {
+     func openURI(_ uri: String) -> Bool
+     func openFile(_ path: String) -> Bool
