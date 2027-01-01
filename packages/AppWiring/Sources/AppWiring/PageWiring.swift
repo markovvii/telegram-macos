@@ -16,13 +16,14 @@ import InstantPageUI
 import LocalAnimations
 import LockdownDialogs
 import LoomApp
+import LoomTelegramAPI
 import LottiePlayer
 import PeerModerationUI
 import PlatformServices
 import PollResultsUI
 import PremiumUI
 import PreviewSenderUI
-import QrStudioUI
+import SettingsUI
 import StoriesUI
 import SwiftSignalKit
 import TelegramContext
@@ -91,13 +92,23 @@ public extension AppHooks {
                 return nil
             }
             let chatInteraction = picker.chatInteraction
-            return QrStudioEmojiPicker(controller: picker.controller, setSelected: { [weak panel = picker.panel] fileIds, unicode in
+            return (picker.controller, { [weak panel = picker.panel] symbols in
                 _ = chatInteraction
-                let custom = fileIds.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }).map { EmojiesSectionRowItem.SelectedItem(source: .custom($0.key), type: .normal, index: $0.value) }
-                let builtin = unicode.sorted(by: { ($0.value, $0.key) < ($1.value, $1.key) }).map { EmojiesSectionRowItem.SelectedItem(source: .builtin($0.key), type: .normal, index: $0.value) }
-                panel?.setSelectedItems(custom + builtin)
+                panel?.setSelectedItems(numberedEmoji(symbols))
             })
         }
+    }
+
+    internal static func numberedEmoji(_ symbols: [LoomShareStyle.Symbol]) -> [EmojiesSectionRowItem.SelectedItem] {
+        var custom: [EmojiesSectionRowItem.SelectedItem] = [], builtin = custom, seen = Set<String>()
+        for (index, symbol) in symbols.enumerated() {
+            switch symbol {
+            case let .custom(id): custom.append(.init(source: .custom(id), type: .normal, index: index + 1))
+            case let .text(text):
+                for variant in [text, text + "\u{FE0F}"] where seen.insert(variant).inserted { builtin.append(.init(source: .builtin(variant), type: .normal, index: index + 1)) }
+            }
+        }
+        return custom + builtin
     }
 
     private static func hasFeatureModal(_ kind: FeatureModalKind, _ modal: ModalPresentable?) -> Bool {
