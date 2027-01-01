@@ -1,0 +1,98 @@
+name: Check QR Studio exports while waiting for a contact
+on:
+  push:
+    branches: [codex/qa28-qr-studio-guard-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONDONTWRITEBYTECODE: 1
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: 58100820297cc4f77c58f98abcc22bba63908539
+          path: app
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom rev-parse HEAD
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          for i in 1 2 3; do sudo timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update && break; done
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          timeout 300 rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Compare every QR page and the package checks on the two unmodified trees
+        working-directory: app
+        shell: bash
+        run: |
+          set +e; set -uo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"; bad=0
+          cards="qr.studio qr.code qr.card qr.gift qr.ink qr.wave qr.motion qr.ash qr.sweep qr.username"
+          tests() {
+            for t in $cards; do
+              bash tools/loom/loom test "$t" > "$out/$1-$t.log" 2>&1; code=$?
+              echo "$1 $t: exit $code $(grep -hE '[0-9]+ passed' "$out/$1-$t.log" | tr '\n' ' ')"
+              grep -E 'test\.loom:[0-9]+ |error:' "$out/$1-$t.log" | grep -v 'no answer given' | sed 's|.*/Loom/||' | cut -c1-300 | head -25
+            done
+          }
+          lints() {
+            for lint in lint-skin-coverage lint-skin-branches lint-loom-check lint-linux lint-deps lint-portable lint-swift-size; do
+              python3 -B tools/$lint --ci > "$out/$1-$lint.log" 2>&1; code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || head -30 "$out/$1-$lint.log" | cut -c1-300
+            done
+          }
+          f=packages/SettingsUI/Sources/SettingsUI/Loom
+          git show -s --format=%H
+          test "$(git rev-parse HEAD~1)" = "26454a0dfa49b996c993be14fbfee0175fbd7a7e" || exit 5
+          if git grep -n -F QrStudioUI HEAD > "$out/old-name"; then exit 6; else test $? = 1 || exit 7; fi
+          git diff --check HEAD~1
+          test "$(git -C packages/Loom rev-parse HEAD)" = c6934f6b14f3e3711f975a76b637554e4ca335e3 || exit 9
+          test "$(git rev-parse HEAD^{tree})" = a239878ea974a4b5983e9b9a4806e15d0db90a16 || exit 10
+          python3 -B tools/lint-swift-size --ci --json > "$out/after-counts.json" || exit 11
+          tests after; lints after
+          for name in qr.studio qr.export qr.card qr.code; do
+            bash tools/loom/loom check "$f/$name.loom" > "$out/$name-check.log" 2>&1 || { tail -14 "$out/$name-check.log"; bad=1; }
+          done
+          git diff --exit-code HEAD -- packages/SettingsUI || exit 5
+          git switch --detach HEAD~1 || exit 7
+          python3 -B tools/lint-swift-size --json > "$out/before-counts.json" || exit 12
+          tests before; lints before
+          python3 -Bu ../checks/delta.py "$out" || bad=1
+          exit "$bad"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: guard-pair
+          path: ${{ runner.temp }}/driver/
+          retention-days: 4
