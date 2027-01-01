@@ -1,0 +1,119 @@
+name: QR Studio and username with export protection on macOS Intel
+on:
+  push:
+    branches: [codex/qa28-qr-mac-probe-jan01]
+permissions:
+  contents: read
+env:
+  BASE: '5ae253f3a522ef8906611ef4fec3b026a17f2aa0'
+  CHANGE: 'b533820b88942f4664c6cf4b726907c47c4067be'
+  LOOM: 'f63fe52e321081d8c5cd2e1e84c387d66ac38df7'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+  CARGO_NET_RETRY: '3'
+  CARGO_HTTP_TIMEOUT: '60'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  CARGO_TERM_COLOR: never
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  GIT_TERMINAL_PROMPT: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  mac:
+    name: Native Mac measurements on both revisions
+    runs-on: macos-26-intel
+    timeout-minutes: 155
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BASE }}
+          path: app
+          persist-credentials: false
+      - name: Verify the base, package move and guarded export page
+        timeout-minutes: 7
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p ../logs
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config --global http.version HTTP/1.1
+          git fetch --no-tags --depth=3 https://github.com/markovvii/telegram-macos.git "$CHANGE"
+          test "$(git rev-parse "$CHANGE^^")" = "$BASE"
+          test "$(git rev-parse "$CHANGE^")" = 2beb87e672c7a5db7b03fa03ac58bd6ab5d9821f
+          git diff --exit-code "$BASE" "$CHANGE" -- rust tools/loom packages/Loom
+          git diff --name-status "$CHANGE^" "$CHANGE" | tee ../logs/export-files.txt
+      - name: Check out the exact Loom engine
+        timeout-minutes: 7
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          df -h .
+      - name: Install Rust and check the native Swift compiler
+        timeout-minutes: 8
+        working-directory: app
+        run: |
+          set -euo pipefail
+          rustup set profile minimal
+          rustup default stable
+          rustup update stable --no-self-update
+          (cd rust/app && rustc --version)
+          { sw_vers; uname -m; xcodebuild -version; swift --version; rustc --version; cargo --version; } | tee ../logs/toolchain.txt
+      - name: Locate Xcode Metal tools
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          xcrun -f metal
+      - name: Download the locked Rust bridge dependencies
+        timeout-minutes: 12
+        working-directory: app/rust/app
+        run: cargo fetch --locked --manifest-path Cargo.toml
+      - name: Download the locked native desktop dependencies
+        timeout-minutes: 16
+        working-directory: app
+        run: |
+          set -euo pipefail
+          cargo fetch --locked --manifest-path packages/Loom/Devkit/gpui/Cargo.toml --target "$(rustc --print host-tuple)"
+          df -h .
+      - name: Build the native profile exporter using the repository wrapper
+        id: ready
+        timeout-minutes: 70
+        working-directory: app
+        run: |
+          set -euo pipefail
+          bash tools/loom/loom --print-bin-path 2>&1 | tee ../logs/profile-build.log
+          df -h .
+      - name: Test the original QrStudioUI pages
+        working-directory: app
+        run: python3 -Bu ../checks/qr-mac.py before
+      - name: Test the relocated SettingsUI pages
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD
+          git switch --detach "$CHANGE"
+          python3 -Bu ../checks/qr-mac.py after
+      - name: Compare original test reports
+        if: "!cancelled() && steps.ready.outcome == 'success'"
+        working-directory: app
+        run: python3 -Bu ../checks/qr-mac.py compare
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: mac-qr-tests
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
