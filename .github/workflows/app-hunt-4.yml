@@ -1,0 +1,72 @@
+name: Walk through the finished app 4
+on:
+  push:
+    branches: [codex/qa28-app-hunt-4]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 3796db790b28ed898befa40ee086f7714de4c5d5
+  RUN: 53079431809
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  walk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - 'live-settings'
+          - 'live-settings-night live-profile'
+          - 'live-media live-compose'
+          - 'live-select live-folders live-stress'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          persist-credentials: false
+      - name: Window dependencies
+        timeout-minutes: 15
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk webp libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-before-telegram
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+          path: saved
+      - name: Walk
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          base="$RUNNER_TEMP/before"; envdir="$RUNNER_TEMP/empty"; proof="$RUNNER_TEMP/proof"
+          mkdir -p "$base" "$proof"; mkdir -m700 "$envdir"
+          zstd -dc saved/before.tar.zst | tar -C "$base" -xf -
+          rm -rf saved
+          timeout 6000 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH="/usr/bin:/bin" \
+            /usr/bin/python3 -Bu "$PWD/checks/Hunt.py" "$PWD/app" "$base/Telegram" "$proof" ${{ matrix.part }}
+      - name: Small pictures
+        if: always() && !cancelled()
+        run: |
+          python3 -B checks/Repack.py "$RUNNER_TEMP/proof" "$RUNNER_TEMP/small"
+          du -sh "$RUNNER_TEMP/small"
+          n='${{ matrix.part }}'; echo "NAME=${n// /-}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: small-${{ env.NAME }}
+          path: ${{ runner.temp }}/small
+          retention-days: 3
+          if-no-files-found: warn
