@@ -1520,7 +1520,7 @@ The host text painter constructs a separate arrow for folded block quotes.
 
 The decorative background has a separate radial gradient painter used at two scales.
 
-**Files** [`packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundContent.swift`](../packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundContent.swift), [`packages/QrStudioUI/Sources/QrStudioUI/QrStudioGiftPatternView.swift`](../packages/QrStudioUI/Sources/QrStudioUI/QrStudioGiftPatternView.swift), [`packages/QrStudioUI/Sources/QrStudioUI/QrStudioExportRenderer.swift`](../packages/QrStudioUI/Sources/QrStudioUI/QrStudioExportRenderer.swift), [`packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom`](../packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom)
+**Files** [`packages/SettingsUI/Sources/SettingsUI/QrStudioUI/QrStudioBackgroundContent.swift`](../packages/SettingsUI/Sources/SettingsUI/QrStudioUI/QrStudioBackgroundContent.swift), [`packages/SettingsUI/Sources/SettingsUI/QrStudioUI/QrStudioGiftPatternView.swift`](../packages/SettingsUI/Sources/SettingsUI/QrStudioUI/QrStudioGiftPatternView.swift), [`packages/SettingsUI/Sources/SettingsUI/QrStudioUI/QrStudioExportRenderer.swift`](../packages/SettingsUI/Sources/SettingsUI/QrStudioUI/QrStudioExportRenderer.swift), [`packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom`](../packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom)
 
 **Acceptance criteria**
 
@@ -3595,7 +3595,7 @@ Includes the regression cases from [#716](https://github.com/TelegramMessenger/t
 
 **Source files and line counts**
 
-- Under `packages/QrStudioUI/Sources/` — `QrStudioUI/QrStudioController.swift` (906), `QrStudioUI/QrStudioBackgroundContent.swift` (110), `QrStudioUI/QrStudioBackgroundStage.swift` (97), `QrStudioUI/QrStudioGiftPatternView.swift` (249), `QrStudioUI/QrStudioMeshBackgroundView.swift` (173), `QrStudioUI/QrStudioEmojiPatternView.swift` (202), `QrStudioUI/QrStudioThemeBackgroundView.swift` (238), `QrStudioUI/QrStudioNoGiftsLayer.swift` (48), `QrStudioUI/QrStudioUsernameLabel.swift` (101), `QrStudioUI/QrStudioPillEffects.swift` (215), `QrStudioUI/QrStudioCardExport.swift` (79), `QrStudioUI/QrStudioExportLayout.swift` (28), `QrStudioUI/QrStudioExportMotion.swift` (27), `QrStudioUI/QrStudioExportRenderer.swift` (106), `QrStudioUI/QrStudioExportStickers.swift` (133), `QrStudioUI/QrStudioLook.swift` (150), `QrStudioUI/QrStudioMotion.swift` (305), `QrStudioUI/Loom/qr.studio.loom` (1,120), `QrStudioUI/Loom/qr.motion.loom` (96), `QrStudioUI/Loom/qr.ash.loom` (55), `QrStudioUI/Loom/qr.noise.loom` (5), `QrStudioUI/Loom/qr.sweep.loom` (9)
+- Counted under the former `packages/QrStudioUI/Sources/`, now in `packages/SettingsUI/Sources/SettingsUI/` — `QrStudioUI/QrStudioController.swift` (906), `QrStudioUI/QrStudioBackgroundContent.swift` (110), `QrStudioUI/QrStudioBackgroundStage.swift` (97), `QrStudioUI/QrStudioGiftPatternView.swift` (249), `QrStudioUI/QrStudioMeshBackgroundView.swift` (173), `QrStudioUI/QrStudioEmojiPatternView.swift` (202), `QrStudioUI/QrStudioThemeBackgroundView.swift` (238), `QrStudioUI/QrStudioNoGiftsLayer.swift` (48), `QrStudioUI/QrStudioUsernameLabel.swift` (101), `QrStudioUI/QrStudioPillEffects.swift` (215), `QrStudioUI/QrStudioCardExport.swift` (79), `QrStudioUI/QrStudioExportLayout.swift` (28), `QrStudioUI/QrStudioExportMotion.swift` (27), `QrStudioUI/QrStudioExportRenderer.swift` (106), `QrStudioUI/QrStudioExportStickers.swift` (133), `QrStudioUI/QrStudioLook.swift` (150), `QrStudioUI/QrStudioMotion.swift` (305), `QrStudioUI/Loom/qr.studio.loom` (1,120), `QrStudioUI/Loom/qr.motion.loom` (96), `QrStudioUI/Loom/qr.ash.loom` (55), `QrStudioUI/Loom/qr.noise.loom` (5), `QrStudioUI/Loom/qr.sweep.loom` (9)
 
 **Independently mergeable PRs**
 
@@ -4012,7 +4012,6 @@ The scan excludes symlinks, tests, manifests, generated bindings and string acce
 | ChatExportUI | 3,819 | 7 | 0 | 0 | 4 | 3 | 2 | 2 | 1 | 1 | 1 |
 | InstantPageUI | 3,520 | 11 | 0 | 0 | 32 | 22 | 0 | 3 | 5 | 5 | 6 |
 | SceneEffects | 3,123 | 13 | 0 | 0 | 5 | 1 | 0 | 1 | 4 | 4 | 4 |
-| QrStudioUI | 3,082 | 16 | 0 | 0 | 4 | 2 | 0 | 1 | 11 | 17 | 17 |
 | PreviewSenderUI | 3,044 | 2 | 0 | 0 | 1 | 0 | 0 | 1 | 1 | 1 | 2 |
 | WidgetRenderXPC | 2,933 | 5 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | GroupCallScreenUI | 2,650 | 13 | 0 | 0 | 22 | 5 | 2 | 4 | 0 | 0 | 0 |
