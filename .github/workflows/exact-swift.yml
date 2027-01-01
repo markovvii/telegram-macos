@@ -1,0 +1,172 @@
+name: Verify the revised end-to-end QR picture tests on the shared 4eb018f2 libraries
+on:
+  push:
+    branches: [codex/qa28-qr-swift-picture4-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: '4eb018f2d958da371337eac03bf4d1ca839ceb4c'
+  CHANGE: 'c4b1f442092c4830f4ac6e14fa9de6002c0b70ca'
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  LOOM: 'c6934f6b14f3e3711f975a76b637554e4ca335e3'
+  MATRIX_TEST: 'QrStudioCardPictureTests.testLargestCodePrintsEveryModule'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  swift:
+    name: ${{ matrix.suite }} / ${{ matrix.side }} on c6934f6b14
+    runs-on: ubuntu-24.04
+    timeout-minutes: 155
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: SettingsUI, side: after}
+    env:
+      KIND: full
+      SOURCE: 'c4b1f442092c4830f4ac6e14fa9de6002c0b70ca'
+      SUITE: ${{ matrix.suite }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Check the producer and select the immutable bridge archive
+        id: bridge
+        timeout-minutes: 62
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          source_run="repos/$GITHUB_REPOSITORY/actions/runs/53163544179"
+          test "$(gh api "$source_run" --jq .head_sha)" = 00c22c11005229c41783631a0d394c72e5339e60
+          for i in {1..120}; do
+            metadata=$(gh api "$source_run/artifacts" --jq '.artifacts[]|select(.name=="exact-bridge" and .expired==false and .workflow_run.head_sha=="00c22c11005229c41783631a0d394c72e5339e60")|[.id,.digest,.size_in_bytes]|@tsv')
+            if [[ -n "$metadata" ]]; then
+              printf '%s\n' "$metadata" | tee logs/bridge-archive
+              test "$(wc -l < logs/bridge-archive)" -eq 1
+              IFS=$'\t' read -r archive digest size <<< "$metadata"
+              [[ "$archive" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$size" -gt 10000 && "$size" -lt 231000000 ]]
+              echo "artifact=$archive" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            test "$(gh api "$source_run" --jq .status)" != completed || exit 1
+            sleep 30
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.bridge.outputs.artifact }}
+          run-id: 53163544179
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: bridge
+      - name: Check every tracked path and the actual largest-code test
+        if: matrix.side == 'after' && matrix.suite == 'SettingsUI'
+        run: python3 -Bu checks/recheck.py source
+      - name: Check the producer and select the immutable renderer archive
+        id: renderer
+        timeout-minutes: 62
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          source_run="repos/$GITHUB_REPOSITORY/actions/runs/53163544179"
+          test "$(gh api "$source_run" --jq .head_sha)" = 00c22c11005229c41783631a0d394c72e5339e60
+          for i in {1..120}; do
+            metadata=$(gh api "$source_run/artifacts" --jq '.artifacts[]|select(.name=="exact-renderer" and .expired==false and .workflow_run.head_sha=="00c22c11005229c41783631a0d394c72e5339e60")|[.id,.digest,.size_in_bytes]|@tsv')
+            if [[ -n "$metadata" ]]; then
+              printf '%s\n' "$metadata" | tee logs/renderer-archive
+              test "$(wc -l < logs/renderer-archive)" -eq 1
+              IFS=$'\t' read -r archive digest size <<< "$metadata"
+              [[ "$archive" =~ ^[0-9]+$ && "$digest" =~ ^sha256:[0-9a-f]{64}$ && "$size" -gt 10000 && "$size" -lt 231000000 ]]
+              echo "artifact=$archive" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            test "$(gh api "$source_run" --jq .status)" != completed || exit 1
+            sleep 30
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.renderer.outputs.artifact }}
+          run-id: 53163544179
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: renderer
+      - name: Verify the prior engine and call archive on the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18403709389" --jq '[.name,.digest,.workflow_run.head_sha,.workflow_run.id,.expired]|@tsv' > logs/engine-source
+          test "$(cat logs/engine-source)" = "$(printf '%s\t%s\t%s\t%s\t%s' 'native-libraries' 'sha256:53df651f91f35a8ea3b580cc3bbe0d89b50f218a7834b4d9c9332809bc7aa4bc' 'b0309548d7b3ca066e5838bf27707029694e5fb3' 53140433387 false)"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18403709389'
+          run-id: 53140433387
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: .
+      - name: Verify the original archive and engine binaries before replacing both Rust libraries
+        run: |
+          set -euo pipefail
+          zstd -dc native.tar.zst | tar -xf -
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd app/core-xprojects/calls/build/x64/lib && sha256sum -c ../SHA256SUMS)
+          df -h .
+      - name: Verify source hashes and install the new Rust bridge and renderer
+        run: python3 -Bu checks/exact-native.py full
+      - name: Build all tests without changing sources or linker flags
+        id: built
+        run: python3 -Bu checks/resilient.py build
+      - name: Verify the final screen and QR code import at the compiler
+        if: matrix.side == 'after' && matrix.suite == 'SettingsUI'
+        run: python3 -Bu checks/exact-native.py screen
+      - name: Exercise all relocated QR cases on their own
+        if: "!cancelled() && steps.built.outcome == 'success' && matrix.side == 'after' && matrix.suite == 'SettingsUI'"
+        run: python3 -Bu checks/resilient.py qr
+      - name: Diagnostic only if the original standalone QR test executable lacks the Rust bridge at link time
+        if: "!cancelled() && steps.built.outcome == 'failure' && matrix.suite == 'QrStudioUI'"
+        run: python3 -Bu checks/resilient.py bridge
+      - name: Run every unmodified test and resume independently after a crash
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        run: python3 -Bu checks/resilient.py clean
+      - name: Record the final revision and check the untouched source tree
+        if: "!cancelled()"
+        run: python3 -Bu checks/exact-native.py verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: exact-${{ matrix.suite }}-${{ matrix.side }}
+          path: logs/
+          if-no-files-found: error
+          retention-days: 3
