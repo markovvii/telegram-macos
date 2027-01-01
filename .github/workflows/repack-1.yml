@@ -1,0 +1,30 @@
+name: Small pictures of the walk
+on:
+  push:
+    branches: [codex/qa28-app-hunt-pack-1]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  pack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: full-live-day-live-lab
+          run-id: '53107270468'
+          github-token: ${{ github.token }}
+          path: saved
+      - run: |
+          sudo apt-get -q update; sudo apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 -B checks/Repack.py saved small; du -sh small
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: small-live
+          path: small
+          retention-days: 5
