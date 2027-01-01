@@ -1,0 +1,94 @@
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom
+index bf249df337f96bc76b02fce8cc70b851ee80c73b..98b4323cc7d2b66f3156a69ea60600b7594220ce 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom
+@@ -109,6 +109,7 @@ state lastBounceToken = nil
+ state usernameLine = nil
+ state usernameLineKey = nil
+ state codeLink = ""
++state codeReady = false
+ state cardCode = nil
+ 
+ func defaultSymbols() = [["text": "❤"], ["text": "🔥"], ["text": "🎉"]]
+@@ -389,13 +390,18 @@ func renderLink() {
+         codeLink = link
+         let matrix = link == "" ? nil : app.qrMatrix(link)
+         let rows = matrix == nil ? nil : code.modules(matrix)
+-        if rows != nil && rows != cardCode?.rows { cardCode = code.trace(rows, 200) ?? cardCode }
++        let next = rows == nil || count(rows) == 0 ? nil : rows == cardCode?.rows ? cardCode : code.trace(rows, 200)
++        codeReady = next != nil
++        if codeReady { cardCode = next }
+     }
+ }
+ 
+ func cardLine() = usernameLine != nil ? usernameLine : address != "" ? placeUsername(address, 300, 319, 200, max(1, screenScale)) : nil
+ func exportCard(destination) {
+-    app.exportCard(destination, shareURL(), ["ink": cardInk(), "shape": cardCode?.shape ?? [], "logo": cardCode?.logo ?? 0, "line": cardLine()])
++    let link = shareURL()
++    if link != "" && link == codeLink && codeReady {
++        app.exportCard(destination, link, ["ink": cardInk(), "shape": cardCode.shape, "logo": cardCode.logo, "line": cardLine()])
++    }
+ }
+ 
+ func burnAge(tick) = max(0.86, time.media() - burn.since)
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom
+index 4a04e3c20460070b8ffd12886623c61f1d904a9b..2891f163b331cff0b50ba94ceaec8f15ddb523f9 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom
+@@ -428,24 +428,42 @@ test "the page draws the code of its link and keeps it when the next link has no
+ }
+ 
+ test "a link that has no code leaves the old one on the card" {
+-    set(address: "other", cardCode: ["rows": [[true]], "shape": ["M0 0H12V12H0Z"], "logo": 50])
++    set(address: "other", codeLink: "https://t.me/durov", codeReady: true, cardCode: ["rows": [[true]], "shape": ["M0 0H12V12H0Z"], "logo": 50])
+     handle("change", args: ["data"])
+     expect(codeLink == "https://t.me/other" && cardCode.rows == [[true]])
++    handle("sharePicked", args: ["share"])
++    handle("sharePicked", args: ["saveImage"])
++    handle("sharePicked", args: ["copyImage"])
++    expectCall("app.exportCard", count: 0)
+ }
+ 
+ test "a temporary card shows a code before its link came and never exports that link" {
++    scenario("coded")
+     set(contactOnly: true, address: "", contact: nil, codeRemoveFee: false)
+     handle("change", args: ["data"])
+     expectCall("app.qrMatrix", args: [placeholderContactLink], count: 1)
+     expect(codeLink == placeholderContactLink && shareURL() == "")
++    expect(element("code").exists)
++    handle("sharePicked", args: ["share"])
++    handle("sharePicked", args: ["saveImage"])
++    handle("sharePicked", args: ["copyImage"])
++    expectCall("app.exportCard", count: 0)
++    set(contact: ["url": "https://t.me/contact/sample"])
++    handle("change", args: ["contact"])
++    expectCall("app.qrMatrix", args: ["https://t.me/contact/sample"], count: 2)
++    handle("sharePicked", args: ["share"])
++    handle("sharePicked", args: ["saveImage"])
++    handle("sharePicked", args: ["copyImage"])
++    expectCall("app.exportCard", count: 3)
+ }
+ 
+ test "sharing uses the contact link and the current profile ink" {
++    scenario("coded")
+     set(contactOnly: true, contact: ["url": "https://t.me/contact/sample"], address: "", codeRemoveFee: false,
+         artworkKind: "color", backdrop: nil, profileColor: 1, usernameLine: nil,
+         data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "gifts": [],
+                "profilePalettes": [["id": 1, "colors": ["#e0a364"], "ink": "#ad6b50"]]],
+-        cardCode: ["rows": [[true]], "shape": ["M0 0H12V12H0Z"], "logo": 50])
++        cardCode: ["rows": [[true, false], [false, true]], "shape": ["M0 0H12V12H0Z"], "logo": 50])
+     handle("change", args: ["contact"])
+     expectCall("app.qrMatrix", args: ["https://t.me/contact/sample"], count: 1)
+     handle("sharePicked", args: ["share"])
+@@ -453,8 +471,10 @@ test "sharing uses the contact link and the current profile ink" {
+ }
+ 
+ test "sharing, saving and copying hand over the card that is on the page" {
++    scenario("coded")
+     set(revealed: true, address: "", artworkKind: "color", backdrop: 1, contactOnly: false, phone: "4912345", codeRemoveFee: false, usernameLine: nil,
+-        cardCode: ["rows": [[true]], "shape": ["M0 0H12V12H0Z"], "logo": 50])
++        cardCode: ["rows": [[true, false], [false, true]], "shape": ["M0 0H12V12H0Z"], "logo": 50])
++    handle("change", args: ["data"])
+     handle("sharePicked", args: ["share"])
+     expectCall("app.exportCard", args: ["share", "https://t.me/+4912345", ["ink": "#050506", "shape": ["M0 0H12V12H0Z"], "logo": 50, "line": nil]], count: 1)
+     handle("sharePicked", args: ["saveImage"])
