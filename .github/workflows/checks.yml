@@ -1,0 +1,82 @@
+name: Check wallpaper changes against the exact parent
+on:
+  push:
+    branches: [codex/qa28-wp-public-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONDONTWRITEBYTECODE: 1
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: a65d98f99e874f86aabe356a03fef99c4b677532
+          path: app
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom rev-parse HEAD
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Use the same public iOS dependency as the Linux build
+        working-directory: app
+        run: |
+          set -eu
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 2 -- third-party/widget-sandbox submodules/tinyasr
+          IOS=d5a326079a3a64df6dc82495d5d7dfd6c0441492
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+          git submodule status
+      - name: Compare package imports, Swift size and portable dependencies
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "a48ed7b69d4e5c42ba5df007f7db48fc3493a611"
+          test "$(git rev-parse HEAD)" = "a65d98f99e874f86aabe356a03fef99c4b677532"
+          git diff --check HEAD^ HEAD
+          git diff --stat HEAD^ HEAD
+          d="$RUNNER_TEMP/wp-stats"
+          mkdir "$d"
+          bad=0
+          for n in before after; do
+            if [[ "$n" = before ]]; then git checkout -q --detach "a48ed7b69d4e5c42ba5df007f7db48fc3493a611"; else git checkout -q --detach "a65d98f99e874f86aabe356a03fef99c4b677532"; fi
+            git show -s --format=%H
+            git grep -lE '(^|; *)((@testable|@_exported|public|package|internal) +)*import +(LoomCore|LoomUI)( |;|$)' -- packages/FeatureScreensUI/Sources > "$d/$n.imports"
+            echo "$n package imports"
+            wc -l "$d/$n.imports"
+            grep -F 'WallpaperUI/' "$d/$n.imports" || true
+            for lint in lint-deps lint-swift-size lint-portable lint-linux; do
+              code=0
+              python3 -B "tools/$lint" --ci > "$d/$n.$lint" 2>&1 || code=$?
+              echo "$n $lint $code"
+              head -11 "$d/$n.$lint" | cut -c1-240
+              if [[ "$code" != 0 ]]; then bad=1; fi
+            done
+            git diff --exit-code -- packages
+          done
+          diff -u "$d/before.imports" "$d/after.imports" || true
+          for a in lint-deps lint-swift-size lint-portable lint-linux;do diff -u "$d/before.$a" "$d/after.$a" | head -23 || true; done
+          exit "$bad"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wp-lint
+          path: ${{ runner.temp }}/wp-stats/
+          retention-days: 7
