@@ -232,6 +232,7 @@
   "VoiceRecording -> TelegramRust": "Ogg paging, resampling and waveform levels run in the crate sound in the one Rust library of the app",
   "MediaRecorder -> OpusBinding": "Encodes and trims voice recordings in Opus.",
   "PeerPresenceRefresh -> SharedCore": "Uses TelegramUserPresence and the main-queue SwiftSignalKit timer.",
+  "MediaPlayerCore -> small package": "TelegramMedia and PremiumUI share the player and its audio output. Its queues and playback rules moved to rust/chunk-playback.",
   "MediaPlayerCore -> LottiePlayer": "Uses IsolatedMediaResourceInput and ContentFilterVideoFrames in IsolatedMediaFrameSource.",
   "PremiumUI -> MediaPlayerCore": "Plays premium feature demo videos with MediaPlayer without depending on TelegramMedia.",
   "StatisticsUI -> ChatModeTypes": "Monetization screens open chats and ad info with the shared chat mode types.",
