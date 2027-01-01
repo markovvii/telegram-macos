@@ -1,0 +1,219 @@
+name: Icons of the QR Studio messages
+on:
+  push:
+    branches: [codex/qa28-qr-toast-1]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 3796db790b28ed898befa40ee086f7714de4c5d5
+  RUN: 53079431809
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: 1
+jobs:
+  pictures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        timeout-minutes: 15
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils zbar-tools libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Check the sample and window tooling
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          (
+            cd checks
+            sha256sum --check <<'HASHES'
+          73d14cab810a61f15431522c1954116167e88caa5e78c048aa6d2bf001903dd2  toast.patch
+          42c972e57b4581f5710f5d7dc686978d21b02ade08a486affb99e79f2a2b8199  ToastDoc.py
+          bac96bdaccb142875c8c8f92a2568b6b2220445cd01cb063894a43f55ee9475e  ToastDriver.py
+          9238aacf47025fe060851433c1f1905a8691f8c15086dfffd818bb8e0a718d17  PillDriver.py
+          e418aff24b511a5676b83369c91bfea3cf6cc1af387d59b099e96c5f8fc66773  QrDriver.py
+          d5e40496a6ee9a9544b2242d0016c33363e2e80086c2b04b48346e6f6c74f722  HeaderDriver.py
+          HASHES
+          )
+          :
+          for command in Xvfb xvfb-run xauth xdotool xprop openbox dbus-run-session unshare zstd; do
+            command -v "$command"
+          done
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus aac; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -B - <<'PY'
+          import sys
+          from pathlib import Path
+          import gi, psutil, PIL, Xlib
+          gi.require_version("Atspi", "2.0")
+          from gi.repository import Atspi, Gio, GLib
+          from Xlib.ext import damage
+          checks = Path("checks").resolve()
+          sys.path.insert(0, str(checks))
+          import QrDriver, HeaderDriver, PillDriver, ToastDriver
+          assert all(Path(m.__file__).parent == checks for m in (QrDriver, HeaderDriver, PillDriver, ToastDriver))
+          source = Path("app").resolve()
+          launcher = HeaderDriver.load_tools(source)
+          assert Path(launcher.__file__).parent == Path(launcher.fixtures.__file__).parent == source/"tools/stress-chat"
+          PY
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-before-telegram
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+          path: saved
+      - name: Unpack the build
+        run: |
+          mkdir -p "$RUNNER_TEMP/before" "$RUNNER_TEMP/proof"; mkdir -m700 "$RUNNER_TEMP/empty"
+          zstd -dc saved/before.tar.zst | tar -C "$RUNNER_TEMP/before" -xf -
+          rm -rf saved
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: The sample page
+        id: page
+        if: always() && !cancelled()
+        working-directory: app
+        run: |
+          set -euo pipefail
+          page=packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+          git diff --stat
+          bash rust/app/build.sh > /dev/null
+          export TELEGRAM_RUST_STANDALONE=1
+          swift build --package-path packages/LoomTelegram --product loom-screens -j 4 2>&1 | tail -5
+          tool=$(swift build --package-path packages/LoomTelegram --product loom-screens --show-bin-path)/loom-screens
+          pages() {
+            "$tool" packages/QrStudioUI/Sources/QrStudioUI/Loom "$RUNNER_TEMP/$1" "$RUNNER_TEMP/$1-cache" packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json
+            ls -l "$RUNNER_TEMP/$1"
+          }
+          own="$RUNNER_TEMP/before/QrStudioUI_QrStudioUI.bundle/Loom/qr.studio.loomb"
+          cp packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom "$RUNNER_TEMP/plain.loom"
+          python3 -B ../checks/ToastDoc.py .
+          pages before-page
+          cp "$RUNNER_TEMP/plain.loom" packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+          git apply --stat --apply ../checks/toast.patch
+          python3 -B ../checks/ToastDoc.py .
+          pages after-page
+          ls -l "$own"
+      - name: The nine messages before and after, by day and at night
+        if: always() && !cancelled() && steps.page.outcome == 'success'
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/before"; envdir="$RUNNER_TEMP/empty"; proof="$RUNNER_TEMP/proof"
+          rc=0
+          for side in before after; do
+            cp "$RUNNER_TEMP/$side-page/qr.studio.loomb" "$base/QrStudioUI_QrStudioUI.bundle/Loom/qr.studio.loomb"
+            timeout 900 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+              PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/ToastDriver.py" \
+              "$PWD/app" "$base/Telegram" "$proof/$side" day night || rc=1
+          done
+          for file in "$proof"/*/*/result.json; do echo "$file"; head -c 1500 "$file"; echo; done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: toast-pictures
+          path: ${{ runner.temp }}/proof
+          retention-days: 7
+          if-no-files-found: warn
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: 8665bebad8fbeb7c6165334e7a6db3f8bb5a4e41
+          path: app
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = f1555fec055cd23928d25e71e17902e177c935dd
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          for i in 1 2 3; do sudo timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update && break; done
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          timeout 300 rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Tests and rules before, with the code and with the button
+        working-directory: app
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"; bad=0
+          look() {
+            for t in qr.studio; do
+              bash tools/loom/loom test "$t" > "$out/$1-$t.log" 2>&1 || true
+              echo "$1 $t: $(grep -hE '[0-9]+ passed' "$out/$1-$t.log" | tr '\n' ' ')"
+              grep -E 'test\.loom:[0-9]+ |error:' "$out/$1-$t.log" | grep -v 'no answer given' | sed 's|.*/Loom/||' | cut -c1-300 | head -25
+            done
+            bash tools/loom/loom check packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom > "$out/$1-check.log" 2>&1; echo "$1 check $?"; tail -5 "$out/$1-check.log" | cut -c1-300
+            for lint in lint-skin-coverage lint-skin-branches lint-libraries lint-loom-check lint-swift-size lint-deps lint-postbox lint-portable lint-platform-gates lint-screen-registrations lint-linux lint-native-ui; do
+              python3 -B tools/$lint --ci > "$out/$1-$lint.log" 2>&1; code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || head -30 "$out/$1-$lint.log" | cut -c1-300
+            done
+          }
+          look after
+          git checkout -q HEAD~1
+          look before
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: toast-tests
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
