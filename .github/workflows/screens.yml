@@ -1,0 +1,71 @@
+name: Drive QR Studio on the desktop with the shared Loom driver
+on:
+  push:
+    branches: [codex/qa28-qr-controls-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONDONTWRITEBYTECODE: 1
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: 2dbcaf7f5fa4a3e7069e541152ce2d4182c8e5a1
+          path: app
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom rev-parse HEAD
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          for i in 1 2 3; do sudo timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update && break; done
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          timeout 300 rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Compile the matching desktop tools in Release
+        working-directory: app
+        run: |
+          git rev-parse HEAD HEAD~2
+          test "$(git rev-parse HEAD~2)" = 3d3ca343812db20af24039fbd490c1d255bbfc3e
+          cargo build --jobs 3 --release --locked --manifest-path packages/Loom/Devkit/gpui/Cargo.toml --features desktop-tools --bin loom-tools
+      - name: Match the test data and compare all actions, frames and findings
+        working-directory: app
+        run: |
+          set -eu
+          export LOOM_TOOLS=$PWD/packages/Loom/Devkit/gpui/target/release/loom-tools
+          test -x "$LOOM_TOOLS"
+          xvfb-run -a python3 -Bu ../checks/controls.py after
+          git switch --detach HEAD~2
+          xvfb-run -a python3 -Bu ../checks/controls.py before
+          git diff --stat
+          test "$(git diff --name-only)" = packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.mock.json
+          cmp ../test/after/errors.json ../test/before/errors.json
+          test "$(cat ../test/after/errors.json)" = '[]'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: driver-qr
+          path: test/
+          retention-days: 4
