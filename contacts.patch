@@ -1,0 +1,13 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom
+index ef3b62a52..6666f08d9 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom
+@@ -23,7 +23,7 @@ state visible = false
+ state openOnPress = false
+ state byName = false from settings.get("contacts.by_name")
+ state directory = nil from contacts.directory(visible || !data.ready)
+-state colors = [] from theme.components(["grayText", "accent"])
++state colors = [] from theme.components([.secondary, .accent])
+ state data = ["ready": false, "items": []]
+ state now = 0 from time.now(60000, visible && data.ready)
+ state loaded = nil
