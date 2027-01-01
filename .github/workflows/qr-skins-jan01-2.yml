@@ -1,0 +1,140 @@
+name: Compare QR Studio on three skins in LoomDesktop
+on:
+  push:
+    branches: [codex/qa28-qr-skins-jan01-2]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: '5ae253f3a522ef8906611ef4fec3b026a17f2aa0'
+  AFTER: 'b533820b88942f4664c6cf4b726907c47c4067be'
+  LOOM: 'f63fe52e321081d8c5cd2e1e84c387d66ac38df7'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: '0'
+  LOOM_HOST_AVX2: '0'
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+  SWIFT_DETERMINISTIC_HASHING: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  render:
+    name: QR Studio screenshots ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    env:
+      KIND: pages
+      SOURCE: ${{ matrix.side == 'before' && '5ae253f3a522ef8906611ef4fec3b026a17f2aa0' || 'b533820b88942f4664c6cf4b726907c47c4067be' }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Verify the fixture and the runner
+        working-directory: checks
+        run: |
+          set -euo pipefail
+          sha256sum --check <<'HASHES'
+          b38af09821ba927650d4baff0a190d082398c090c9da455b09a6f99353e3fdd3  Native.sh
+          e0b2c0430d3f4a870dd58af2758213110025ee07fa92304eb456e864a19f4729  SkinShots2.py
+          HASHES
+      - name: Dependencies for Linux
+        run: bash checks/Native.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions
+        run: bash checks/Native.sh pin
+      - name: Reuse the already verified default theme from the unchanged old QR package
+        if: matrix.side == 'before'
+        uses: actions/download-artifact@v4
+        with:
+          name: qr-skins-before-shots
+          run-id: '53143237246'
+          github-token: ${{ github.token }}
+          path: saved
+      - name: Build the release LoomDesktop runner
+        working-directory: app
+        run: |
+          set -euo pipefail
+          (cd packages/Loom/Devkit/desktop && ./package.sh) > ../logs/desktop.log 2>&1 || { tail -50 ../logs/desktop.log; exit 1; }
+          test -x packages/Loom/Devkit/desktop/dist/LoomDesktop/LoomDesktop
+          df -h .
+      - name: Render only QR Studio with each skin and collect trees
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p ../shots
+          timeout 3100 xvfb-run -a python3 -Bu ../checks/SkinShots2.py "$SIDE" ../shots 2>&1 | tee ../logs/screens.log
+          git diff --exit-code HEAD -- packages/QrStudioUI packages/SettingsUI tools/skins skins/goldens
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-skins-${{ matrix.side }}-logs
+          path: logs/
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-skins-${{ matrix.side }}-shots
+          path: shots/
+          if-no-files-found: warn
+          retention-days: 5
+  compare:
+    needs: render
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: qr-skins-before-shots
+          path: screenshots/before
+      - uses: actions/download-artifact@v4
+        with:
+          name: qr-skins-after-shots
+          path: screenshots/after
+      - name: Compare 60 common images and verify six new examples
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 -q update
+          sudo apt-get -q install -y --no-install-recommends python3-pil
+          /usr/bin/python3 -Bu checks/SkinShots2.py compare screenshots report
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-skins-summary
+          path: report/summary.json
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-skins-review
+          path: report/
+          if-no-files-found: warn
+          retention-days: 7
