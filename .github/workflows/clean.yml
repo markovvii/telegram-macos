@@ -1,0 +1,188 @@
+name: Build both sides of the QR Studio move with the new Loom pin
+on:
+  push:
+    branches: [codex/qa28-qr-exact-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 8fa4fdabc25d1ef2292a876e1f501645c572439e
+  AFTER: 03e0b6949a5cdc0a855699cdb864cb0e85ae9a69
+  IOS: d5a326079a3a64df6dc82495d5d7dfd6c0441492
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  build:
+    name: Telegram ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ matrix.side == 'after' && env.AFTER || env.BEFORE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        timeout-minutes: 15
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils zbar-tools
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Verify the build command
+        working-directory: checks
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          echo "c42dc4c7758995562003c4172514b5764cd18ed23654561f6e33bbb5b7c8b008  Release.sh" | sha256sum --check
+          bash -n Release.sh
+          git -C ../app show -s --format=%H
+          git -C ../app diff --exit-code HEAD
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Pinned desktop submodules
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        working-directory: app
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "${{ matrix.side == 'after' && env.AFTER || env.BEFORE }}"
+          swift --version
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+          git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 --jobs 3 -- packages/Loom third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+          git -C submodules/tg_owt submodule update --init --recursive --depth 1 --jobs 3
+      - name: Download the public iOS dependency pin
+        working-directory: app
+        timeout-minutes: 20
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '90'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout -q --detach "$IOS"
+      - name: Check the unmodified public iOS and Loom revisions
+        working-directory: app
+        timeout-minutes: 12
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+          GIT_HTTP_LOW_SPEED_TIME: '75'
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -eu
+          git -C submodules/telegram-ios submodule update --init --depth 1 -- third-party/mtproto-engine third-party/td/td
+          git submodule status
+          test "$(git -C packages/Loom rev-parse HEAD)" = c6934f6b14f3e3711f975a76b637554e4ca335e3
+          test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+          git -C packages/Loom diff --exit-code HEAD
+          git diff --check
+          df -h .
+      - name: Prepare the Telegram engine
+        working-directory: app
+        run: |
+          set -eu
+          python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+      - name: The finished libraries fit this source
+        working-directory: app
+        run: |
+          set -eu
+          git fetch -q --depth 1 origin fa8ff332e95c2e9403670b51df2cbf6c09c7f027
+          for path in core-xprojects tools/engine submodules/tgcalls submodules/tg_owt; do
+            test "$(git rev-parse "FETCH_HEAD:$path")" = "$(git rev-parse "HEAD:$path")"
+            echo "same as fa8ff332e: $path"
+          done
+      - name: The saved call libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          found=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/53074223545/artifacts" --jq '[.artifacts[]|select(.name=="built-base" and .expired==false)]|length' || echo 0)
+          if [ "$found" = 1 ]; then echo 'HAVE_BASE=yes' >> "$GITHUB_ENV"; else echo 'HAVE_BASE=no' >> "$GITHUB_ENV"; fi
+      - uses: actions/download-artifact@v4
+        if: env.HAVE_BASE == 'yes'
+        with:
+          name: built-base
+          run-id: '53074223545'
+          github-token: ${{ github.token }}
+          path: base
+      - name: Take the finished call libraries and stage the engine of this source again
+        if: env.HAVE_BASE == 'yes'
+        run: |
+          set -eu
+          rm -rf "$RUNNER_TEMP/engine" app/core-xprojects/calls/build
+          zstd -dc base/base.tar.zst | tar -C / -xf -
+          rm -rf base
+          test -d app/core-xprojects/calls/build && test -d "$RUNNER_TEMP/engine/native"
+          cd app && python3 -B tools/engine/stage.py "$RUNNER_TEMP/engine"
+      - name: Calls and engine, when they were not ready
+        if: env.HAVE_BASE != 'yes'
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          python3 -Bu core-xprojects/calls/calls.py core-xprojects/calls/build --arch x64 --jobs 2 > "$RUNNER_TEMP/logs/calls.txt" 2>&1 &
+          calls=$!
+          if ! (cd "$RUNNER_TEMP/engine/native" && cargo build --jobs 2 --release) > "$RUNNER_TEMP/logs/core.txt" 2>&1; then tail -30 "$RUNNER_TEMP/logs/core.txt"; exit 1; fi
+          wait "$calls" || { tail -50 "$RUNNER_TEMP/logs/calls.txt"; exit 1; }
+      - name: Desktop renderer
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          if ! (cd packages/TelegramHost && python3 -B -c 'import build; build.window_library(2)') > "$RUNNER_TEMP/logs/window.txt" 2>&1; then tail -40 "$RUNNER_TEMP/logs/window.txt"; exit 1; fi
+          df -h .
+      - name: Compile Telegram ${{ matrix.side }} the change
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD -- packages/SettingsUI packages/AppWiring packages/LoomTelegramAPI packages/QrStudioUI
+          git diff --check
+          git rev-parse HEAD
+          if [ "${{ matrix.side }}" = after ]; then
+            test "$(git rev-parse HEAD^{tree})" = ffa65808cdb203c8957059ea1e1a3cb92c637dfa
+          fi
+          bash ../checks/Release.sh "${{ matrix.side }}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: clean-${{ matrix.side }}-telegram
+          path: ${{ runner.temp }}/${{ matrix.side }}.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+      - name: Summaries
+        if: always()
+        run: |
+          df -h .
+          for f in "$RUNNER_TEMP"/logs/*.txt; do
+            [ -f "$f" ] || continue
+            echo "$(basename "$f")"
+            grep -aE 'error:|FAILED|fatal error|Traceback|No space left|error LNK|^Build complete|finished|ready after' "$f" | cut -c1-225 | head -20 || true
+            tail -4 "$f" | cut -c1-180
+          done
