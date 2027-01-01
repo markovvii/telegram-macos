@@ -1,0 +1,117 @@
+name: QR transitions on verified Release applications with the prebuilt compiler
+on:
+  push:
+    branches: [codex/qa28-qr-exact-fast-jan01-2]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 4eb018f2d958da371337eac03bf4d1ca839ceb4c
+  AFTER: d320423023ab6b417ec28608fbbb14666138ee07
+  IOS: d5a326079a3a64df6dc82495d5d7dfd6c0441492
+  PAIR_JSON: '{"before":{"source":"4eb018f2d958da371337eac03bf4d1ca839ceb4c","parent":"dea302666f7f8f6c27f402195d86598e6a3489a8","tree":"8f87eb967760f721cdf54c895162ec845279fb86","run":53161769411,"job":164623717306,"head":"75aeec8ca58890a1354c170a56c018d161bdb088","branch":"codex/qa28-qr-release-jan01"},"after":{"source":"d320423023ab6b417ec28608fbbb14666138ee07","parent":"4eb018f2d958da371337eac03bf4d1ca839ceb4c","tree":"9ee622eb3686d865e6476c2246fb5e6a3dfecaf7","run":53163699293,"job":164629819015,"head":"5ef076fdc1a848f9e04fea34c21750008fcc0739","branch":"codex/qa28-qr-accepted-jan01"},"loom":"c6934f6b14f3e3711f975a76b637554e4ca335e3","ios":"d5a326079a3a64df6dc82495d5d7dfd6c0441492"}'
+  COMPILER_JSON: '{"artifacts":{"qr-loom-screens-linux":{"digest":"sha256:7619ce18c1469570750b191eba99d629f0bd7105921b8aad2982355ea88e1dbf","id":18412377996,"size_in_bytes":57068206},"qr-loom-screens-report":{"digest":"sha256:29a11bab3cbc0feeefac6fbf913128ad9d8d601c7c6f93b0415e93f30813fcad","id":18412108655,"size_in_bytes":23374}},"manifest":"76de9f51bd609b43dae709c74323faa3f70146ac57d57807cdd48b6144c4efb0","payload":"0568d45ad26c441b4d01d9a7408b8bfacf6f1d16be29cea7737aeabe919a1a7b","tool":"b24806f39d0840bfe9ba365f6997900f0f99003232aaa22516885547e7b3aacb"}'
+  QR_MODES: 'links'
+  GIT_NO_LAZY_FETCH: '1'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: '0'
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.AFTER }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        timeout-minutes: 15
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends xclip python3-xlib python3-pil python3-qrcode libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils zbar-tools libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev
+      - name: Check the sample and window tooling
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          (
+            cd checks
+            sha256sum --check <<'HASHES'
+          503a8dfe1836cb34b579ff5ed3cf4c0059375ef0aabda0f4e77cf58f40be0f74  Access.py
+          9602a858a9ccdc2067aaffa3ce22854d3818c94d139beec1ec78fabc36ecaf1c  Session.py
+          2e12a859420ce2ec090f131f363a81bf3d1fd91a7250bcb16600d646eae30216  ExactOrigin.py
+          749795c26e15e11a14f6c6c8f4222ad9778465e366ce155e5b49ca23069bd661  ExactPage.py
+          4a4fb24d0913b09d1aef721224e2f1da3dc3d4d2847d304bf36b7c0e4b7595f3  ExactPortal.py
+          503a4db9c6e2ca7786b1ca768dac3aae446347d602c711b2964d38ea443a90dc  ExactCases.py
+          0c8db0bea8e040e138843c35ac8825be64c002f2544bdfad4f71beeee1038a07  ExactRead.py
+          89e4c3b210aa95c3e753e334bb19eaef8901a13a2158593f1fb7ac5fc388aa43  ExactScreens.sh
+          674791b1083410ab6899f9bff66eda5b64d60435eb4a3fdd4f347dc8d30c0a61  FastCompiler.py
+          HASHES
+            for f in *.sh; do bash -n "$f"; done
+          )
+          /usr/bin/python3 -B -c "import hashlib, qrcode; assert hasattr(hashlib, 'file_digest')"
+          for command in Xvfb xvfb-run xauth xdotool xprop openbox xclip zbarimg dbus-run-session unshare zstd; do
+            command -v "$command"
+          done
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus aac; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -B - <<'PY'
+          import sys
+          from pathlib import Path
+          import gi, psutil, PIL, Xlib
+          gi.require_version("Atspi", "2.0")
+          from gi.repository import Atspi, Gio, GLib
+          from Xlib.ext import damage, xtest
+          checks = Path("checks").resolve()
+          sys.path.insert(0, str(checks))
+          import Access, Session, ExactPage, ExactRead, ExactCases, ExactPortal, ExactOrigin
+          assert all(Path(m.__file__).parent == checks for m in (Access, Session, ExactPage, ExactRead, ExactCases, ExactPortal, ExactOrigin))
+          source = Path("app").resolve()
+          launcher = Session.load_tools(source)
+          assert Path(launcher.__file__).parent == Path(launcher.fixtures.__file__).parent == source/"tools/stress-chat"
+          PY
+      - name: Verify the portable compiler and both pristine releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -Bu checks/FastCompiler.py
+          /usr/bin/python3 -Bu checks/ExactOrigin.py
+      - name: Exercise stock QR and isolated fixture states
+        run: bash checks/ExactScreens.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-exact-summary
+          path: ${{ runner.temp }}/proof/summary
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-exact-links
+          path: ${{ runner.temp }}/proof/links
+          if-no-files-found: warn
+          retention-days: 7
