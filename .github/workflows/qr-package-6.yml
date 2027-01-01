@@ -1,0 +1,92 @@
+name: Skins with the QR package move
+on:
+  push:
+    branches: [codex/qa28-qr-package-6]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 1431a12bbf40c2bb7097700233c96b69a2d767aa
+  BASE: 6c305f7e05fd49dc363f60f9de921a3b4855699a
+  ENGINE: 9e4b9c6c7fb9718b1ef4a5a63aca9686938f54a5
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  skins:
+    name: skins ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: before
+            source: 6c305f7e05fd49dc363f60f9de921a3b4855699a
+          - side: after
+            source: 1431a12bbf40c2bb7097700233c96b69a2d767aa
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ matrix.source }}
+          path: app
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          for i in 1 2 3; do sudo timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update && break; done
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          timeout 300 rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Every skin
+        working-directory: app
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"
+          [ "${{ matrix.side }}" = before ] || { python3 -B tools/lint-linux --ci > "$out/lint-linux.log" 2>&1; echo "lint-linux $?"; head -25 "$out/lint-linux.log" | cut -c1-260; }
+          (cd packages/Loom/Devkit/desktop && ./package.sh) > "$out/desktop.log" 2>&1; echo "runner $?"; tail -3 "$out/desktop.log" | cut -c1-200
+          ls packages/Loom/Devkit/desktop/dist/LoomDesktop | head
+          bash tools/loom/loom skin-check skins/desktop-base > /dev/null 2>&1
+          bash tools/loom/loom check packages/LoomTelegram/Sources/LoomTelegram/Resources/modules > /dev/null 2>&1
+          bash tools/loom/loom test qr.studio > /dev/null 2>&1
+          for skin in desktop-base tdesktop; do
+            python3 -B skins/pack.py "skins/$skin" --check > "$out/pack-$skin.log" 2>&1; echo "${{ matrix.side }} pack $skin $?"; tail -4 "$out/pack-$skin.log" | cut -c1-300
+            bash tools/loom/loom skin-check "skins/$skin" > "$out/check-$skin.log" 2>&1; echo "${{ matrix.side }} skin-check $skin $?"; tail -4 "$out/check-$skin.log" | cut -c1-300
+          done
+          timeout 5400 xvfb-run -a python3 -B tools/skins/verify --out "$out/shots" --jobs 4 > "$out/verify.log" 2>&1; echo "${{ matrix.side }} verify $?"
+          wc -l "$out/verify.log"; grep -i "qr" "$out/verify.log" | cut -c1-240 | head -40; tail -40 "$out/verify.log" | cut -c1-260
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: skins-${{ matrix.side }}
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
