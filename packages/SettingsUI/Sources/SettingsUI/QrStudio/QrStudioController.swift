@@ -650,15 +650,16 @@ public enum QrCard {
         }
 
         private func exportScene(_ card: LoomRecord, scale: CGFloat, completion: @escaping (QrStudioExportScene?) -> Void) -> Disposable {
+            let screenSize = self.modalSize, screenCard = self.cardFrame
+            let backdrop = self.activeBackdrop, ink = self.activeInk.platformColor
             let logo = CGFloat(card["logo"]?.asDouble ?? 0.0), scene = MetaDisposable()
             let plane: Signal<LoomPixelImage?, NoError> = logo > 0.0 ? qrStudioDecodeExportPlaneSignal(pixelSide: Int(ceil((logo + 8.0) * scale * 1.5))) |> deliverOnMainQueue : .single(nil)
             let decode = plane.start(next: { [weak self] plane in
-                guard let self, let picture = qrStudioCardImage(card, height: self.cardFrame.height, plane: plane, scale: scale * 1.5) else { return completion(nil) }
-                let ink = self.activeInk.platformColor, screenSize = self.modalSize, screenCard = self.cardFrame
+                guard let self, let picture = qrStudioCardImage(card, height: screenCard.height, plane: plane, scale: scale * 1.5) else { return completion(nil) }
                 func frame(_ file: TelegramMediaFile, _ side: CGFloat, _ tint: PlatformColor? = nil) -> Signal<LoomPixelImage?, NoError> {
                     qrStudioDecodeExportSticker(context: self.context, file: file, pixelSide: Int(side * scale), tint: tint, firstFrameOnly: true) |> map { $0?.frames.first }
                 }
-                let (colors, isGift, stickers): ([QrStudioColor], Bool, [Signal<LoomPixelImage?, NoError>]) = switch self.activeBackdrop {
+                let (colors, isGift, stickers): ([QrStudioColor], Bool, [Signal<LoomPixelImage?, NoError>]) = switch backdrop {
                 case let .color(palette): (palette.colors, false, [])
                 case let .emoji(files, palette): (palette.colors, false, files.map { frame($0, 56.0, $0.isCustomTemplateEmoji ? ink : nil) })
                 case let .gift(gift): ([gift.inner, gift.outer], true, [frame(gift.pattern, 28.0, gift.patternColor.platformColor.withAlphaComponent(0.42)), frame(gift.model, 94.0)])
@@ -672,7 +673,9 @@ public enum QrCard {
 
         private func export(_ target: LoomCardCommand.Destination, link: String, card: LoomRecord, window: PlatformWindow?) {
             let window = window ?? self.screen?.platformView?.hostWindow ?? self.context.hostWindow
-            let (size, scale) = target == .share ? (self.modalSize, max(1.0, window.backingScaleFactor)) : (CGSize(width: 360.0, height: 640.0), 3.0)
+            let (size, scale) = target == .share ? (self.modalSize, max(1.0, window.backingScaleFactor)) : QrStudioExport.story
+            guard LoomRuntimeLimits.bitmap(width: size.width, height: size.height, scale: scale, rounding: .toNearestOrAwayFromZero) != nil,
+                  LoomRuntimeLimits.bitmap(width: 300, height: self.cardFrame.height, scale: scale * 1.5) != nil else { return self.showToast("somethingWentWrong") }
             let presentation = self.analyticsContext.beginPresentation()
             let finish: (LoomPixelImage?) -> Void = { [weak self, weak window] image in
                 withExtendedLifetime(presentation) {

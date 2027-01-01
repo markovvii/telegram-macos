@@ -66,6 +66,8 @@ final class QrStudioPage {
 }
 
 struct QrStudioExport {
+    static let story = (CGSize(width: 360, height: 640), CGFloat(3))
+
     private var pattern = QrStudioSprites()
     var card: TelegramQrHead { self.pattern.head }
     var sprites: LazyMapSequence<ArraySlice<TelegramQrEntry>, TelegramQrSprite> { self.pattern.sprites }

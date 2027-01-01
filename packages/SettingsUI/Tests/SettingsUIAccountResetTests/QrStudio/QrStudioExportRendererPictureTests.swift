@@ -4,6 +4,14 @@ import XCTest
 @testable import SettingsUI
 
 final class QrStudioExportRendererPictureTests: QrStudioPictureTestCase {
+    func testStoryCanvas() throws {
+        let (size, scale) = QrStudioExport.story
+        let card = try XCTUnwrap(qrStudioDrawing(width: 2, height: 2).image())
+        let scene = QrStudioExportScene(colors: QrStudioPalette.fallback.colors, isGift: false, stickers: [], card: card, screenSize: size, screenCard: QrStudioPage.card(on: size, showsUsername: true))
+        let image = try XCTUnwrap(qrStudioExportImage(scene, size: size, scale: scale))
+        XCTAssertEqual([image.width, image.height], [1080, 1920])
+    }
+
     func testExportRendererFillsTheCanvas() throws {
         let size = CGSize(width: 400, height: 740)
         let card = try XCTUnwrap(qrStudioCardImage(["ink": "#1a334d", "shape": [], "logo": 0, "line": .null], height: 300, plane: nil, scale: 1))

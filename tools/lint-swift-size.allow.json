@@ -69,7 +69,7 @@
  "packages/PrivateCallScreen:tests": "Owner 2026-12-21: community cross-platform tasks may add portable code and tests; prefer deletions",
  "packages/RichTextEditorViews:sources": "Owner 2026-12-21: community cross-platform tasks may add portable code and tests; prefer deletions",
  "packages/RichTextEditorViews:tests": "Owner 2026-12-21: community cross-platform tasks may add portable code and tests; prefer deletions; Owner 2026-12-25: the total may rise for contributors' portable code until the app runs on Linux and Windows",
- "packages/SettingsUI:sources": "Owner 2026-12-21: community cross-platform tasks may add portable code and tests; prefer deletions; issue #9525: the QR code screen moves here from QrStudioUI, which is deleted; the total falls",
+ "packages/SettingsUI:sources": "Owner 2026-12-21: community cross-platform tasks may add portable code and tests; prefer deletions; issue #9525: the QR code screen moves here from its deleted package and the total falls",
  "packages/SettingsUI:tests": "Owner 2026-12-21: community cross-platform tasks may add portable code and tests; prefer deletions; issue #9525: the tests of the QR code screen move here with it",
  "packages/SharedCore:sources": "Expose the legacy module name required by the pinned MetalEngine and media decoder without duplicating LoomNative; LoomSignalBridge holds the AppKit-free half of LoomAppKit's bridge, which shrinks by as much, so features can drop LoomAppKit (#2816).",
  "packages/Strings:tests": "Pins the color arithmetic that AppKit used to do: calibrated blending, hue and ARGB round trips",

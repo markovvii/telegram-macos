@@ -133,7 +133,7 @@ package = Package(
                 .product(name: "LoomCompilerServer", package: "LoomCompilerXPC"),
             ] + macOnly.map { .product(name: $0, package: $0) } + (drawsPictures ? [.product(name: "LoomDesktopHost", package: "LoomDesktop"), .product(name: "LoomRenderer", package: "Loom")] : []),
             path: "Tests/SettingsUIAccountResetTests",
-            exclude: portableOnly ? ["BirthdayFocusTests.swift", "QrStudioUI/QrStudioExportSceneMacTests.swift"] : [],
+            exclude: portableOnly ? ["BirthdayFocusTests.swift", "QrStudio/QrStudioExportSceneMacTests.swift"] : [],
             swiftSettings: portableOnly ? [.define(drawsPictures ? "DRAWS_PICTURES" : "SKIPS_PICTURES")] : []),
     ]
 )
