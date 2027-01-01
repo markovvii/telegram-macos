@@ -1,0 +1,52 @@
+name: Check player package before sending
+on:
+  push:
+    branches: [codex/qa28-clock-check-jan01]
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  SOURCE: d0fe03c655c556801a6fdcc7ea67701da1452801
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: d0fe03c655c556801a6fdcc7ea67701da1452801
+          path: app
+          persist-credentials: false
+      - name: Apply exact change on a complete client tree
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          python3 -B ../checks/apply.py
+          git diff --cached --stat
+          git diff --cached --check
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          git -C packages/Loom rev-parse HEAD
+      - name: Source and skin checks
+        working-directory: app
+        run: |
+          set -euo pipefail
+          for lint in lint-skin-coverage lint-skin-branches lint-swift-size lint-deps; do
+            echo "running $lint"
+            python3 -B tools/$lint --ci
+          done
+      - name: Test decoded playback in the workspace
+        if: always()
+        working-directory: app/rust
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo fmt --check -p telegram-chunk-playback
+          cargo test --release -p telegram-chunk-playback
+          cargo clippy -p telegram-chunk-playback --release --all-targets -- -D warnings
