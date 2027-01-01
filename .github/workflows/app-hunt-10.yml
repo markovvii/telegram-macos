@@ -1,0 +1,179 @@
+name: Walk through the finished app 10
+on:
+  push:
+    branches: [codex/qa28-app-hunt-10]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 3796db790b28ed898befa40ee086f7714de4c5d5
+  RUN: 53079431809
+  PYTHONDONTWRITEBYTECODE: 1
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+jobs:
+  pictures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom rev-parse HEAD
+      - name: Window dependencies
+        timeout-minutes: 15
+        run: |
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk webp libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev
+      - name: Rust
+        run: |
+          timeout 300 rustup default stable; cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Compile the pages in four states
+        working-directory: app
+        run: |
+          mkdir -p "$RUNNER_TEMP/pages"
+          bash ../checks/names-build.sh "$RUNNER_TEMP/pages" "$PWD/../checks"
+      - uses: actions/download-artifact@v4
+        with:
+          name: export-before-telegram
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+          path: saved
+      - name: Walks
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          base="$RUNNER_TEMP/before"; envdir="$RUNNER_TEMP/empty"; proof="$RUNNER_TEMP/proof"; pages="$RUNNER_TEMP/pages"
+          mkdir -p "$base" "$proof"; mkdir -m700 "$envdir"
+          zstd -dc saved/before.tar.zst | tar -C "$base" -xf -
+          rm -rf saved; df -h . | tail -1
+          mkdir own; (cd "$base"; find . -name '*.loomb' | grep -E '/(ChatListUI|ChatUI|PeerInfoUI|FeatureScreensUI|SettingsUI)_' | tar -cf - -T -) | tar -C own -xf -
+          rc=0
+          walk() {
+            out="$proof/$1"; shift; mkdir -p "$out"
+            timeout 1500 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+              HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 PATH="/usr/bin:/bin" \
+              /usr/bin/python3 -Bu "$PWD/checks/Hunt.py" "$PWD/app" "$base/Telegram" "$out" "$@" || rc=1
+          }
+          put() { cp -R own/. "$base/"; python3 -B checks/NamesPut.py "$pages" "$1" "$base" ${2:-}; }
+          put before; walk tip-before live-tip live-tip-night
+          put after; walk tip-after live-tip live-tip-night
+          for side in before after; do
+            put sample-$side ChatUI; walk similar-$side live-page live-page-night
+            put sample-$side PeerInfoUI; walk pill-$side live-page live-page-night
+            walk list-$side live-list live-list-night
+          done
+          exit $rc
+      - name: Small pictures
+        if: always() && !cancelled()
+        run: |
+          python3 -B checks/Repack.py "$RUNNER_TEMP/proof" "$RUNNER_TEMP/small"
+          du -sh "$RUNNER_TEMP/small"
+          echo "NAME=names" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: small-${{ env.NAME }}
+          path: ${{ runner.temp }}/small
+          retention-days: 3
+          if-no-files-found: warn
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: 8b18557de5bfb74270c8effc85a523f546c85056
+          path: app
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom rev-parse HEAD
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          for i in 1 2 3; do sudo timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update && break; done
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          timeout 300 rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Tests and rules before, with the code and with the button
+        working-directory: app
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"; bad=0
+          cards="audio.playerbar peer.info.widget-policy peer.info.pill chatlist.list"
+          tests() {
+            for t in $cards; do
+              bash tools/loom/loom test "$t" > "$out/$1-$t.log" 2>&1; code=$?
+              echo "$1 $t: exit $code $(grep -hE '[0-9]+ passed' "$out/$1-$t.log" | tr '\n' ' ')"
+              grep -E 'test\.loom:[0-9]+ |error:' "$out/$1-$t.log" | grep -v 'no answer given' | sed 's|.*/Loom/||' | cut -c1-300 | head -25
+            done
+          }
+          lints() {
+            for lint in lint-skin-coverage lint-skin-branches lint-loom-check; do
+              python3 -B tools/$lint --ci > "$out/$1-$lint.log" 2>&1; code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || head -30 "$out/$1-$lint.log" | cut -c1-300
+            done
+          }
+          tests after; lints after
+          for f in $(git diff --name-only HEAD~1 HEAD | grep '\.loom$' | grep -v test.loom); do
+            bash tools/loom/loom check "$f" > "$out/check.log" 2>&1; echo "check $f $?"; grep -i 'color' "$out/check.log" | head -5 | cut -c1-250
+          done
+          git diff --name-only HEAD~1 HEAD | grep '\.loom$' | grep -v test.loom | xargs git checkout -q HEAD~1 --
+          tests new-tests-on-old-pages
+          git checkout -q -f HEAD~1
+          tests before; lints before
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: names-tests
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
