@@ -1,0 +1,134 @@
+name: Record original decoder, player, clock and buffer decisions
+on:
+  push:
+    branches: [codex/qa28-player-before-a48-jan01-b]
+permissions:
+  contents: read
+  actions: read
+env:
+  BRIDGE_RUN: '53202719164'
+  BRIDGE_HEAD: 'fba5ab1ce9ec58557cfcfafac4d1a4e8308b4c91'
+  PLAYER_TREE: '66351fd8366893464161739293f9c66cf855b121'
+  BASE: 'a48ed7b69d4e5c42ba5df007f7db48fc3493a611'
+
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  LOOM: '842783b3e6a5306b25054b5fd25bb4105b9f2f7d'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  replay:
+    name: Exercise original player twice in separate XCTest processes
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      KIND: full
+      SIDE: before
+      SOURCE: 'a48ed7b69d4e5c42ba5df007f7db48fc3493a611'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Verify the prior engine and call archive on the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18403709389" --jq '[.name,.digest,.workflow_run.head_sha,.workflow_run.id,.expired]|@tsv' > logs/engine-source
+          test "$(cat logs/engine-source)" = "$(printf '%s\t%s\t%s\t%s\t%s' 'native-libraries' 'sha256:53df651f91f35a8ea3b580cc3bbe0d89b50f218a7834b4d9c9332809bc7aa4bc' 'b0309548d7b3ca066e5838bf27707029694e5fb3' 53140433387 false)"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '18403709389'
+          run-id: 53140433387
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: .
+      - name: Verify calls, engine and source hashes, and discard older Rust libraries
+        run: |
+          set -euo pipefail
+          zstd -dc native.tar.zst | tar -xf -
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd app/core-xprojects/calls/build/x64/lib && sha256sum -c ../SHA256SUMS)
+          df -h .
+          for path in core-xprojects submodules third-party tools/engine packages/WalletEngine; do
+            git -C app ls-tree HEAD -- "$path" | grep -Fx -f - native/inputs
+          done
+          grep -Fx "public ios $IOS" native/inputs
+          test "$(git -C app rev-parse HEAD:submodules/telegram-ios)" = "3424044f5e30f889be71d1c5f54e7dd8f7614a12"
+          test "$(git -C app rev-parse HEAD:packages/TelegramHost/build.py)" = "4307b53e4dfec56d541b5995f952949a077fbbfa"
+          test "$(git -C app rev-parse HEAD:packages/MediaPlayerCore)" = "$PLAYER_TREE"
+          test "$(git -C app rev-parse HEAD:rust)" = "cffa4c299121b098563418b4e5b43a5fe71fbfcf"
+          test -s native/libclient_native.a
+          rm -f native/libloom_gpui.so native/libloom_bridge.a
+      - name: Verify exact provider and read-only bridge job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$BRIDGE_RUN"
+          test "$(gh api "$run" --jq .head_sha)" = "$BRIDGE_HEAD"
+          test "$(gh api "$run" --jq .head_branch)" = codex/qa28-player-bridge-a48-jan01
+          test "$(gh api "$run" --jq .path)" = .github/workflows/bridge.yml
+          for i in {1..70}; do
+            state="$(gh api "$run" --jq '.conclusion // .status')"
+            case "$state" in
+              success) break ;;
+              queued|in_progress|waiting) sleep 20 ;;
+              *) echo "Bridge $state"; exit 1 ;;
+            esac
+          done
+          test "$state" = success
+          gh api "$run/artifacts" --jq '.artifacts[] | select(.name == "exact-bridge" and .expired == false)|[.id,.digest,.workflow_run.head_sha]|@tsv' > logs/bridge-source
+          test "$(wc -l <logs/bridge-source)" = 1
+          test "$(cut -f3 logs/bridge-source)" = "$BRIDGE_HEAD"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-bridge
+          run-id: 53202719164
+          github-token: ${{ github.token }}
+          path: bridge
+      - name: Verify toolchain and exact Rust bridge
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SOURCE" "$LOOM" | cmp - bridge/revision
+          cmp logs/toolchain bridge/toolchain
+          mkdir -p app/rust/app/build
+          zstd -qd bridge/binary.zst -o bridge/libloom_bridge.a
+          (cd bridge && sha256sum -c sha256)
+          mv -f bridge/libloom_bridge.a app/rust/app/build/libloom_bridge.a
+          (cd app/rust/app/build && sha256sum -c "$GITHUB_WORKSPACE/bridge/sha256")
+          git -C app diff --exit-code --ignore-submodules=all HEAD
+      - name: Record and compare two independent runs
+        run: python3 -Bu checks/probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: player-before
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
