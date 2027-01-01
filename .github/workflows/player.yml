@@ -1,0 +1,104 @@
+name: Check PCM in the standalone player
+on:
+  push:
+    branches: [codex/qa28-pcm-standalone-a-jan01]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  SOURCE: 35c414faba648f5c4bf756a35d954fbc64d02af8
+  LOOM_PORTABLE: '1'
+  CARGO_INCREMENTAL: 0
+  TELEGRAM_RUST_STANDALONE: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  playback:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 75
+    steps:
+      - name: Windows paths
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true && git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Apply exact patch and stage pinned Loom
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p ../evidence
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          python3 -B ../checks/apply.py
+          git write-tree > ../evidence/tree
+          git diff --cached --check
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = 4fe3b9e6b72973748f06be3949e0a071dd895cbb
+      - name: Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          swift --version
+          test -f /usr/include/alsa/asoundlib.h || (sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -q update && sudo apt-get -y --no-install-recommends install libasound2-dev libpulse-dev libxkbcommon-dev libx11-dev nasm)
+      - uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        if: runner.os == 'Windows'
+        with:
+          swift-version: swift-6.2.3-release
+          swift-build: 6.2.3-RELEASE
+      - name: Build current PCM functions with the actual application bridge
+        working-directory: app
+        run: |
+          set -euo pipefail
+          swift --version | tee ../evidence/swift
+          rustc --version | tee ../evidence/rust
+          cargo fetch --manifest-path rust/app/Cargo.toml --locked --quiet
+          CARGO_BUILD_JOBS=4 bash rust/app/build.sh
+          ls -la rust/app/build/
+      - name: Run existing Swift cases and collect output, twice
+        working-directory: app
+        run: |
+          set -euo pipefail
+          stem=packages/MediaPlayerCore/Tests/MediaPlayerAudioTests/MediaPlayerAudioRendererHeadlessTests.swift
+          sha256sum "$stem"
+          cat ../checks/record.swift >> "$stem"
+          opts=(--package-path packages/MediaPlayerCore -c release -Xswiftc -enable-testing -j 3 --disable-swift-testing -Xswiftc -Xllvm -Xswiftc -vectorize-slp=false -Xswiftc -gnone)
+          for copy in 1 2;do
+            log="../evidence/pcm-$copy.log"
+            if ! swift test "${opts[@]}" --filter MediaPlayerAudioTests > "$log" 2>&1; then
+              grep -E 'error:|failed|[error]|Fatal error|undefined reference|unresolved external|Assertion|Test Suite' "$log" | cut -c1-245 |tail -31 || true
+              tail -19 "$log"
+              exit 1
+            fi
+            grep 'Test Suite' "$log" |tail -10
+            python3 -B - "$log" <<'PY'
+          from pathlib import Path
+          import difflib,sys
+          p=Path(sys.argv[1])
+          actual=[l.split('PLAYERQA\t',1)[1] for l in p.read_text(errors='replace').splitlines() if 'PLAYERQA\tpcm\t' in l]
+          expected=Path('../checks/expected.md').read_text().splitlines()
+          print(len(actual),'pcm replies')
+          for l in difflib.unified_diff(expected,actual):print(l)
+          assert actual==expected and len(actual)==23
+          PY
+            opts+=(--skip-build)
+          done
+          git restore --worktree -- "$stem"
+          git diff --exit-code --ignore-submodules=all
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: pcm-${{ runner.os }}
+          path: evidence
+          retention-days: 2
