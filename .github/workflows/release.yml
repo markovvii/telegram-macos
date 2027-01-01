@@ -1,0 +1,161 @@
+name: Compare verified release players on one Linux runner
+on:
+  push:
+    branches: [codex/qa28-player-release-d-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  ORIGINAL: '35c414faba648f5c4bf756a35d954fbc64d02af8'
+  A_RUN: '53215954925'
+  B_RUN: '53215908018'
+  A_SHA: 'e8bbcacd99a039d90c500459af98a240cbe053f3'
+  B_SHA: 'a9f1ffa630893bab4b982e9e3a7d8400534b9bcf'
+  PLAYER_TREE: '80ae8715a2e5194fe4e9f745b891b025d48986c5'
+
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  LOOM: '4fe3b9e6b72973748f06be3949e0a071dd895cbb'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  replay:
+    name: Measure callbacks and process CPU for A and B in alternating order
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      KIND: full
+      SOURCE: 'bc93d2d527bce53af48d392c3fb7ab5bc95bb727'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.ORIGINAL }}
+          path: original
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Verify the prior engine and call archive on the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18403709389" --jq '[.name,.digest,.workflow_run.head_sha,.workflow_run.id,.expired]|@tsv' > logs/engine-source
+          test "$(cat logs/engine-source)" = "$(printf '%s\t%s\t%s\t%s\t%s' 'native-libraries' 'sha256:53df651f91f35a8ea3b580cc3bbe0d89b50f218a7834b4d9c9332809bc7aa4bc' 'b0309548d7b3ca066e5838bf27707029694e5fb3' 53140433387 false)"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '18403709389'
+          run-id: 53140433387
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: .
+      - name: Verify calls, engine and source hashes, and discard older Rust libraries
+        run: |
+          set -euo pipefail
+          zstd -dc native.tar.zst | tar -xf -
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd app/core-xprojects/calls/build/x64/lib && sha256sum -c ../SHA256SUMS)
+          df -h .
+          # Both full engine trees are pinned. The only approved change is one Swift engine test.
+          grep -Fx "$(printf '040000 tree %s\ttools/engine' b40e73ee56a8cbaced91ea9c697b27875a5da259)" native/inputs
+          case "$(git -C app rev-parse HEAD:tools/engine)" in
+            b40e73ee56a8cbaced91ea9c697b27875a5da259) ;;
+            4e67bc7fab9dbfb7c983d6fcdd13baf0aa895510)
+              test "$(git -C app rev-parse HEAD:tools/engine/Tests/EngineTests/NetworkAvailabilityTests.swift)" = 20f4d1b0d72f54d59aeb872dab5a8348fe515fa5
+              ;;
+            *) exit 11 ;;
+          esac
+          test "$(git -C app rev-parse HEAD:tools/engine/native)" = d1c017ea3b47ff94dc28d4400a13421987b0ee6e
+          for path in core-xprojects submodules third-party packages/WalletEngine; do
+            git -C app ls-tree HEAD -- "$path" | grep -Fx -f - native/inputs
+          done
+          grep -Fx "public ios $IOS" native/inputs
+          test "$(git -C app rev-parse HEAD:submodules/telegram-ios)" = "3424044f5e30f889be71d1c5f54e7dd8f7614a12"
+          test "$(git -C app rev-parse HEAD:packages/TelegramHost/build.py)" = "4307b53e4dfec56d541b5995f952949a077fbbfa"
+          test "$(git -C app rev-parse HEAD:packages/MediaPlayerCore)" = "$PLAYER_TREE"
+          test "$(git -C app rev-parse HEAD:rust)" = "af5ebad331d0a988eb82020ae594cca47b9d28ca"
+          test -s native/libclient_native.a
+          rm -f native/libloom_gpui.so native/libloom_bridge.a
+      - name: Validate the two independent static archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for side in A B; do
+            if [[ "$side" == A ]]; then id="$A_RUN"; sha="$A_SHA"; else id="$B_RUN"; sha="$B_SHA"; fi
+            run="repos/$GITHUB_REPOSITORY/actions/runs/$id"
+            test "$(gh api "$run" --jq .head_sha)" = "$sha"
+            test "$(gh api "$run" --jq .head_repository.full_name)" = "$GITHUB_REPOSITORY"
+            test "$(gh api "$run" --jq .event)" = push
+            [[ "$(gh api "$run" --jq .head_branch)" == codex/qa28-player-* ]]
+            test "$(gh api "$run" --jq .path)" = .github/workflows/bridge.yml
+            for i in {1..70}; do
+              state="$(gh api "$run" --jq '.conclusion // .status')"
+              case "$state" in
+                success) break ;;
+                queued|in_progress|waiting) sleep 20 ;;
+                *) echo "Bridge $state"; exit 1 ;;
+              esac
+            done
+            test "$state" = success
+            gh api "$run/artifacts" --jq '.artifacts[] | select(.name == "exact-bridge" and .expired == false)|[.id,.digest,.workflow_run.head_sha]|@tsv' > "logs/bridge-$side-source"
+            test "$(wc -l <"logs/bridge-$side-source")" = 1
+            test "$(cut -f3 "logs/bridge-$side-source")" = "$sha"
+          done
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-bridge
+          run-id: ${{ env.A_RUN }}
+          github-token: ${{ github.token }}
+          path: bridge-A
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: exact-bridge
+          run-id: ${{ env.B_RUN }}
+          github-token: ${{ github.token }}
+          path: bridge-B
+      - name: Verify both link inputs
+        run: |
+          set -euo pipefail
+          for side in A B; do
+            if [[ "$side" == A ]]; then sha="$ORIGINAL"; else sha="$SOURCE"; fi
+            printf '%s\n' "$sha" "$LOOM" | cmp - "bridge-$side/revision"
+            cmp logs/toolchain "bridge-$side/toolchain"
+            (cd "bridge-$side" && zstd -qd binary.zst -o libloom_bridge.a && sha256sum -c sha256)
+          done
+          df -h .
+      - name: Build once per version and alternate verified executables
+        run: python3 -Bu checks/release_probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: player-release
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
