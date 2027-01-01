@@ -142,7 +142,7 @@ fn missing_tracks_dead_decoders_and_pending_seeks_do_not_leave_a_timer() {
     let open = p.step(Seek { to: 3.25, play: None }, 0.0, Stop);
     assert_eq!(open.report, Report::Waiting);
     let err = p.step(decoded(open.generation, Video, Failed), 6.0, Stop);
-    assert_eq!((err.position, err.action, err.timer), (3.25, Action::Failed, None));
+    assert_eq!((err.position, err.action, err.timer), (3.25, Action::OpenFailed, None));
     assert_eq!(p.step(Tick, 6.0, Stop).action, Action::None);
 
     let mut p = player(false, true);

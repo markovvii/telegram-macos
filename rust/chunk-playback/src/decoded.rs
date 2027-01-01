@@ -39,6 +39,7 @@ pub enum Action {
     Tick,
     Begin,
     Failed,
+    OpenFailed,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -298,7 +299,7 @@ impl Player {
         }
         order.position = if self.seeking() { self.seeking_to } else { time }.max(0.0);
         order.report = Report::Failed;
-        order.action = Action::Failed;
+        order.action = if self.seeking() { Action::OpenFailed } else { Action::Failed };
         self.source = Source::default();
         self.phase = Phase::Empty;
         self.playing = false;
