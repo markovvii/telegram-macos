@@ -1,0 +1,110 @@
+name: Check all QR Studio cases and the transformed drawing on the selected Mac
+on:
+  push:
+    branches: [codex/qa28-qr-drawn-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 'c4b1f442092c4830f4ac6e14fa9de6002c0b70ca'
+  PROFILE_SOURCE: 'd272b4a8021ce36c2bc7f1dfda1ef8fae911cc21'
+  LOOM: 'c6934f6b14f3e3711f975a76b637554e4ca335e3'
+  BINARY_SHA: 'fc9beacb3837796f4b862697f2c11a6d06cdab1782f9c688a651867b03b9c2f6'
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  mac:
+    name: Native fonts and actual drawn QR coordinates
+    runs-on: macos-26-intel
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Verify the exact app commit and the pinned Loom engine
+        timeout-minutes: 12
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p ../logs
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config --global http.version HTTP/1.1
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          df -h .
+      - name: Check the producer, profile and tool identities
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/53162753482" --jq .head_sha)" = 5564723ae3ae2d93debbf1932386a89d90395799
+          assert_artifact() {
+            local seen
+            seen=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1" --jq '[.name,.digest,.workflow_run.head_sha,.workflow_run.id,.expired]|@tsv')
+            test "$seen" = "$(printf '%s\t%s\t%s\t%s\t%s' "$2" "sha256:$3" 5564723ae3ae2d93debbf1932386a89d90395799 53162753482 false)"
+          }
+          assert_artifact 18411837603 studio-profile 0cff5eca73aaebc8d94e70b037038cc93f1d9340b5dc88d4f3ce9957ff449889
+          assert_artifact 18413105351 native-mac-tool 9af2c02ff730b3bde7e2c73e8f9dd632dae877a1b99c4cfb917edacbdfba3c2b
+          sw_vers
+          uname -m
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18411837603'
+          run-id: 53162753482
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: exported
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18413105351'
+          run-id: 53162753482
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: native
+      - name: Verify the original native binary before use
+        id: validated
+        working-directory: native
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import tarfile
+          import shutil
+          with tarfile.open("cli.tar.gz", "r:gz") as archive:
+              for name in ("loom-tools", "SHA256SUMS", "engine"):
+                  member, = [item for item in archive.getmembers() if item.name == name]
+                  assert member.isfile() and 0 < member.size <= 120 * 1024 * 1024
+                  with open(name, "xb") as out:
+                      shutil.copyfileobj(archive.extractfile(member), out)
+          PY
+          test "$(cat engine)" = "$LOOM"
+          shasum -a 256 -c SHA256SUMS
+          test "$(shasum -a 256 loom-tools | cut -d' ' -f1)" = "$BINARY_SHA"
+          chmod 755 loom-tools
+          test -x loom-tools
+      - name: Execute the original QR Studio suite without filtering
+        working-directory: app
+        run: python3 -Bu ../checks/drawn.py studio
+      - name: Compare the transformed frames using a separate mock of the same screen
+        working-directory: app
+        if: "!cancelled() && steps.validated.outcome == 'success'"
+        run: python3 -Bu ../checks/drawn.py geometry
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-studio-drawn
+          path: logs/
+          if-no-files-found: error
+          retention-days: 3
