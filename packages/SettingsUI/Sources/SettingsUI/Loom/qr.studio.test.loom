@@ -450,10 +450,17 @@ test "a temporary card shows a code before its link came and never exports that 
     expectCall("app.exportCard", count: 0)
     set(contact: ["url": "https://t.me/contact/sample"])
     handle("change", args: ["contact"])
-    expectCall("app.qrMatrix", args: ["https://t.me/contact/sample"], count: 2)
+    expectCall("app.qrMatrix", args: ["https://t.me/contact/sample"], count: 1)
+    expectCall("app.qrMatrix", count: 2)
+    expect(codeLink == "https://t.me/contact/sample" && codeReady)
     handle("sharePicked", args: ["share"])
     handle("sharePicked", args: ["saveImage"])
     handle("sharePicked", args: ["copyImage"])
+    expectCall("app.exportCard", count: 3)
+    set(contact: nil)
+    handle("change", args: ["contact"])
+    expect(codeLink == placeholderContactLink && element("code").exists)
+    handle("sharePicked", args: ["saveImage"])
     expectCall("app.exportCard", count: 3)
 }
 
