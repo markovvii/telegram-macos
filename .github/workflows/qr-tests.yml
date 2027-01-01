@@ -1,0 +1,237 @@
+name: QR Studio package comparison on Linux
+on:
+  push:
+    branches: [codex/qa28-qr-tests-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: 'd15d278b167475923ecc80e9efc59701ad5323a5'
+  CHANGE: '0aa5aa2fb8cb048d0713904a4f140828daae1823'
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  LOOM: 'f63fe52e321081d8c5cd2e1e84c387d66ac38df7'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  pages:
+    name: QR Studio pages / ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      KIND: pages
+      SIDE: ${{ matrix.side }}
+      SOURCE: ${{ matrix.side == 'before' && 'd15d278b167475923ecc80e9efc59701ad5323a5' || '0aa5aa2fb8cb048d0713904a4f140828daae1823' }}
+      LOOM_SWIFT_FLAGS: -j 4
+      LOOM_HOST_AVX2: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Run every QR page test and check documents
+        run: python3 -Bu checks/packages.py pages
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-pages-${{ matrix.side }}
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
+  fast:
+    name: Parsers and LoomTelegramAPI / ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      KIND: fast
+      SIDE: ${{ matrix.side }}
+      SOURCE: ${{ matrix.side == 'before' && 'd15d278b167475923ecc80e9efc59701ad5323a5' || '0aa5aa2fb8cb048d0713904a4f140828daae1823' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Official parser suites with no engine
+        id: parsers
+        run: python3 -Bu checks/packages.py parsers
+      - name: LoomTelegramAPI full suite
+        if: "!cancelled() && (steps.parsers.outcome == 'success' || steps.parsers.outcome == 'failure')"
+        run: python3 -Bu checks/packages.py api
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-fast-${{ matrix.side }}
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
+  native:
+    name: Build common Linux libraries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 140
+    env:
+      SOURCE: 'd15d278b167475923ecc80e9efc59701ad5323a5'
+      KIND: native
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Build the call library, engine, desktop renderer and Rust bridge
+        run: bash checks/setup.sh build
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-libraries
+          path: native.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: failure()
+        with:
+          name: native-build-logs
+          path: logs/
+          retention-days: 3
+  full:
+    name: ${{ matrix.suite }} / ${{ matrix.side }}
+    runs-on: ubuntu-24.04
+    needs: native
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: AppWiring, side: before}
+          - {suite: AppWiring, side: after}
+          - {suite: SettingsUI, side: before}
+          - {suite: SettingsUI, side: after}
+          - {suite: QrStudioUI, side: before}
+    env:
+      KIND: full
+      SOURCE: ${{ matrix.side == 'before' && 'd15d278b167475923ecc80e9efc59701ad5323a5' || '0aa5aa2fb8cb048d0713904a4f140828daae1823' }}
+      SUITE: ${{ matrix.suite }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-libraries
+      - name: Validate the common build inputs and libraries
+        run: bash checks/setup.sh restore
+      - name: Unmodified Swift package and all tests
+        id: clean
+        run: python3 -Bu checks/packages.py clean
+      - name: Diagnostic retry for unresolved Loom symbols in QrStudioModelTests
+        if: failure() && steps.clean.outcome == 'failure' && matrix.suite == 'QrStudioUI' && hashFiles('logs/bridge.retry') != ''
+        run: python3 -Bu checks/packages.py bridge
+      - name: Diagnostic retry for gift test fixtures
+        if: failure() && steps.clean.outcome == 'failure' && matrix.suite == 'AppWiring' && hashFiles('logs/wiring.retry') != ''
+        run: python3 -Bu checks/packages.py wiring
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-${{ matrix.suite }}-${{ matrix.side }}
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
+  compare:
+    name: Paired test results
+    needs: [pages, fast, full]
+    if: "!cancelled()"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: qr-*
+          path: results
+      - name: Compare all cases including moved and removed tests
+        run: python3 -Bu compare.py
