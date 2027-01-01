@@ -1,0 +1,113 @@
+name: Build a portable Loom screen compiler and compile both QR Studio documents
+on:
+  push:
+    branches: [codex/qa28-qr-exact-compiler-jan01-1]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 4eb018f2d958da371337eac03bf4d1ca839ceb4c
+  AFTER: d320423023ab6b417ec28608fbbb14666138ee07
+  IOS: d5a326079a3a64df6dc82495d5d7dfd6c0441492
+  PAIR_JSON: '{"before":{"source":"4eb018f2d958da371337eac03bf4d1ca839ceb4c","parent":"dea302666f7f8f6c27f402195d86598e6a3489a8","tree":"8f87eb967760f721cdf54c895162ec845279fb86","run":53161769411,"job":164623717306,"head":"75aeec8ca58890a1354c170a56c018d161bdb088","branch":"codex/qa28-qr-release-jan01"},"after":{"source":"d320423023ab6b417ec28608fbbb14666138ee07","parent":"4eb018f2d958da371337eac03bf4d1ca839ceb4c","tree":"9ee622eb3686d865e6476c2246fb5e6a3dfecaf7","run":53163699293,"job":164629819015,"head":"5ef076fdc1a848f9e04fea34c21750008fcc0739","branch":"codex/qa28-qr-accepted-jan01"},"loom":"c6934f6b14f3e3711f975a76b637554e4ca335e3","ios":"d5a326079a3a64df6dc82495d5d7dfd6c0441492"}'
+  TELEGRAM_RUST_STANDALONE: '1'
+  GIT_NO_LAZY_FETCH: '1'
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: '0'
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  compiler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.AFTER }}
+          path: candidate
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the fixture reader and Linux tools
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$GITHUB_ACTOR" = markovvii
+          (cd checks && sha256sum --check <<'HASHES'
+          98a96850c06feee64047a0d23713908eba16f7edfd4a57b9dbbcf34ffdbf4c5d  CompilerPack.py
+          2e12a859420ce2ec090f131f363a81bf3d1fd91a7250bcb16600d646eae30216  ExactOrigin.py
+          82a69bddbbd10722703d9a1803270e7a6ee8cd4d03d8d2756442d483ec2aeb34  ExactPage.py
+          HASHES
+          )
+          deps=(libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev zstd libfontconfig-dev libfreetype-dev pkg-config clang-18 lld-18 lld llvm-18 libasound2-dev)
+          missing=()
+          for f in "${deps[@]}"; do
+            if ! dpkg -s "$f" 2>/dev/null | grep -q '^Status: install ok installed'; then missing+=("$f"); fi
+          done
+          if [[ "${#missing[@]}" -ne 0 ]]; then
+            sudo apt-get -o Acquire::Retries=3 -q update
+            sudo apt-get -o Acquire::Retries=3 -q install -y --no-install-recommends "${missing[@]}"
+          fi
+          for command in zstd strip ldd gh; do command -v "$command"; done
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+          df -h .
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = c6934f6b14f3e3711f975a76b637554e4ca335e3
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Read and verify the Rust static library from the exact source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -Bu checks/CompilerPack.py bridge
+      - name: Build the document compiler only
+        run: |
+          set -euo pipefail
+          swift --version
+          test "$(git -C app rev-parse HEAD)" = "$BEFORE"
+          if ! swift build --package-path app/packages/LoomTelegram --product loom-screens -j 4 > "$RUNNER_TEMP/swift-build.log" 2>&1; then
+            tail -35 "$RUNNER_TEMP/swift-build.log" | cut -c1-240
+            exit 1
+          fi
+          tail -10 "$RUNNER_TEMP/swift-build.log"
+          tool="$(swift build --package-path app/packages/LoomTelegram --product loom-screens --show-bin-path)/loom-screens"
+          test -x "$tool"
+          /usr/bin/python3 -Bu checks/CompilerPack.py "$tool"
+          df -h .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qr-loom-screens-linux
+          path: ${{ runner.temp }}/compiler.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-loom-screens-report
+          path: ${{ runner.temp }}/proof/summary
+          if-no-files-found: warn
+          retention-days: 7
