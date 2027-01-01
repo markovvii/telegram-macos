@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+[[ "$GITHUB_REF" == refs/heads/codex/qa28-player-* ]]
+root="$GITHUB_WORKSPACE" 
+cd "$root/app"
+logs="$root/logs"
+mkdir -p "$logs"
+export LANG=C.UTF-8
+case "$1" in
+linux)
+    test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+    test "$(git rev-parse HEAD)" = "$SOURCE"
+    test "$(git rev-parse HEAD:packages/Loom)" = "$LOOM"
+    git diff --exit-code HEAD
+    echo "$SOURCE" > "$logs/revision"
+    echo "$LOOM" > "$logs/loom"
+    # XCTest drives synthetic decoder replies. No desktop shell, browser, rendering or audio devices.
+    deps=(libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev xvfb xauth zstd fonts-dejavu-core libfontconfig-dev libfreetype-dev pkg-config clang-18 lld-18 libasound2-dev zlib1g-dev)
+    missing=()
+    for package in "${deps[@]}"; do
+        if ! dpkg-query -s "$package" 2>/dev/null | grep -Fx "Status: install ok installed" >/dev/null; then
+            missing+=("$package")
+        fi
+    done
+    if (( ${#missing[@]} )); then
+        printf 'Install %s\n' "${missing[@]}"
+        options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -q)
+        sudo timeout --kill-after=15s 240s apt-get "${options[@]}" update
+        sudo timeout --kill-after=15s 240s apt-get "${options[@]}" install -y --no-install-recommends "${missing[@]}"
+    fi
+    rustup default stable
+    if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+    ;;
+pin)
+    git config --global url.https://github.com/.insteadOf git@github.com:
+    git config --global http.version HTTP/1.1
+    { swift --version; rustc --version; cargo --version; } | tee "$logs/toolchain"
+    git submodule update --init --depth 1 -- packages/Loom
+    test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+    git -C packages/Loom diff --exit-code HEAD
+    if [[ "$KIND" == fast || "$KIND" == pages ]]; then exit 0; fi
+    git config submodule.submodules/tg_owt.url https://github.com/macosswift/tg_owt.git
+    git config submodule.submodules/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+    git submodule update --init --depth 1 --jobs 3 -- third-party/widget-sandbox third-party/twidget submodules/tlottie submodules/tinyasr submodules/libprisma submodules/tg_owt submodules/tgcalls
+    git -C submodules/tg_owt submodule update --init --recursive --depth 1 --jobs 3
+    git clone -q --single-branch --branch loom-macos-pin --no-checkout --filter=blob:none https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+    git -C submodules/telegram-ios checkout -q --detach "$IOS"
+    git -C submodules/telegram-ios submodule update --init --jobs 2 -- third-party/mtproto-engine third-party/td/td
+    test "$(git -C submodules/telegram-ios rev-parse HEAD)" = "$IOS"
+    git -C submodules/telegram-ios diff --exit-code HEAD
+    git diff --exit-code --ignore-submodules=all HEAD
+    {
+        git ls-tree HEAD -- core-xprojects submodules third-party rust packages/Loom packages/TelegramHost packages/PlatformServices packages/WalletEngine tools/engine packages/ChatExportUI/Sources/ChatExport/Templates
+        echo "public ios $IOS"
+        cat "$logs/toolchain"
+    } | tee "$logs/native-inputs"
+    python3 -Bu tools/engine/stage.py --jobs 4 "$RUNNER_TEMP/engine" > "$logs/stage.log" 2>&1 || { tail -60 "$logs/stage.log"; exit 1; }
+    df -h .
+    ;;
+*) exit 7 ;;
+esac
