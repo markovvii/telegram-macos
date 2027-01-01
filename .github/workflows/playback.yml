@@ -1,0 +1,45 @@
+name: Check output timing, buffer and retry against Swift
+on:
+  push:
+    branches: [codex/qa28-pcm-rings-jan01]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Materialize just the player crate
+        run: |
+          set -euo pipefail
+          python3 -B assemble.py
+          rustc --version
+          cargo --version
+          cd playback
+          cargo test --offline --release --no-fail-fast --message-format short
+      - name: Format and check
+        if: always()
+        run: |
+          set -euo pipefail
+          cd playback
+          cargo fmt
+          cargo fmt --check
+          cargo clippy --all-targets --offline --message-format short
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: player-source-${{ runner.os }}
+          path: |
+            playback/src/pcm.rs
+            playback/src/pcm/
+          retention-days: 2
