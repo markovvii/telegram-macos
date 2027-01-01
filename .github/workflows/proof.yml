@@ -1,0 +1,66 @@
+name: Check QR Studio exports while waiting for a contact
+on:
+  push:
+    branches: [codex/qa28-qr-move-counts-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONDONTWRITEBYTECODE: 1
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: 3a902995ea7f52113055cdd6d74d3dbec642328d
+          path: app
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          git -C packages/Loom rev-parse HEAD
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Check both trees including the Linux module inventory
+        working-directory: app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = f45b4be2fbdb0404594302a0bf1f7929435ac2c2
+          test "$(git rev-parse HEAD^{tree})" = b8ed0be368008c39fbb76eaa80af7dafd300f4d5
+          test "$(git -C packages/Loom rev-parse HEAD)" = 842783b3e6a5306b25054b5fd25bb4105b9f2f7d
+          if git grep -n -F QrStudioUI HEAD; then exit 6; else test $? = 1 || exit 7; fi
+          git diff --check HEAD^ HEAD
+          for n in 918204 918628; do
+            git show -s --format=%H
+            python3 -B tools/lint-swift-size --ci --json > "$RUNNER_TEMP/$n.json"
+            python3 -B - "$n" <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          n=int(sys.argv[1])
+          a=json.loads((Path(os.environ['RUNNER_TEMP'])/f'{n}.json').read_bytes())
+          print(a['total'], a['grown'], a['new'])
+          assert a['total']==n and not a['grown'] and not a['new']
+          linux=json.loads(Path('tools/lint-linux.baseline.json').read_bytes())
+          print(linux['total'],len(linux['modules']))
+          assert linux['total']==sum(map(len,linux['modules'].values()))==(348 if n==918204 else 350)
+          assert set(linux['packages'])==set(linux['modules'])
+          assert ('QrStudioUI' in linux['modules'])==(n==918628)
+          PY
+            for tool in lint-skin-coverage lint-skin-branches lint-deps lint-portable; do
+              python3 -B "tools/$tool" --ci | tail -6
+            done
+            if test "$n" = 918204;then git switch --detach HEAD^;fi
+          done
