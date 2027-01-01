@@ -1,0 +1,18 @@
+--- a/packages/SettingsUI/Tests/SettingsUIAccountResetTests/QrStudio/QrStudioPictureTestCase.swift
++++ b/packages/SettingsUI/Tests/SettingsUIAccountResetTests/QrStudio/QrStudioPictureTestCase.swift
+@@ -2,12 +2,15 @@
+ #if DRAWS_PICTURES && canImport(LoomRenderer)
+ import LoomDesktop
+ import LoomRenderer
++import LoomUI
+ #endif
+ 
+ class QrStudioPictureTestCase: XCTestCase {
+     override func setUpWithError() throws {
+         try super.setUpWithError()
+         #if DRAWS_PICTURES
++        let previousSurface = LoomView.makeSurface
++        addTeardownBlock { LoomView.makeSurface = previousSurface }
+         DesktopStage.install()
+         #elseif SKIPS_PICTURES
+         throw XCTSkip("Nothing draws Loom documents in this process")

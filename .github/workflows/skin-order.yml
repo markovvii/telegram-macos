@@ -1,0 +1,130 @@
+name: Isolate skin menu failures after a QR picture
+on:
+  push:
+    branches: [codex/qa28-qr-skin-order-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: '5ae253f3a522ef8906611ef4fec3b026a17f2aa0'
+  CHANGE: 'b533820b88942f4664c6cf4b726907c47c4067be'
+  LOOM: 'f63fe52e321081d8c5cd2e1e84c387d66ac38df7'
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  NATIVE_RUN: '53140433387'
+  NATIVE_HEAD: 'b0309548d7b3ca066e5838bf27707029694e5fb3'
+  MATRIX_TEST: 'QrStudioCardPictureTests.testLargestCodePrintsEveryModule'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  swift:
+    name: ${{ matrix.suite }} / ${{ matrix.side }} on the current base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: SettingsUI, side: after}
+    env:
+      KIND: full
+      SOURCE: ${{ matrix.side == 'before' && '5ae253f3a522ef8906611ef4fec3b026a17f2aa0' || 'b533820b88942f4664c6cf4b726907c47c4067be' }}
+      SUITE: ${{ matrix.suite }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Check that the old name is gone and identify the 177 by 177 XCTest
+        if: matrix.side == 'after'
+        run: python3 -Bu checks/recheck.py source
+      - name: Verify the production packages against the latest known revision
+        run: python3 -Bu checks/skin-stage.py verify
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Confirm the source and artifact of the paired native build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN"
+          test "$(gh api "$endpoint" --jq .head_sha)" = "$NATIVE_HEAD"
+          test "$(gh api "$endpoint" --jq .head_branch)" = codex/qa28-qr-tests-jan01
+          gh api "$endpoint/artifacts" --jq '.artifacts[] | select(.name=="native-libraries" and .expired==false) | [.id,.digest,.size_in_bytes] | @tsv' > logs/native-source
+          test -s logs/native-source
+          cat logs/native-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-libraries
+          run-id: ${{ env.NATIVE_RUN }}
+          github-token: ${{ github.token }}
+          path: .
+      - name: Check native inputs and the inherited PlatformServices update
+        run: |
+          set -euo pipefail
+          zstd -dc native.tar.zst | tar -xf -
+          python3 -Bu checks/qr_native.py validate
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd app/core-xprojects/calls/build/x64/lib && sha256sum -c ../SHA256SUMS)
+          df -h .
+      - name: Build every test without changes
+        id: built
+        run: python3 -Bu checks/resilient.py build
+      - name: Test every skin case alone
+        run: python3 -Bu checks/skin-stage.py plain
+      - name: Test the same cases after one QR picture in the same process
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        run: python3 -Bu checks/skin-stage.py mixed
+      - name: Save reusable unmodified Swift test objects if the archive fits
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        continue-on-error: true
+        id: cache
+        run: bash checks/save-settings.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: "!cancelled() && steps.cache.outputs.available == 'yes'"
+        continue-on-error: true
+        with:
+          name: settings-swift-build
+          path: settings-cache/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Restore only the test surface when each QR picture case ends
+        id: patched
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        run: python3 -Bu checks/skin-stage.py fix
+      - name: Compare one QR picture and all skin cases in their original order
+        if: "!cancelled() && steps.patched.outcome == 'success'"
+        run: python3 -Bu checks/skin-stage.py check
+      - name: Retain every remaining package test and resume after any process crash
+        if: "!cancelled() && steps.patched.outcome == 'success'"
+        run: python3 -Bu checks/skin-stage.py full
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: settings-order-tests
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
