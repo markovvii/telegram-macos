@@ -1,0 +1,80 @@
+name: Compare player clocks and output on macOS with the portable host configuration
+on:
+  push:
+    branches: [codex/qa28-player-mac-part1-v2-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  ORIGINAL: 'd0fe03c655c556801a6fdcc7ea67701da1452801'
+  SOURCE: '723ba6061265e6616340cca0c78218954cd763fc'
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  LOOM: '4fe3b9e6b72973748f06be3949e0a071dd895cbb'
+  KIND: full
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '3'
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    name: Compare both Swift players on macOS with one staged engine
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: macos-26
+    timeout-minutes: 145
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.ORIGINAL }}
+          path: original
+          persist-credentials: false
+      - name: Require macOS arm64, validate both players and provision pinned tools
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          test "$(git -C app rev-parse HEAD)" = "$SOURCE"
+          test "$(git -C original rev-parse HEAD)" = "$ORIGINAL"
+          test "$(git -C app rev-parse HEAD:packages/MediaPlayerCore)" = '484199804e6769c9c473ce60c7fa6c04ecdf980d'
+          test "$(git -C app rev-parse HEAD:rust)" = 'f6ca8aee680ff9f42306c321d0e6364cc92448f3'
+          for path in tools/engine scripts/flatc scripts/prepare-lean-sync-core.py core-xprojects submodules packages/TelegramHost packages/Loom; do
+            test "$(git -C original rev-parse HEAD:"$path")" = "$(git -C app rev-parse HEAD:"$path")"
+          done
+          rustup default stable
+          sw_vers
+          xcodebuild -version
+          swift --version
+          df -h .
+          python3 -B - <<'PY'
+          import runpy
+          lean=runpy.run_path("app/scripts/prepare-lean-sync-core.py")
+          assert lean["VERSION"]=="4.36.0" and (lean["lean_toolchain"]()/"bin/lean").is_file()
+          PY
+      - name: Stage shared engine and public iOS revision
+        run: bash checks/setup.sh pin
+      - name: Compile once per modified module and run the clock, seek and renderer cases
+        run: python3 -Bu checks/mac_probe.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: player-macos
+          path: logs/
+          retention-days: 5
+          if-no-files-found: warn
