@@ -1,0 +1,44 @@
+name: Compare decoded player against recorded Swift replies
+on:
+  push:
+    branches: [codex/qa28-clock-main-jan01]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Materialize just the player crate
+        run: |
+          set -euo pipefail
+          python3 -B assemble.py
+          rustc --version
+          cargo --version
+          cd playback
+          cargo test --offline --release --no-fail-fast
+      - name: Format and check
+        if: always()
+        run: |
+          set -euo pipefail
+          cd playback
+          cargo fmt
+          cargo clippy --all-targets --offline --message-format short
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: player-source-${{ runner.os }}
+          path: |
+            playback/src/decoded.rs
+            playback/src/decoded/
+          retention-days: 2
