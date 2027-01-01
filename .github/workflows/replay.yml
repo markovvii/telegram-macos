@@ -1,0 +1,134 @@
+name: Verify wallpaper editing and image import in release samples
+on:
+  push:
+    branches: [codex/qa28-wp-replay-jan01-p842-b-before]
+permissions:
+  contents: read
+  actions: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  wallpaper:
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    name: Wallpaper ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {"target": "before", "side": "before", "SOURCE_RUN": "53187657850", "SOURCE_JOB": "164705504427", "PRODUCER_SHA": "9a0409880e1ad88a926132edcfb5ed055c9f8f94", "SOURCE": "a48ed7b69d4e5c42ba5df007f7db48fc3493a611", "ARTIFACT_ID": "18425444598", "ARTIFACT_SHA": "f5460444a25270e8d65e304cd075a1476f8f18763388b0bf1aaa1ef58e893dc9", "TELEGRAM_SHA": "9bc8a9694ed3d4b53d728e7941d12f099f5b91fb448252380bb2f087384a4788"}
+    env:
+      SOURCE_RUN: ${{ matrix.SOURCE_RUN }}
+      SOURCE_JOB: ${{ matrix.SOURCE_JOB }}
+      PRODUCER_SHA: ${{ matrix.PRODUCER_SHA }}
+      SOURCE: ${{ matrix.SOURCE }}
+      ARTIFACT_ID: ${{ matrix.ARTIFACT_ID }}
+      ARTIFACT_SHA: ${{ matrix.ARTIFACT_SHA }}
+      TELEGRAM_SHA: ${{ matrix.TELEGRAM_SHA }}
+      ARCHIVE: ${{ matrix.side }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - name: Verify the producer and fetch only the four synthetic fixture inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/actions/runs/$SOURCE_RUN" --jq '[.head_sha,.event,.path]|join(" ")')" = "$PRODUCER_SHA push .github/workflows/clean.yml"
+          test "$(gh api "$api/actions/jobs/$SOURCE_JOB" --jq '[.run_id,.head_sha,.name,.conclusion]|join(" ")')" = "$SOURCE_RUN $PRODUCER_SHA Telegram $ARCHIVE success"
+          test "$(gh api "$api/actions/artifacts/$ARTIFACT_ID" --jq '[.workflow_run.id,.workflow_run.head_sha,.name,.expired,.digest]|join(" ")')" = "$SOURCE_RUN $PRODUCER_SHA clean-$ARCHIVE-telegram false sha256:$ARTIFACT_SHA"
+          mkdir -p app/tools/stress-chat
+          for name in launcher.py fixtures.py history.json content.json; do
+            gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/tools/stress-chat/$name?ref=$SOURCE" > "app/tools/stress-chat/$name"
+          done
+          mkdir -p "$RUNNER_TEMP/proof"
+          printf '%s\n' "$SOURCE" "$PRODUCER_SHA" "$SOURCE_RUN" "$SOURCE_JOB" "$ARTIFACT_ID" "$ARTIFACT_SHA" "$TELEGRAM_SHA" > "$RUNNER_TEMP/proof/revisions"
+      - name: Install runtime dependencies for X11 and AT-SPI
+        timeout-minutes: 9
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -qy --no-install-recommends \
+            python3-xlib python3-pil python3-psutil python3-gi libvulkan1 libgl1-mesa-dri libxcb-present0 \
+            libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-0 xvfb xauth xdotool xclip \
+            gsettings-desktop-schemas openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 \
+            fonts-dejavu-core mesa-vulkan-drivers libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libxcb1-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev \
+            libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev \
+            libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux x11-xserver-utils x11-utils unzip zenity
+          command -v zenity
+          dpkg-query -W zenity
+          command -v kdialog || true
+          /usr/bin/python3 -B - <<'PYTHON'
+          import sys, pathlib, gi, Xlib, PIL, psutil
+          sys.path.insert(0,str(pathlib.Path("checks").resolve()))
+          import Session, Wallpaper, Photo, Boundary, RunSuite
+          gi.require_version('Atspi', '2.0')
+          from gi.repository import Atspi, Gio, GLib
+          Session.load_tools(pathlib.Path("app").resolve())
+          PYTHON
+      - name: Verify and unpack the finished sample-account release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP"
+          options=()
+          if gh api --help | grep -q -- '--allow-escape-sequences'; then options+=(--allow-escape-sequences); fi
+          gh api "${options[@]}" "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > "$tmp/bundle.zip"
+          echo "$ARTIFACT_SHA  $tmp/bundle.zip" | sha256sum --check
+          test "$(unzip -Z -1 "$tmp/bundle.zip")" = "$ARCHIVE.tar.zst"
+          mkdir "$tmp/bundle"
+          unzip -p "$tmp/bundle.zip" "$ARCHIVE.tar.zst" | zstd -dc | tar -C "$tmp/bundle" -xf -
+          echo "$TELEGRAM_SHA  $tmp/bundle/Telegram" | sha256sum --check
+          test -x "$tmp/bundle/Telegram"
+          (cd "$tmp/bundle" && sha256sum Telegram libloom_gpui.so ImageDecodeService) | tee "$tmp/proof/binaries.sha256"
+          rm "$tmp/bundle.zip"
+      - name: Exercise gradients, real photo selection, blur and import limits
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP"
+          mkdir -m700 "$tmp/empty"
+          timeout 2600 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$tmp/empty" XDG_RUNTIME_DIR="$tmp/empty" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+            PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/RunSuite.py" \
+            "$PWD/app" "$tmp/bundle/Telegram" "$tmp/proof/window"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-${{ matrix.target }}-summary
+          path: |
+            ${{ runner.temp }}/proof/revisions
+            ${{ runner.temp }}/proof/binaries.sha256
+            ${{ runner.temp }}/proof/window/summary.json
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-${{ matrix.target }}-gradient
+          path: ${{ runner.temp }}/proof/window/gradient
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-${{ matrix.target }}-photo
+          path: ${{ runner.temp }}/proof/window/photo
+          if-no-files-found: error
+          retention-days: 2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: wallpaper-${{ matrix.target }}-limits
+          path: ${{ runner.temp }}/proof/window/limits
+          if-no-files-found: error
+          retention-days: 2
