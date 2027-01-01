@@ -1,0 +1,50 @@
+name: Compare decoded player against recorded Swift replies
+on:
+  push:
+    branches: [codex/qa28-clock-rules-d-jan01]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: bc93d2d527bce53af48d392c3fb7ab5bc95bb727
+          persist-credentials: false
+          sparse-checkout: |
+            rust/chunk-playback
+          sparse-checkout-cone-mode: false
+      - name: Materialize just the player crate
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "bc93d2d527bce53af48d392c3fb7ab5bc95bb727"
+          cp -R rust/chunk-playback playback
+          rustc --version
+          cargo --version
+          cd playback
+          cargo test --offline --release --no-fail-fast
+      - name: Format and check
+        if: always()
+        run: |
+          set -euo pipefail
+          cd playback
+          cargo fmt --check
+          cargo clippy --all-targets --offline --message-format short -- -D warnings
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: player-source-${{ runner.os }}
+          path: |
+            playback/src/decoded.rs
+            playback/src/decoded/
+          retention-days: 2
