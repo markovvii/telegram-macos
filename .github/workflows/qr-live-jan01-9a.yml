@@ -1,0 +1,299 @@
+name: QR Studio states in the two saved Linux apps
+on:
+  push:
+    branches: [codex/qa28-qr-live-jan01-9a]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: d15d278b167475923ecc80e9efc59701ad5323a5
+  AFTER: 82b16ec8c4a96614da4c384a095f978ec1b29e36
+  SAVED_AFTER: 7ff8f8dbd602bafc27c4d3645ce4677899713ce2
+  IOS: ddab7481048eeec8411ffd583d2d51854ec76842
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  LOOM_HOST_AVX2: '0'
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.AFTER }}
+          path: candidate
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        timeout-minutes: 15
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends xclip python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils zbar-tools libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev
+          rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Check the sample and window tooling
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          (
+            cd checks
+            sha256sum --check <<'HASHES'
+          c8d37381e9283eaeb830797354640c73ca93bbed49b0e07a6175fc678c82eea1  FinalFixture.py
+          2f6b24915e3fe2c0f3b2f04f486e9ad1363f77d7c15159b460c53d98e39e8c9b  FinalCompare.py
+          9602a858a9ccdc2067aaffa3ce22854d3818c94d139beec1ec78fabc36ecaf1c  Session.py
+          503a8dfe1836cb34b579ff5ed3cf4c0059375ef0aabda0f4e77cf58f40be0f74  Access.py
+          c1c58127648cf85d11883790933745f22a7899149795825634da3dae155e85e7  ProofTool.sh
+          c23cc314c2cac91c1d7d49a73f42d5466d07ef59d0c9919acda2cb0226693272  Transition.sh
+          b125a933686ae0935764fd1743da11f125f51a5d4dc3a3b8cc28d2f0ac980300  TransitionPage.py
+          b8a61962f38c4d3e3f4bc8db085370545a3147acf69a0250453a0b63aaf008ac  TransitionDriver.py
+          994123280043a418de3691cb3d7b29aedd4709b7f012b8ec7c644a8dbc8e4103  TransitionRead.py
+          3527ddae6d3c7e701a420707b475cfdb1f0d0e2610691033687c54c240bda7ef  LargeCode.py
+          2bd793ab80578b23033d308f5fd0d827c08b8110b618e3bdb10ffc2dfccb2232  ProofPage.py
+          5ddd089fccfc850016c9a91406faca8de2b6b356bb8d7d62fdbd37f52355d54f  ProofScreens.sh
+          d133a2ad071f00161951180844ddde25025cbf4b59ad86e2fae71c5b2f2ad354  ReleaseTiming.py
+          485179b17b995dffdacc606e9ee86ac74089825a2e66a7d4124e81863e9c0c9e  LiveCases.py
+          c9cf31f114ef7ad97648d16a7caca2dbcaabb7341ab6582bf276e1dc6bad5d1c  LiveRead.py
+          9c0d4a268117aa6f64c301651420a626d6afb6786faa4aa3fe9eff7224092d3f  Restore9756.py
+          cad53a74d6bfea4fcc875783ed4d1565217b7eb71989cc8af6ced72079631950  Restore9756.patch
+          dd196395c964644abbfa0ffadef0de7ced35b0506b144d705ece3f358b346e43  Reference.sh
+          HASHES
+            for f in *.sh; do bash -n "$f"; done
+          )
+          /usr/bin/python3 -B -c "compile(open('checks/FinalFixture.py').read(),'f','exec')"
+          for command in Xvfb xvfb-run xauth xdotool xprop openbox xclip zbarimg dbus-run-session unshare zstd; do
+            command -v "$command"
+          done
+          ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/encoders"
+          for encoder in libx264 libvpx-vp9 libwebp libopus aac; do grep -q " $encoder " "$RUNNER_TEMP/encoders"; done
+          /usr/bin/python3 -B - <<'PY'
+          import sys
+          from pathlib import Path
+          import gi, psutil, PIL, Xlib
+          gi.require_version("Atspi", "2.0")
+          from gi.repository import Atspi, Gio, GLib
+          from Xlib.ext import damage
+          checks = Path("checks").resolve()
+          sys.path.insert(0, str(checks))
+          import Access, Session, LiveCases, TransitionDriver, TransitionRead, LiveRead, FinalCompare
+          assert all(Path(m.__file__).parent == checks for m in (Access, Session, LiveCases, TransitionDriver, TransitionRead, LiveRead, FinalCompare))
+          source = Path("app").resolve()
+          launcher = Session.load_tools(source)
+          assert Path(launcher.__file__).parent == Path(launcher.fixtures.__file__).parent == source/"tools/stress-chat"
+          PY
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+      - name: Confirm the original release workflow and the saved build after the move
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/53142606265"
+          test "$(gh api "$endpoint" --jq .head_sha)" = "6576fc73b3b20f5615624635ead2b25a95833d69"
+          test "$(gh api "$endpoint" --jq .head_branch)" = codex/qa28-qr-export-jan01-2
+          for side in after; do
+            count=$(gh api "$endpoint/artifacts" --jq "[.artifacts[] | select(.name==\"export-$side-telegram\" and .expired==false)] | length")
+            test "$count" = 1
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: '53142606265'
+          github-token: ${{ github.token }}
+          pattern: export-after-telegram
+          merge-multiple: true
+          path: saved
+      - name: Unpack build after the move
+        run: |
+          for side in after; do
+            mkdir -p "$RUNNER_TEMP/$side"
+            zstd -dc "saved/$side.tar.zst" | tar -C "$RUNNER_TEMP/$side" -xf -
+            test -x "$RUNNER_TEMP/$side/Telegram"
+          done
+          rm -rf saved
+      - name: Record release hashes and check shared compiler inputs
+        run: |
+          set -euo pipefail
+          for side in after; do
+            (cd "$RUNNER_TEMP/$side"; sha256sum Telegram libloom_gpui.so)
+          done
+          test "$(git -C app rev-parse HEAD)" = "$BEFORE"
+          test "$(git -C candidate rev-parse HEAD)" = "$AFTER"
+          test "$(git -C app/packages/Loom rev-parse HEAD)" = "$(git -C candidate rev-parse HEAD:packages/Loom)"
+          test "$(git -C app rev-parse HEAD:rust/app)" = a924a460698018623c4cec018550cd34171bd5fc
+          test "$(git -C candidate rev-parse HEAD:rust/app)" = 6222f1d125048f8ed63312b9497d980448710734
+          for path in rust/qr-writer packages/FoundationUtils/Sources/FoundationUtils/QRCodeEncoder.swift packages/LoomTelegram/Sources/loom-screens packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json; do
+            test "$(git -C app rev-parse HEAD:$path)" = "$(git -C candidate rev-parse HEAD:$path)"
+          done
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Build only the Loom document compiler
+        id: compiler
+        run: bash checks/ProofTool.sh
+      - name: Observe the real QR page from pending contact to valid code
+        run: bash checks/Transition.sh
+      - name: Remove raw files from the contact report
+        if: always() && !cancelled()
+        run: |
+          if test -d "$RUNNER_TEMP/transition"; then find "$RUNNER_TEMP/transition" -name '*.raw' -delete; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-summary
+          path: |
+            ${{ runner.temp }}/transition/summary.json
+            ${{ runner.temp }}/transition/provenance
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-share
+          path: ${{ runner.temp }}/transition/*-share
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-saveImage
+          path: ${{ runner.temp }}/transition/*-saveImage
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-copyImage
+          path: ${{ runner.temp }}/transition/*-copyImage
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-copyLink
+          path: ${{ runner.temp }}/transition/*-copyLink
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-large
+          path: ${{ runner.temp }}/transition/*-large
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-contact-longlink
+          path: ${{ runner.temp }}/transition/*-longlink
+          if-no-files-found: warn
+          retention-days: 5
+      - name: Confirm the saved release before the move
+        id: baseline
+        if: always() && !cancelled() && steps.compiler.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/53142606265"
+          test "$(gh api "$endpoint" --jq .head_sha)" = "6576fc73b3b20f5615624635ead2b25a95833d69"
+          test "$(gh api "$endpoint" --jq .head_branch)" = codex/qa28-qr-export-jan01-2
+          for i in {1..100}; do
+            count=$(gh api "$endpoint/artifacts" --jq '[.artifacts[] | select(.name=="export-before-telegram" and .expired==false)] | length')
+            if test "$count" = 1; then break; fi
+            test "$(gh api "$endpoint" --jq .status)" != completed
+            sleep 30
+          done
+          test "$count" = 1
+      - uses: actions/download-artifact@v4
+        id: earlier
+        if: always() && !cancelled() && steps.baseline.outcome == 'success'
+        with:
+          run-id: '53142606265'
+          github-token: ${{ github.token }}
+          pattern: export-before-telegram
+          merge-multiple: true
+          path: saved-before
+      - name: Unpack build before the move
+        id: unpack
+        if: always() && !cancelled() && steps.earlier.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/before"
+          zstd -dc saved-before/before.tar.zst | tar -C "$RUNNER_TEMP/before" -xf -
+          test -x "$RUNNER_TEMP/before/Telegram"
+          (cd "$RUNNER_TEMP/before"; sha256sum Telegram libloom_gpui.so)
+          rm -rf saved-before
+      - name: Replay each state on both release binaries
+        if: always() && !cancelled() && steps.unpack.outcome == 'success'
+        run: bash checks/ProofScreens.sh
+      - name: Keep the presentation captures small
+        if: always() && !cancelled()
+        run: |
+          if test -d "$RUNNER_TEMP/proof"; then find "$RUNNER_TEMP/proof" -name '*.raw' -delete; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-live-summary
+          path: ${{ runner.temp }}/proof/summary
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-live-empty
+          path: ${{ runner.temp }}/proof/empty
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-live-edges
+          path: ${{ runner.temp }}/proof/edges
+          if-no-files-found: warn
+          retention-days: 5
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-live-waves
+          path: ${{ runner.temp }}/proof/waves
+          if-no-files-found: warn
+          retention-days: 5
+      - name: Time the same two long inputs in the earlier release
+        if: always() && !cancelled() && steps.unpack.outcome == 'success'
+        run: bash checks/Reference.sh
+      - name: Remove raw files from the earlier release report
+        if: always() && !cancelled()
+        run: |
+          if test -d "$RUNNER_TEMP/reference"; then find "$RUNNER_TEMP/reference" -name '*.raw' -delete; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-reference
+          path: ${{ runner.temp }}/reference
+          retention-days: 7
+          if-no-files-found: warn
