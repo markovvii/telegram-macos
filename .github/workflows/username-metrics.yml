@@ -1,0 +1,183 @@
+name: Compare the two username tests with fixed and native text metrics
+on:
+  push:
+    branches: [codex/qa28-qr-username-native-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  BASE: '5ae253f3a522ef8906611ef4fec3b026a17f2aa0'
+  CHANGE: '82b16ec8c4a96614da4c384a095f978ec1b29e36'
+  LOOM: 'f63fe52e321081d8c5cd2e1e84c387d66ac38df7'
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '4'
+  CARGO_NET_RETRY: '3'
+  CARGO_HTTP_TIMEOUT: '60'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  CARGO_TERM_COLOR: never
+  CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
+  GIT_TERMINAL_PROMPT: '0'
+  PYTHONDONTWRITEBYTECODE: '1'
+defaults:
+  run:
+    shell: bash
+jobs:
+  profiles:
+    name: Export the original Linux profile / ${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [before, after]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      KIND: pages
+      SIDE: ${{ matrix.side }}
+      SOURCE: ${{ matrix.side == 'before' && '5ae253f3a522ef8906611ef4fec3b026a17f2aa0' || '82b16ec8c4a96614da4c384a095f978ec1b29e36' }}
+      LOOM_SWIFT_FLAGS: -j 4
+      LOOM_HOST_AVX2: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Export through the original wrapper and record both fixed failures
+        working-directory: app
+        run: python3 -Bu ../checks/username-metrics.py linux "$SIDE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: username-profile-${{ matrix.side }}
+          path: logs/
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 3
+  mac:
+    name: Compare stock loom-tools and loomc in one macOS environment
+    runs-on: macos-26-intel
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.BASE }}
+          path: app
+          persist-credentials: false
+      - name: Check both immutable inputs and the Loom engine
+        timeout-minutes: 12
+        working-directory: app
+        run: |
+          set -euo pipefail
+          mkdir -p ../logs
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git config --global http.version HTTP/1.1
+          git fetch --no-tags --depth=1 https://github.com/markovvii/telegram-macos.git "$CHANGE"
+          test "$(git rev-parse FETCH_HEAD)" = "$CHANGE"
+          git diff --exit-code "$BASE" "$CHANGE" -- tools/loom packages/Loom
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$LOOM"
+          df -h .
+      - name: Set up Rust and locate Metal tools
+        timeout-minutes: 16
+        working-directory: app
+        run: |
+          set -euo pipefail
+          rustup set profile minimal
+          rustup default stable
+          rustup update stable --no-self-update
+          { sw_vers; uname -m; xcodebuild -version; rustc --version; cargo --version; } | tee ../logs/toolchain.txt
+          xcrun -f metal || xcodebuild -downloadComponent MetalToolchain
+          xcrun -f metal
+      - name: Build the native Rust tool without the Swift CLI
+        id: host
+        timeout-minutes: 125
+        working-directory: app
+        run: |
+          set -euo pipefail
+          manifest=packages/Loom/Devkit/gpui/Cargo.toml
+          cargo fetch --locked --manifest-path "$manifest" --target "$(rustc --print host-tuple)"
+          cargo build --locked --offline --release -j 4 --manifest-path "$manifest" --target-dir "$RUNNER_TEMP/desktop" --features desktop-tools --bin loom-tools
+          test -x "$RUNNER_TEMP/desktop/release/loom-tools"
+          df -h .
+      - name: Build the fixed Rust control on the same Mac
+        id: control
+        timeout-minutes: 40
+        working-directory: app
+        run: |
+          set -euo pipefail
+          manifest=packages/Loom/rust/cli/Cargo.toml
+          cargo fetch --locked --manifest-path "$manifest" --target "$(rustc --print host-tuple)"
+          cargo build --locked --offline --release -j 4 --manifest-path "$manifest" --target-dir "$RUNNER_TEMP/desktop" --bin loomc
+          test -x "$RUNNER_TEMP/desktop/release/loomc"
+      - name: Wait for this run's original profiles
+        if: "!cancelled() && steps.host.outcome == 'success'"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          for i in {1..125}; do
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '[.artifacts[]|select(.name=="username-profile-before" or .name=="username-profile-after")]|length')
+            if [[ "$count" = 2 ]]; then exit 0; fi
+            sleep 20
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        id: loaded
+        if: "!cancelled() && steps.host.outcome == 'success'"
+        with:
+          pattern: username-profile-*
+          path: profiles
+      - name: Measure both pages using native fonts on macOS
+        if: "!cancelled() && steps.loaded.outcome == 'success'"
+        working-directory: app
+        run: |
+          set -euo pipefail
+          status=0
+          python3 -Bu ../checks/username-metrics.py native before || status=1
+          git switch --detach "$CHANGE"
+          python3 -Bu ../checks/username-metrics.py native after || status=1
+          exit "$status"
+      - name: Reproduce the fixed measurements on exactly the same host
+        if: "!cancelled() && steps.loaded.outcome == 'success' && steps.control.outcome == 'success'"
+        working-directory: app
+        run: |
+          set -euo pipefail
+          status=0
+          git switch --detach "$BASE"
+          python3 -Bu ../checks/username-metrics.py fixed before || status=1
+          git switch --detach "$CHANGE"
+          python3 -Bu ../checks/username-metrics.py fixed after || status=1
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: username-metrics-on-macos
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
