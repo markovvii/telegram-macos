@@ -1,0 +1,86 @@
+name: Tests of the QR package move
+on:
+  push:
+    branches: [codex/qa28-qr-package-4]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 17c7768e36358dab0df66ca1053abfc3c16903b8
+  BASE: 3796db790b28ed898befa40ee086f7714de4c5d5
+  ENGINE: f1bed1d645fa71076457f1798416957dc606847e
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_INCREMENTAL: 0
+  LOOM_HOST_AVX2: 0
+  LOOM_SWIFT_FLAGS: -j 4
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+          test "$(git -C packages/Loom rev-parse HEAD)" = "$ENGINE"
+          git submodule update --init --depth 1 -- tools/agent-harness || true
+      - name: Ubuntu build and window dependencies
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          for i in 1 2 3; do sudo timeout 180 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update && break; done
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends libcurl4-openssl-dev libssl-dev libzstd-dev libicu-dev libxml2-dev libvulkan1 libwebkit2gtk-4.1-dev xvfb xauth xdotool imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi python3-pil fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          pkg-config --modversion libcurl
+          test -e /usr/lib/x86_64-linux-gnu/libcurl.so
+          timeout 300 rustup default stable
+          rustc --version && cargo --version
+          if swift --version | grep -Eq 'Swift version 6\.[4-9]'; then echo 'SYSTEM_SWIFT=yes' >> "$GITHUB_ENV"; fi
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Tests and rules before, with the code and with the button
+        working-directory: app
+        shell: bash
+        run: |
+          set +e -uo pipefail
+          out="$RUNNER_TEMP/driver"; mkdir -p "$out"; bad=0
+          look() {
+            for t in qr.studio qr.wave qr.username qr.ink qr.motion qr.ash qr.sweep qr.code qr.card qr.gift; do
+              bash tools/loom/loom test "$t" > "$out/$1-$t.log" 2>&1 || true
+              echo "$1 $t: $(grep -hE '[0-9]+ passed' "$out/$1-$t.log" | tr '\n' ' ')"
+              grep -E 'test\.loom:[0-9]+ |error:' "$out/$1-$t.log" | grep -v 'no answer given' | sed 's|.*/Loom/||' | cut -c1-300 | head -25
+            done
+            for d in qr.studio qr.export qr.card qr.code; do bash tools/loom/loom check packages/SettingsUI/Sources/SettingsUI/Loom/$d.loom > "$out/$1-check-$d.log" 2>&1; echo "$1 check $d $?"; tail -5 "$out/$1-check-$d.log" | cut -c1-300; done
+            for lint in lint-skin-coverage lint-skin-branches lint-libraries lint-loom-check lint-swift-size lint-deps lint-postbox lint-portable lint-platform-gates lint-screen-registrations lint-linux lint-native-ui; do
+              python3 -B tools/$lint --ci > "$out/$1-$lint.log" 2>&1; code=$?
+              echo "$1 $lint $code"; [ $code = 0 ] || head -30 "$out/$1-$lint.log" | cut -c1-300
+            done
+          }
+          look move
+          python3 -B tools/lint-swift-size --json > "$out/size.json" 2>&1; head -c 600 "$out/size.json"
+          (cd tools/tests && python3 -B -m unittest test_linux_parsers test_linux_packages 2>&1 | grep -E "^(FAIL|ERROR|Ran|OK|FAILED|AssertionError)" | cut -c1-200)
+          exit $bad
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-package
+          path: ${{ runner.temp }}/driver/
+          retention-days: 3
