@@ -1,0 +1,78 @@
+name: Check player package before sending
+on:
+  push:
+    branches: [codex/qa28-clock-part1-b-jan01]
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  SOURCE: d0fe03c655c556801a6fdcc7ea67701da1452801
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 37
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: d0fe03c655c556801a6fdcc7ea67701da1452801
+          path: app
+          persist-credentials: false
+      - name: Apply exact change on a complete client tree
+        working-directory: app
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          python3 -B ../checks/apply.py
+          git diff --cached --stat
+          git diff --cached --check
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          git -C packages/Loom rev-parse HEAD
+      - name: Source and skin checks
+        working-directory: app
+        run: |
+          set -euo pipefail
+          git worktree add --quiet --detach ../control "$SOURCE"
+          for pkg in packages/Loom tools/agent-harness;do
+            rmdir ../control/"$pkg"
+            git -C "$pkg" worktree add --quiet --detach "$GITHUB_WORKSPACE/control/$pkg" HEAD
+          done
+          for lint in lint-deps lint-platform-gates lint-platform lint-portable; do
+            if test -f tools/$lint; then
+              echo "compare $lint"
+              u=0; v=0
+              (cd ../control && python3 -B tools/$lint --ci) > "$RUNNER_TEMP/old" 2>&1 || u=$?
+              python3 -B tools/$lint --ci > "$RUNNER_TEMP/new" 2>&1 || v=$?
+              echo "$lint before $u after $v"
+              awk '/New violations/{p=1} /^Warnings/{p=0} p && /^  \[/{print}' "$RUNNER_TEMP/old" | sort > "$RUNNER_TEMP/old-findings"
+              awk '/New violations/{p=1} /^Warnings/{p=0} p && /^  \[/{print}' "$RUNNER_TEMP/new" | sort > "$RUNNER_TEMP/new-findings"
+              diff -u "$RUNNER_TEMP/old" "$RUNNER_TEMP/new" |head -44 || true
+              cat "$RUNNER_TEMP/new-findings"
+              if test "$v" != 0;then
+                test "$v" = "$u";test -s "$RUNNER_TEMP/old-findings"
+                comm -13 "$RUNNER_TEMP/old-findings" "$RUNNER_TEMP/new-findings" > "$RUNNER_TEMP/extra"
+                test ! -s "$RUNNER_TEMP/extra"
+              fi
+            fi
+          done
+          for lint in lint-skin-coverage lint-skin-branches lint-swift-size lint-screen-registrations; do
+            echo "running $lint"
+            python3 -B tools/$lint --ci
+          done
+      - name: Test decoded playback in the workspace
+        if: always()
+        working-directory: app/rust
+        run: |
+          set -euo pipefail
+          rustc --version
+          git diff --stat
+          cargo fmt --check -p telegram-chunk-playback
+          cargo test --release -p telegram-chunk-playback
+          cargo clippy -p telegram-chunk-playback --release --all-targets -- -D warnings
+          rustfmt --edition 2024 --check app/src/media_player.rs || true
+          CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p telegram-rust --lib
