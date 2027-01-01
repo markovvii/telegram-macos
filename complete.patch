@@ -1,0 +1,190 @@
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.banners.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.banners.loom
+index d87e72bcf..49231fd68 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.banners.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.banners.loom
+@@ -12,7 +12,7 @@ func bannerTitle(d) {
+ }
+ 
+ func bannerInfo(d) {
+-    let base = ["size": 13, "color": "grayText"]
++    let base = ["size": 13, "color": "secondary"]
+     return d.kind == "frozen" ? map(markdown.spans(d.info, ["base": base, "bold": ["weight": "medium"], "link": ["color": "accent"]]), s => [...s, "link": nil])
+         : entities.spans(d.info, d.infoEntities, ["base": base, "inert": true])
+ }
+@@ -70,7 +70,7 @@ func auctionNotice(active, now, width) {
+     let gifts = filter(slice(active, max(0, count(active) - 3), count(active)), a => a.sticker != nil)
+     let icons = map(gifts, a => ["text": "🤡", "emoji": a.sticker, "size": 13, "weight": "regular"])
+     let headline = bannerLine(icons + [["text": "  " + title, "size": 14, "weight": "medium"]], width - 40, 0)
+-    let info = bannerLine([["text": status, "size": 13, "color": outbid == 0 ? "grayText" : "red"]], width - 40, 0)
++    let info = bannerLine([["text": status, "size": 13, "color": outbid == 0 ? "secondary" : "red"]], width - 40, 0)
+     let button = bannerLine([["text": l10n("Chat.Service.Gift.View"), "size": 13, "weight": "medium", "color": "accentText"]], width, 1)
+     return ["kind": "notice", "title": headline.spans, "info": info.spans, "titleHeight": headline.height,
+             "label": title, "auctionStatusValue": status, "auctionButton": button, "height": headline.height + info.height + 14]
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.list.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.list.loom
+index 9349335ef..cb7c3b0c0 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.list.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.list.loom
+@@ -1270,7 +1270,7 @@ func sessionCaption(label, width, size, weight, ink) {
+ func sessionLayout(labels, width, scale) {
+     let available = max(1, width - 40)
+     let title = sessionCaption(labels.title, available, 14, "medium", "text")
+-    let info = sessionCaption(labels.info, available, 13, "regular", "grayText")
++    let info = sessionCaption(labels.info, available, 13, "regular", "secondary")
+     let card = width - 10
+     let half = card / 2
+     let buttonWidth = max(1, floor(half - 16))
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.shell.test.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.shell.test.loom
+index 63cf39858..803a0a6de 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.shell.test.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/chatlist.shell.test.loom
+@@ -583,7 +583,7 @@ test "balance and folder captions measure with their own insets" {
+ test "auction notice respects start time ranking and the last three gifts" {
+     handle("auctionNotice", args: [[["start": 110, "perRound": 2, "place": 2, "sticker": "sticker:1"]], 100, 360])
+     expect(decision.label == "Upcoming Auction")
+-    expect(decision.info[0].color == "grayText")
++    expect(decision.info[0].color == "secondary")
+     expect(decision.title[0].weight == "regular")
+     expect(decision.title[0].size == 13)
+     handle("auctionNotice", args: [[["sticker": "sticker:1"], ["sticker": "sticker:2", "place": 1, "perRound": 1], ["sticker": "sticker:3"], ["sticker": "sticker:4"]], 100, 360])
+diff --git a/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom b/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom
+index ef3b62a52..6666f08d9 100644
+--- a/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom
++++ b/packages/ChatListUI/Sources/ChatListUI/Loom/contacts.list.loom
+@@ -23,7 +23,7 @@ state visible = false
+ state openOnPress = false
+ state byName = false from settings.get("contacts.by_name")
+ state directory = nil from contacts.directory(visible || !data.ready)
+-state colors = [] from theme.components(["grayText", "accent"])
++state colors = [] from theme.components([.secondary, .accent])
+ state data = ["ready": false, "items": []]
+ state now = 0 from time.now(60000, visible && data.ready)
+ state loaded = nil
+diff --git a/packages/ChatUI/Sources/ChatUI/Loom/chat.history.similar.loom b/packages/ChatUI/Sources/ChatUI/Loom/chat.history.similar.loom
+index 1cbf0625c..461852db5 100644
+--- a/packages/ChatUI/Sources/ChatUI/Loom/chat.history.similar.loom
++++ b/packages/ChatUI/Sources/ChatUI/Loom/chat.history.similar.loom
+@@ -29,7 +29,7 @@ component SimilarChannelTile(s, k, id, image, title, count, icon) {
+         ZStack(alignment: .bottom) {
+             Avatar(image: image, size: similarAvatar, shape: "circle").opacity(icon == "" ? 1 : 0.4)
+             ContentPill(fill: "background", variant: "tinted") {
+-                ContentPill(fill: "badgeMuted", variant: "tinted") {
++                ContentPill(fill: "chatBadgeMuted", variant: "tinted") {
+                     HStack(spacing: 2, alignment: .center) {
+                         if icon != "" { Glyph(name: icon, color: "card").frame(width: 10, height: 10) }
+                         TintedLabel(text: count, font: 10, ink: "card", weight: "medium").lineLimit(1)
+@@ -37,7 +37,7 @@ component SimilarChannelTile(s, k, id, image, title, count, icon) {
+                 }.margin(2)
+             }.offset(y: 5)
+         }.frame(width: similarAvatar, height: similarAvatar)
+-        TintedLabel(text: title, font: 12, ink: icon == "" ? "text" : "grayText").textAlign(.center).lineLimit(2).frame(width: similarTile - 8)
++        TintedLabel(text: title, font: 12, ink: icon == "" ? "text" : "secondary").textAlign(.center).lineLimit(2).frame(width: similarTile - 8)
+     }.justify(.start).frame(width: similarTile, height: s.h - 40).pressScale(0.97)
+         .id("similar.\(k)." + id).onTap { emit("similarChannels", k, id) }
+ }
+diff --git a/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.loom b/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.loom
+index e19447927..e212c5c9f 100644
+--- a/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.loom
++++ b/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.loom
+@@ -101,7 +101,7 @@ func transportTitle(track, current) {
+ func timeTip(duration, fraction) {
+     let current = timer.clock(duration * min(1, max(0, fraction ?? 0)))
+     let total = "  " + timer.clock(duration)
+-    let spans = [["text": current, "weight": "medium", "color": "text"], ["text": total, "color": "grayText"]]
++    let spans = [["text": current, "weight": "medium", "color": "text"], ["text": total, "color": "secondary"]]
+     return fraction == nil || duration <= 0 ? nil : ["spans": spans, "width": text.measure(spans, 13, 160, 1)[0], "fraction": fraction, "label": current + total]
+ }
+ 
+diff --git a/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.test.loom b/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.test.loom
+index 6a916b441..251b2a909 100644
+--- a/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.test.loom
++++ b/packages/FeatureScreensUI/Sources/FeatureScreensUI/Loom/audio.playerbar.test.loom
+@@ -119,6 +119,7 @@ test "scrubbing shows hours and clamps the time to the recording" {
+     handle("previewAt", args: [0.5])
+     expect(element("tooltip").exists)
+     expect(tooltip.label == "1:02:05  2:04:10")
++    expect(tooltip.spans[0].color == "text" && tooltip.spans[1].color == "secondary")
+     set(player: ["timeline": ["duration": 65]])
+     handle("previewAt", args: [2])
+     expect(tooltip.label == "01:05  01:05")
+diff --git a/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.pill.loom b/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.pill.loom
+index a9cdf9ba1..6a6c7ae70 100644
+--- a/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.pill.loom
++++ b/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.pill.loom
+@@ -49,7 +49,7 @@ if data.widget == true {
+     let frames = widgetPillFrames(input, bounds, title, status)
+     let media = map(frames.content.media, item => [...item, "nameBadge": badge, "images": peerStatus.nameBadgeImages(badge, shownBadge)])
+     let lines = [widgetLine(0, data.title, frames.title, 13, "medium", "text")]
+-    let texts = subtitle == "" ? lines : lines + [widgetLine(1, subtitle, frames.status, 11, "regular", "grayText")]
++    let texts = subtitle == "" ? lines : lines + [widgetLine(1, subtitle, frames.status, 11, "regular", "secondary")]
+     ZStack(alignment: .topLeading) {
+         ProfilePill(data: [...frames.content, "media": media, "texts": texts, "label": peerStatus.spokenName(data.title, data.peer)], key: "pill")
+             .frame(width: frames.host[2], height: frames.host[3]).margin(leading: frames.host[0], top: frames.host[1])
+diff --git a/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.loom b/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.loom
+index 95d96227d..dbcd3bbd0 100644
+--- a/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.loom
++++ b/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.loom
+@@ -27,7 +27,7 @@ func pillCaption(id, spans, size, width) {
+ func widgetPill(d) {
+     let limits = widgetPillMeasure(d)
+     let title = pillCaption(0, [["text": d.title, "weight": "medium", "color": "text"]], 13, limits.titleWidth)
+-    let status = pillCaption(1, d.status == "" ? [] : [["text": d.status, "color": "grayText"]], 11, limits.statusWidth)
++    let status = pillCaption(1, d.status == "" ? [] : [["text": d.status, "color": "secondary"]], 11, limits.statusWidth)
+     let frames = widgetPillFrames(d, limits, [title.w, title.h], [status.w, status.h])
+     let captions = [[...title, "x": frames.title[0], "y": frames.title[1]], [...status, "x": frames.status[0], "y": frames.status[1]]]
+     return [...frames, "content": [...frames.content, "texts": filter(captions, t => t.w > 0), "label": d.title]]
+diff --git a/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.test.loom b/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.test.loom
+index f2dd2a9d9..87a893b45 100644
+--- a/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.test.loom
++++ b/packages/PeerInfoUI/Sources/PeerInfoUI/Loom/peer.info.widget-policy.test.loom
+@@ -50,6 +50,8 @@ test "widget captions fit around a badge and omit empty status" {
+     expect(result.content.texts[0].x == 44)
+     expect(result.content.texts[0].w > 0)
+     expect(result.host[2] <= 184)
++    handle("widgetPill", args: [["left": 0, "right": 160, "height": 50, "title": "Example", "status": "online", "badge": nil]])
++    expect(result.content.texts[1].spans[0].color == "secondary")
+ }
+ 
+ test "balance keeps two localized decimal places and smaller fraction" {
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index 198c66d89..2ef0679f9 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -530,12 +530,12 @@ func toastText(kind) = kind == "premiumEmoji" ? l10n("QrStudio.Controller.Premiu
+     : kind == "imageCopied" ? l10n("QrStudio.Controller.ImageCopied")
+     : l10n("QrStudio.Controller.SomethingWentWrong")
+ 
+-func toastIcon(kind) = (kind == "codeExpiresInMinute" || kind == "codePermanent") ? "menu_schedule_message"
++func toastIcon(kind) = "frames:menu." + ((kind == "codeExpiresInMinute" || kind == "codePermanent") ? "menu_schedule_message"
+     : (kind == "premiumEmoji" || kind == "codeFree" || kind == "feeRestored") ? "menu_folder_star"
+     : kind == "codeReset" ? "menu_reload"
+     : kind == "linkCopied" ? "menu_copy_link"
+     : kind == "imageCopied" ? "menu_copy_media"
+-    : "menu_show_info"
++    : "menu_show_info") + ":still:tint"
+ 
+ func shareMenuItems() = [
+     ["id": "share", "title": l10n("QrStudio.Controller.MenuShare"), "icon": "menu_share"],
+@@ -1224,7 +1224,9 @@ QrStudioCanvas(color: cardBaseColor()) {
+         if toast != nil {
+             let canSubscribe = toast.kind == "premiumEmoji"
+             QrStudioToastPill(tint: cardInk()) {
+-                Icon(name: "theme:\(toastIcon(toast.kind)):white", size: 30)
++                TintedMedia(name: toastIcon(toast.kind), ink: "#ffffff")
++                    .frame(width: 30, height: 30)
++                    .accessibility(role: "none")
+                     .id("toast-icon")
+                 TintedLabel(text: toastText(toast.kind), font: 14, ink: "#ffffff")
+                     .lineLimit(2)
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+index 653db5bae..d7561cd72 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+@@ -276,6 +276,8 @@ test "toast auto dismisses after 2700ms and subscribe dismisses immediately" {
+     expect(element("toast").exists)
+     expect(element("toast-icon").frame.width == 30)
+     expect(element("toast-icon").frame.height == 30)
++    expect(toastIcon("premiumEmoji") == "frames:menu.menu_folder_star:still:tint")
++    expect(toastIcon("linkCopied") == "frames:menu.menu_copy_link:still:tint")
+     expect(element("toast-action").exists)
+     tap("toast-action")
+     expect(!element("toast").exists)
