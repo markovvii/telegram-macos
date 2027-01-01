@@ -1,0 +1,104 @@
+name: Check the QR card and controls in the Telegram sample on earlier build
+on:
+  push:
+    branches: [codex/qa28-qr-apptest-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  BEFORE: 5e8b55192caede12592af1f31301eea081e56f3c
+  AFTER: 5e8b55192caede12592af1f31301eea081e56f3c
+  IOS: ddab7481048eeec8411ffd583d2d51854ec76842
+  CARGO_INCREMENTAL: 0
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.BEFORE }}
+          path: app
+          persist-credentials: false
+      - name: Ubuntu build and window dependencies
+        timeout-minutes: 15
+        run: |
+          echo "HOME set for an isolated runner"
+          uname -rm; cat /etc/os-release | head -3
+          df -h .; free -h
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -q update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 install -y --no-install-recommends python3-xlib python3-pil libvulkan1 libgl1-mesa-dri libxcb-present0 libxfixes3 libxcb-shape0 libxcb-xkb1 zstd libwebkit2gtk-4.1-dev xvfb xauth xdotool orca gsettings-desktop-schemas imagemagick openbox dbus-x11 dbus-daemon at-spi2-core gir1.2-atspi-2.0 python3-gi fonts-dejavu-core mesa-vulkan-drivers libasound2-dev nasm libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev pkg-config clang-18 lld-18 lld llvm-18 cmake ninja-build meson gperf libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev ffmpeg procps util-linux python3-xlib x11-xserver-utils python3-pil python3-psutil x11-utils zbar-tools
+      - name: Check the sample and window tooling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = markovvii/telegram-macos
+          test "$(gh api repos/markovvii/telegram-macos/actions/runs/53105419800 --jq '[.head_sha,.event,.conclusion]|join(" ")')" = 'bf3bdd17726571f048084dbaa305736e61a2b92b push success'
+          (cd checks && sha256sum --check <<'HASHES'
+          9602a858a9ccdc2067aaffa3ce22854d3818c94d139beec1ec78fabc36ecaf1c  Session.py
+          ea91e25aaf50e7af33a568f911cf6f737aec90ca9a3db1f568d36ddb85ee4aff  UseStudio.py
+          HASHES
+          )
+          /usr/bin/python3 -B - <<'PYTHON'
+          import sys, pathlib
+          import gi, Xlib, PIL, psutil
+          sys.path.insert(0,str(pathlib.Path("checks").resolve()))
+          import Session, UseStudio
+          gi.require_version('Atspi', '2.0')
+          from gi.repository import Atspi, Gio, GLib
+          Session.load_tools(pathlib.Path("app").resolve())
+          PYTHON
+      - name: Loom of the app
+        working-directory: app
+        run: |
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom
+      - uses: actions/download-artifact@v4
+        with:
+          name: menu-after-telegram
+          run-id: '53105419800'
+          github-token: ${{ github.token }}
+          path: saved
+      - name: Unpack both builds
+        run: |
+          for side in after; do
+            mkdir -p "$RUNNER_TEMP/$side"
+            zstd -dc "saved/$side.tar.zst" | tar -C "$RUNNER_TEMP/$side" -xf -
+            test -x "$RUNNER_TEMP/$side/Telegram"
+          done
+          rm -rf saved
+      - name: Open QR Studio from Settings in an isolated offline session
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/proof"
+          mkdir -p "$proof"
+          printf '%s %s %s\n' "$BEFORE" "$AFTER" "$IOS" > "$proof/revisions"
+          rc=0
+          for side in after; do
+            base="$RUNNER_TEMP/$side"
+            envdir="$RUNNER_TEMP/empty-$side"
+            mkdir -m700 -p "$envdir"
+            (cd "$base"; sha256sum Telegram libloom_gpui.so) | tee "$proof/$side.sha256"
+            timeout 1400 sudo unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- env -i \
+            HOME="$envdir" XDG_RUNTIME_DIR="$envdir" XDG_SESSION_TYPE=x11 LC_ALL=C.UTF-8 \
+            PATH="/usr/bin:/bin" /usr/bin/python3 -Bu "$PWD/checks/UseStudio.py" \
+            "$PWD/app" "$base/Telegram" "$proof/$side" || rc=1
+          done
+          exit "$rc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && !cancelled()
+        with:
+          name: qr-windows
+          path: ${{ runner.temp }}/proof
+          if-no-files-found: error
+          retention-days: 4
