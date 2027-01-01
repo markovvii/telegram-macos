@@ -1,0 +1,33 @@
+--- a/packages/AppWiring/Tests/AppWiringTests/SettingsWiringTests.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/SettingsWiringTests.swift
+@@ -107,5 +107,7 @@
+         LoomAsk.presentProvider = { window, request, _, _, _, _, _, reply in
+             guard window === other, case let .record(notice) = request else { return }
+-            told.append(["title", "text", "ok"].map { notice[$0]?.text ?? "" }.joined(separator: "|"))
++            let fallback = notice["single"]?.isTruthy == true ? "Modal.OK" : "Alert.OK"
++            let button = notice["ok"]?.text ?? translate(key: fallback, [])
++            told.append([notice["title"]?.text ?? "", notice["text"]?.text ?? "", button].joined(separator: "|"))
+             answer = reply
+         }
+@@ -192,6 +194,8 @@
+ 
+     func sendToTheBlockchain(_ page: LoomScreenModal, _ server: PendingPageServer) {
++        let previous = LoomAsk.presentProvider
+         LoomAsk.presentProvider = { _, _, _, _, _, _, _, reply in reply(LoomAsk.answer(button: "ok", checked: false)) }
+         page.screen.onPublish?("blockchain")
++        LoomAsk.presentProvider = previous
+         waitUntil("The server is asked") { server.requestCount == 1 }
+     }
+--- a/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
++++ b/packages/AppWiring/Tests/AppWiringTests/WiringHosts.swift
+@@ -58,5 +58,9 @@
+     static var opened: [LoomScreenArguments] = []
+     static var answer: Value?
+-    static weak var screen: LoomScreenController? { didSet { answer.map { screen?.onResult?($0) } } }
++    static weak var screen: LoomScreenController? {
++        didSet {
++            if opened.last?.id != "alerts.progress_modal" { answer.map { screen?.onResult?($0) } }
++        }
++    }
+ 
+     init?(_ arguments: LoomScreenArguments) {
