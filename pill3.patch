@@ -1,0 +1,2240 @@
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json
+index c146ab0a8..d82a7b919 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/TelegramLibraries.json
+@@ -2237,9 +2237,8 @@
+       {"name": "trackMediaStep","parameters": ["step"],"parameterTypes": ["string"],"kind": "action","access": "app","summary": "Records a media journey analytics step (such as \"openConfirmation\") or submission-blocked reason (\"blocked:preparation\", \"blocked:captionLimit\", \"blocked:slowMode\").", "command":"attachment"},
+       {"name": "closeAttachmentDraft","kind": "action","access": "app","summary": "Finalizes teardown before closing without sending: closes pending actions, discards or cancels unsent media journey analytics and restores any saved chat draft.", "command":"attachment"},
+       {"name": "cardSurface","kind": "source","access": "app","summary": "Live artwork, layout and presentation from the hosted card renderer."},
+-      {"name": "cardBadge","kind": "source","access": "app","summary": "Animated badge and clock for a hosted card."},
+-      {"name": "setCardLink","parameters": ["url","price","remaining","exempt"],"kind": "action","access": "app","summary": "Updates the encoded URL and optional badge deadline."},
+-      {"name": "animateCard","parameters": ["transition"],"kind": "action","access": "app","summary": "Starts the requested card transition."},
++      {"name": "setCardLink","parameters": ["url"],"kind": "action","access": "app","summary": "Updates the encoded URL."},
++      {"name": "refreshCardPicker","kind": "action","access": "app","summary": "Updates the emoji picker of the card after its tab or sheet changed."},
+       {"name": "exportCard","parameters": ["destination"],"kind": "action","access": "app","summary": "Shares, saves or copies the rendered image."},
+       {"name": "panCard","parameters": ["dx","dy","ended"],"kind": "action","access": "app","summary": "Passes a drag sample to the hosted artwork."},
+       {"name": "openStickerSet","parameters": ["packId"],"kind": "action","access": "app","summary": "Opens the sticker pack preview of this pack (in a chat only)."},
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+index de4219efd..ec8d914d1 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+@@ -9617,6 +9617,20 @@
+       "events": {}, "ids": [], "roles": [], "sizes": {},
+       "sample": "side: 200, shape: [\"M0 0H252V252H0Z\"], logo: 50, ink: \"#050506\""
+     },
++    "QrStudioPillBurn": {
++      "family": "containers", "version": 1, "protected": false,
++      "summary": "The light layer of the fee button of the QR editor that pours in and burns down with its code, and the sparks at its edge. The caller supplies the ink of the layer as content; since is a media time. still is the age of the layer in seconds when motion is reduced: it burns down without sparks.",
++      "parameters": ["width", "since", "pour", "lifetime", "still = 0"],
++      "events": {}, "ids": [], "roles": ["none"], "sizes": {},
++      "sample": "width: 158, since: 1, pour: 0, lifetime: 60"
++    },
++    "QrStudioPillShatter": {
++      "family": "containers", "version": 1, "protected": false,
++      "summary": "The sparks left when the light layer of the fee button of the QR editor is taken away before its code expires. front is the width that was still lit.",
++      "parameters": ["width", "front", "since"],
++      "events": {}, "ids": [], "roles": ["none"], "sizes": {},
++      "sample": "width: 158, front: 80, since: 1"
++    },
+     "QrStudioCardInk": {
+       "family": "containers", "version": 1, "protected": false,
+       "summary": "Everything the exported QR card prints in ink: the code with the disc under the logo, and the username line placed by qr.username.",
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+index ac35ce034..464a95571 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+@@ -549,6 +549,231 @@ component QrStudioLiveCode(side, shape, logo, ink, fade = nil, sweep = nil) {
+             .keyframes(scale: dip, times: sweep?.dipTimes, curves: ["easeOut", "linear"], duration: 0.74, restart: sweep?.run)
+     }.frame(width: side, height: side)
+ }
++shader qrPillCut """
++float qrPillHash(int x, int y) {
++    uint h = (uint(x) * 2376512323u) ^ (uint(y) * 3625334849u);
++    h ^= h >> 13;
++    h *= 1540483477u;
++    h ^= h >> 15;
++    return float(h & 65535u) / 65535.0;
++}
++float qrPillNoise(float x, float y) {
++    float2 cell = floor(float2(x, y));
++    float2 f = float2(x, y) - cell;
++    float2 s = f * f * (3.0 - 2.0 * f);
++    int i = int(cell.x);
++    int j = int(cell.y);
++    return mix(mix(qrPillHash(i, j), qrPillHash(i + 1, j), s.x), mix(qrPillHash(i, j + 1), qrPillHash(i + 1, j + 1), s.x), s.y);
++}
++LOOM_LAYER_EFFECT(qrPillCut) {
++    float4 burn = u.args[0];
++    float since = max(u.time, u.args[1].x);
++    float t = since < 0.86 ? since : floor(since * 20.0) / 20.0;
++    float x = saturate(t / 0.36);
++    float pour = burn.x + (1.0 - burn.x) * (0.55 * x + 0.45 * x * x);
++    float front = (burn.z + 10.0) * min(max(burn.y - t, 0.0) / burn.y, pour);
++    if (position.x < front - 9.0) { return layer.sample(position); }
++    if (position.x > front + 2.0) { return half4(0.0); }
++    float settle = saturate((t - 0.36) / 0.15);
++    float liquid = 1.0 - settle * settle * (3.0 - 2.0 * settle);
++    float y = position.y;
++    float v = (y - burn.w * 0.5) / (burn.w * 0.5);
++    float ragged = 0.55 * qrPillNoise(y / 2.6 + 11.0, t * 0.7) + 0.45 * qrPillNoise(y / 0.9 + 3.0, t * 1.6);
++    float meniscus = 7.0 * v * v + 0.9 * sin(y * 0.7 + t * 16.0);
++    float edge = front - 4.0 * ragged * (1.0 - liquid) - meniscus * liquid;
++    float cover = front >= burn.z + 10.0 ? 1.0 : (front <= 0.0 ? 0.0 : saturate((edge - position.x) * u.scale + 0.5));
++    return layer.sample(position) * half(cover);
++}
++"""
++shader qrPillDisc """
++LOOM_INSTANCE(qrPillDisc) {
++    float reach = instance.args.x;
++    float cover = saturate((instance.args.y - length(instance.uv - 0.5) * reach) * u.scale + 0.5);
++    return half4(half(cover * instance.opacity));
++}
++"""
++shader qrPillDust """
++float qrPillHash(int x, int y) {
++    uint h = (uint(x) * 2376512323u) ^ (uint(y) * 3625334849u);
++    h ^= h >> 13;
++    h *= 1540483477u;
++    h ^= h >> 15;
++    return float(h & 65535u) / 65535.0;
++}
++float qrPillNoise(float x, float y) {
++    float2 cell = floor(float2(x, y));
++    float2 f = float2(x, y) - cell;
++    float2 s = f * f * (3.0 - 2.0 * f);
++    int i = int(cell.x);
++    int j = int(cell.y);
++    return mix(mix(qrPillHash(i, j), qrPillHash(i + 1, j), s.x), mix(qrPillHash(i, j + 1), qrPillHash(i + 1, j + 1), s.x), s.y);
++}
++float qrPillRagged(float y, float t) {
++    return 0.55 * qrPillNoise(y / 2.6 + 11.0, t * 0.7) + 0.45 * qrPillNoise(y / 0.9 + 3.0, t * 1.6);
++}
++float qrPillMeniscus(float y, float h, float t) {
++    float v = (y - h * 0.5) / (h * 0.5);
++    return 7.0 * v * v + 0.9 * sin(y * 0.7 + t * 16.0);
++}
++float qrPillRight(float y, float w, float h) {
++    float r = h * 0.5;
++    return w - r + sqrt(max(r * r - (y - r) * (y - r), 0.0));
++}
++float qrPillFront(float4 burn, float t) {
++    float x = saturate(t / 0.36);
++    float pour = burn.x + (1.0 - burn.x) * (0.55 * x + 0.45 * x * x);
++    return (burn.z + 10.0) * min(max(burn.y - t, 0.0) / burn.y, pour);
++}
++float4x4 qrPillPlace(float2 at, float radius, float alpha, float4 view) {
++    float side = 2.0 * radius + 2.0;
++    float level = view.x > 0.5 ? 1.0 : (min(floor(alpha * 5.0), 4.0) + 0.5) / 5.0;
++    return float4x4(float4(at - view.yz, alpha > 0.0 ? side : 0.0, 0.0), float4(side, radius, 0.0, 0.0), float4(0.0), float4(level, 0.0, 0.0, 0.0));
++}
++LOOM_PLACE(qrPillDust) {
++    float4 burn = u.args[0];
++    float4 view = u.args[1];
++    float halo = view.x;
++    int held = int(view.w);
++    float w = burn.z;
++    float h = burn.w;
++    float t = u.time;
++    float4x4 none = qrPillPlace(float2(0.0), 0.0, 0.0, view);
++    int slot = int(instance.index);
++    if (slot < 18) {
++        float born = 0.36 * float(slot) / 18.0;
++        int seed = slot + 9000;
++        float life = 0.22 + 0.2 * qrPillHash(seed, 3);
++        float tau = t - born;
++        if (tau < 0.0 || tau >= life) { return none; }
++        float y = 2.0 + (h - 4.0) * qrPillHash(seed, 1);
++        float x = min(qrPillFront(burn, born) - qrPillMeniscus(y, h, born), qrPillRight(y, w, h));
++        float k = tau / life;
++        float radius = (0.5 + 0.9 * qrPillHash(seed, 8)) * (1.0 - 0.5 * k);
++        float2 at = float2(x + (32.0 * qrPillHash(seed, 4) - 14.0) * tau, y - (20.0 + 40.0 * qrPillHash(seed, 5)) * tau + 18.0 * tau * tau);
++        return qrPillPlace(at, halo > 0.5 ? radius * 3.2 : radius, pow(1.0 - k, 1.2), view);
++    }
++    if (slot < 44) {
++        int seed = slot - 18 + 7000;
++        float dt = t - 0.36;
++        float life = 0.25 + 0.25 * qrPillHash(seed, 3);
++        if (dt < 0.0 || dt >= life) { return none; }
++        float k = dt / life;
++        float angle = (qrPillHash(seed, 1) - 0.5) * 2.5;
++        float far = (110.0 + 170.0 * qrPillHash(seed, 4)) * (1.0 - exp(-6.0 * dt)) / 6.0;
++        float y = h * (0.12 + 0.76 * qrPillHash(seed, 2));
++        float radius = (0.7 + 1.4 * qrPillHash(seed, 8)) * (1.0 - 0.6 * k);
++        float2 at = float2(qrPillRight(y, w, h) - 2.0 + cos(angle) * far, y + sin(angle) * far - 10.0 * dt);
++        return qrPillPlace(at, halo > 0.5 ? radius * 3.2 : radius, pow(1.0 - k, 1.3), view);
++    }
++    if (t <= 0.36) { return none; }
++    if (slot < 52) {
++        float now = qrPillFront(burn, t);
++        float j = float(slot - 44);
++        float y = 2.0 + (h - 4.0) * j / 7.0;
++        float x = now - 4.0 * qrPillRagged(y, t);
++        if (halo < 0.5 || now <= 1.0 || x >= qrPillRight(y, w, h) - 0.5) { return none; }
++        return qrPillPlace(float2(x, y), 1.8 + 1.2 * qrPillNoise(j * 3.1, t * 3.2), 1.0, view);
++    }
++    int newest = int(floor((t - 0.36) * 90.0));
++    int ring = slot - 52;
++    int back = (newest - ring) % held;
++    int k = newest - (back < 0 ? back + held : back);
++    if (k < 0) { return none; }
++    float born = 0.36 + float(k) / 90.0;
++    float tau = t - born;
++    bool spark = qrPillHash(k, 9) > 0.92;
++    float life = spark ? 0.6 + 0.5 * qrPillHash(k, 3) : 1.1 + 1.1 * qrPillHash(k, 3);
++    float front = qrPillFront(burn, born);
++    if (tau < 0.0 || tau >= life || front <= 1.0) { return none; }
++    float y = 1.5 + (h - 3.0) * qrPillHash(k, 1);
++    float x = min(front - 4.0 * qrPillRagged(y, born), qrPillRight(y, w, h)) - 0.8 + 1.4 * qrPillHash(k, 2);
++    if (x <= 0.0) { return none; }
++    float speed = spark ? 2.2 : 1.0;
++    float part = tau / life;
++    float2 at = float2(
++        x + (8.0 + 24.0 * qrPillHash(k, 4)) * speed * tau + 7.0 * tau * tau + 2.2 * sin(2.6 * tau + 6.283 * qrPillHash(k, 6)) * tau,
++        y - (4.0 + 14.0 * qrPillHash(k, 5)) * speed * tau - 6.0 * tau * tau + 1.8 * cos(3.3 * tau + 6.283 * qrPillHash(k, 7)) * tau);
++    float radius = (spark ? 0.6 : 0.45 + 1.3 * pow(qrPillHash(k, 8), 2.2)) * (1.0 - 0.5 * part);
++    float heat = max(0.0, 1.0 - part * (spark ? 1.4 : 2.5));
++    if (halo > 0.5) { return heat > 0.05 ? qrPillPlace(at, radius * 3.0 * (0.6 + 0.4 * heat), 1.0, view) : none; }
++    return qrPillPlace(at, radius, min(tau * 12.0, 1.0) * pow(1.0 - part, 1.4) * 0.95, view);
++}
++"""
++shader qrPillShatter """
++float qrPillHash(int x, int y) {
++    uint h = (uint(x) * 2376512323u) ^ (uint(y) * 3625334849u);
++    h ^= h >> 13;
++    h *= 1540483477u;
++    h ^= h >> 15;
++    return float(h & 65535u) / 65535.0;
++}
++LOOM_PLACE(qrPillShatter) {
++    float front = u.args[0].x;
++    float w = u.args[0].y;
++    float4 view = u.args[1];
++    float halo = view.x;
++    float since = u.time;
++    float4x4 none = float4x4(float4(0.0), float4(0.0), float4(0.0), float4(0.0));
++    int seed = int(instance.index) + 5000;
++    float y = 1.0 + 22.0 * qrPillHash(seed, 2);
++    float bend = sqrt(max(144.0 - (y - 12.0) * (y - 12.0), 0.0));
++    float left = 12.0 - bend;
++    float right = min(front, w - 12.0 + bend);
++    bool fine = qrPillHash(seed, 8) < 0.82;
++    float life = fine ? 0.35 + 0.3 * qrPillHash(seed, 5) : 0.5 + 0.25 * qrPillHash(seed, 5);
++    float heat = max(0.0, 1.0 - since / 0.2);
++    if (right <= left || since >= life || (halo > 0.5 && heat <= 0.05)) { return none; }
++    float x = left + (right - left) * qrPillHash(seed, 1);
++    float2 away = float2((x - front * 0.5) / max(front * 0.5, 1.0), (y - 12.0) / 12.0 * 1.6);
++    float angle = atan2(away.y, away.x) + (qrPillHash(seed, 3) - 0.5) * 1.6;
++    float speed = (fine ? 150.0 + 300.0 * qrPillHash(seed, 4) : 80.0 + 120.0 * qrPillHash(seed, 4)) * (0.55 + 0.45 * min(length(away), 1.0));
++    float drag = fine ? 6.0 : 4.5;
++    float travel = speed * (1.0 - exp(-drag * since)) / drag;
++    float k = since / life;
++    float size = (fine ? 0.45 + 0.9 * pow(qrPillHash(seed, 9), 1.6) : 1.4 + 1.6 * qrPillHash(seed, 9)) * (1.0 - 0.45 * k);
++    float radius = halo > 0.5 ? size * 3.0 : size;
++    float2 at = float2(
++        x + cos(angle) * travel + 2.4 * sin(5.0 * since + 6.283 * qrPillHash(seed, 6)) * since,
++        y + sin(angle) * travel - (10.0 + 16.0 * qrPillHash(seed, 7)) * since * since);
++    float level = halo > 0.5 ? 1.0 : (min(floor(pow(1.0 - k, 1.25) * 5.0), 4.0) + 0.5) / 5.0;
++    return float4x4(float4(at - view.yz, 2.0 * radius + 2.0, 0.0), float4(2.0 * radius + 2.0, radius, 0.0, 0.0), float4(0.0), float4(level, 0.0, 0.0, 0.0));
++}
++"""
++component QrStudioPillBurn(width, since, pour, lifetime, still = 0) {
++    let burn = [pour, lifetime, width, 24]
++    ZStack(alignment: .topLeading) {
++        ZStack(alignment: .topLeading) {
++            Rect().fill("#ffffffd1").frame(width: width, height: 24)
++            Rect().fill("#ffffff").frame(width: width, height: 24).opacity(0)
++                .keyframes(opacity: [0, 0.7, 0.343, 0.168, 0.082, 0.04, 0], times: [0, 0.0909, 0.2424, 0.3939, 0.5455, 0.697, 1], duration: 0.33, curve: "linear", since: since + 0.33)
++            content
++        }.frame(width: width, height: 24).cornerRadius(12, curve: "circular").clip()
++            .layerEffect("qrPillCut", burn, still, animated: true, fps: 60, clock: ["since": since])
++        if still == 0 {
++            MetalView("qrPillDisc", instances: 132, place: "qrPillDust", burn, [1, -8, -46, 80], animated: true, fps: 60, clock: ["since": since])
++                .frame(width: width + 62, height: 110).opacity(0.34).blend("plusL")
++                .keyframes(opacity: [0.6, 0.6, 0.34], times: [0, 0.42, 1], duration: 0.86, curve: "linear", since: since).offset(x: -8, y: -46)
++            for column in range(ceil((width + 94) / 128)) key column {
++                MetalView("qrPillDisc", instances: 252, place: "qrPillDust", burn, [0, column * 128 - 4, -70, 200], animated: true, fps: 60, clock: ["since": since])
++                    .frame(width: 128, height: 128).offset(x: column * 128 - 4, y: -70)
++            }
++        }
++    }.frame(width: width, height: 24).accessibility(role: "none")
++}
++component QrStudioPillShatter(width, front, since) {
++    let sparks = floor(70 + 230 * front / width)
++    ZStack(alignment: .topLeading) {
++        MetalView("qrPillDisc", instances: sparks, place: "qrPillShatter", [front, width], [1, -90, -76], animated: true, fps: 60, clock: ["since": since])
++            .frame(width: width + 180, height: 176).opacity(0).blend("plusL")
++            .keyframes(opacity: [0.56, 0], duration: 0.2, curve: "linear", since: since).offset(x: -90, y: -76)
++        for tile in range(2 * ceil((width + 160) / 128)) key tile {
++            let x = floor(tile / 2) * 128 - 80
++            let y = tile % 2 * 128 - 116
++            MetalView("qrPillDisc", instances: sparks, place: "qrPillShatter", [front, width], [0, x, y], animated: true, fps: 60, clock: ["since": since])
++                .frame(width: 128, height: 128).offset(x: x, y: y)
++        }
++    }.frame(width: width, height: 24).accessibility(role: "none")
++}
+ component QrStudioCardInk(ink, height, shape, logo, line) {
+     ZStack(alignment: .topLeading) {
+         if count(shape) > 0 {
+diff --git a/packages/LoomTelegramAPI/Sources/LoomTelegramAPI/LoomCardSurface.swift b/packages/LoomTelegramAPI/Sources/LoomTelegramAPI/LoomCardSurface.swift
+index 241f06d63..43c1153c8 100644
+--- a/packages/LoomTelegramAPI/Sources/LoomTelegramAPI/LoomCardSurface.swift
++++ b/packages/LoomTelegramAPI/Sources/LoomTelegramAPI/LoomCardSurface.swift
+@@ -2,10 +2,9 @@ import LoomApp
+ 
+ public enum LoomCardCommand {
+     public enum Destination: String { case share, save, copy }
+-    case export(Destination), animate(String), pan(Double, Double, Bool)
+-    case link(String, Int?, Double?, Bool)
++    case export(Destination), refreshPicker, pan(Double, Double, Bool), link(String)
+ 
+-    public static let actions = ["app.exportCard", "app.animateCard", "app.panCard", "app.setCardLink"]
++    public static let actions = ["app.exportCard", "app.refreshCardPicker", "app.panCard", "app.setCardLink"]
+ 
+     public static func decode(_ name: String, _ args: [Value]) -> Self? {
+         var decoder = AppDataDecoder(args)
+@@ -13,17 +12,14 @@ public enum LoomCardCommand {
+         case "app.exportCard":
+             guard args.count == 1, let value = decoder.value().asString, let target = Destination(rawValue: value) else { return nil }
+             return .export(target)
+-        case "app.animateCard":
+-            guard args.count == 1, let name = decoder.value().asString, name.utf8.count <= 128 else { return nil }
+-            return .animate(name)
++        case "app.refreshCardPicker":
++            return args.isEmpty ? .refreshPicker : nil
+         case "app.panCard":
+             guard args.count == 3, let x = decoder.value().asFiniteDouble, let y = decoder.value().asFiniteDouble, case let .bool(end) = decoder.value() else { return nil }
+             return .pan(x, y, end)
+         case "app.setCardLink":
+-            let (link, position, duration, flag) = (decoder.value(), decoder.value(), decoder.value(), decoder.value())
+-            guard args.count == 4, let url = link.asString, url.utf8.count <= 8192, case let .bool(exempt) = flag,
+-                  position == .null || (position.asInt ?? -1) >= 0, duration == .null || (duration.asFiniteDouble ?? -1) >= 0 else { return nil }
+-            return .link(url, position.asInt, duration.asFiniteDouble, exempt)
++            guard args.count == 1, let url = decoder.value().asString, url.utf8.count <= 8192 else { return nil }
++            return .link(url)
+         default: return nil
+         }
+     }
+diff --git a/packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift b/packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift
+index 080ebafe6..3b6e5eb69 100644
+--- a/packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift
++++ b/packages/LoomTelegramAPI/Tests/LoomTelegramAPITests/LoomAppDataTests.swift
+@@ -1194,8 +1194,8 @@ final class LoomAppDataTests: XCTestCase {
+         XCTAssertNil(LoomCardCommand.decode("app.panCard", [.double(.nan), 2, true]))
+         XCTAssertNil(LoomCardCommand.decode("app.exportCard", ["send"]))
+         XCTAssertNotNil(LoomCardCommand.decode("app.exportCard", ["share"]))
+-        XCTAssertNotNil(LoomCardCommand.decode("app.setCardLink", ["https://t.me/contact/example", 25, 60, true]))
+-        XCTAssertNil(LoomCardCommand.decode("app.setCardLink", ["url", -1, 60, true]))
++        XCTAssertNotNil(LoomCardCommand.decode("app.setCardLink", ["https://t.me/contact/example"]))
++        XCTAssertNil(LoomCardCommand.decode("app.setCardLink", ["url", -1]))
+ 
+         XCTAssertNil(LoomAttachmentCommand.decode("app.addDroppedFiles", [["a", false]]))
+         XCTAssertNotNil(LoomAttachmentCommand.decode("app.addDroppedFiles", [["a", "b"]]))
+diff --git a/packages/QrStudioUI/Sources/QrStudioModel/QrStudioCodePillLogic.swift b/packages/QrStudioUI/Sources/QrStudioModel/QrStudioCodePillLogic.swift
+deleted file mode 100644
+index 793c141ef..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioModel/QrStudioCodePillLogic.swift
++++ /dev/null
+@@ -1,105 +0,0 @@
+-import Foundation
+-import LoomGeometry
+-
+-package enum QrStudioCodeAction: String, Hashable {
+-    case expire, permanent, restore, renew
+-
+-    package func constrained(toTemporary temporary: Bool) -> QrStudioCodeAction {
+-        temporary && self == .permanent ? .expire : self
+-    }
+-}
+-
+-package struct QrStudioCodeState: Equatable {
+-    package static let lifetime: Double = 60.0
+-    package static let refreshLead: Double = 20.0
+-
+-    package var removeFee = false
+-    package var expires = false
+-    package var issuedAt: Double = -100.0
+-    package var pourFrom: Double = 0.0
+-    package var lifetime: Double = QrStudioCodeState.lifetime
+-
+-    package init() {}
+-
+-    package func remaining(at time: Double) -> Double {
+-        max(0.0, self.lifetime - (time - self.issuedAt))
+-    }
+-
+-    package func needsNextCode(at time: Double) -> Bool {
+-        self.removeFee && self.expires && self.remaining(at: time) <= Self.refreshLead
+-    }
+-
+-    package mutating func perform(_ action: QrStudioCodeAction, at time: Double) {
+-        let wasExpiring = self.expires
+-        switch action {
+-        case .expire: self.removeFee = true; self.expires = true
+-        case .permanent: self.removeFee = true; self.expires = false
+-        case .restore: self.removeFee = false; self.expires = false
+-        case .renew: break
+-        }
+-        self.pourFrom = wasExpiring && self.expires ? self.remaining(at: time) / self.lifetime : 0.0
+-        self.issuedAt = time
+-    }
+-
+-    package mutating func adopt(deadline: Double, at time: Double) {
+-        if time - self.issuedAt < QrStudioBurn.refill {
+-            self.lifetime = max(1.0, deadline - self.issuedAt)
+-        } else {
+-            self.pourFrom = min(1.0, self.remaining(at: time) / self.lifetime)
+-            self.issuedAt = time
+-            self.lifetime = max(1.0, deadline - time)
+-        }
+-    }
+-}
+-
+-package struct QrStudioShatter: Equatable {
+-    package static let duration: Double = 0.75
+-
+-    package var at: Double
+-    package var width: CGFloat
+-    package var level: Double
+-
+-    package init(at: Double, width: CGFloat, level: Double) { (self.at, self.width, self.level) = (at, width, level) }
+-
+-    package var front: CGFloat { min(self.width, CGFloat(self.level) * (self.width + QrStudioBurn.band)) }
+-}
+-
+-package enum QrStudioBurn {
+-    package static let band: CGFloat = 10.0
+-    package static let refill: Double = 0.36
+-
+-    package static func shatters(_ state: QrStudioCodeState, action: QrStudioCodeAction) -> Bool {
+-        state.expires && (action == .restore || action == .permanent)
+-    }
+-
+-    package static func pour(_ state: QrStudioCodeState, at time: Double) -> Double {
+-        let x = QrStudioCurve.clamp01((time - state.issuedAt) / self.refill)
+-        return state.pourFrom + (1.0 - state.pourFrom) * (0.55 * x + 0.45 * x * x)
+-    }
+-
+-    package static func level(_ state: QrStudioCodeState, at time: Double) -> Double {
+-        guard state.removeFee, state.expires else { return 0.0 }
+-        return min(state.remaining(at: time) / state.lifetime, self.pour(state, at: time))
+-    }
+-
+-    package static func front(_ state: QrStudioCodeState, width: CGFloat, at time: Double) -> CGFloat {
+-        (width + self.band) * CGFloat(self.level(state, at: time))
+-    }
+-
+-    package static func liquid(_ state: QrStudioCodeState, at time: Double) -> CGFloat {
+-        state.expires ? CGFloat(1.0 - QrStudioCurve.smooth(QrStudioCurve.clamp01((time - state.issuedAt - self.refill) / 0.15))) : 0.0
+-    }
+-
+-    package static func isPouring(_ state: QrStudioCodeState, at time: Double) -> Bool {
+-        let since = time - state.issuedAt
+-        return state.expires && since >= -0.05 && since < self.refill + 0.5
+-    }
+-
+-    package static func flash(_ state: QrStudioCodeState, at time: Double) -> Double {
+-        guard state.expires else { return 0.0 }
+-        let s = time - state.issuedAt - self.refill
+-        guard s > -0.03, s < 0.3 else { return 0.0 }
+-        return s < 0.0 ? (s + 0.03) / 0.03 : exp(-s / 0.07)
+-    }
+-
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.fee-ink.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.fee-ink.loom
+deleted file mode 100644
+index d741c606d..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.fee-ink.loom
++++ /dev/null
+@@ -1,11 +0,0 @@
+-state label = nil
+-state star = ""
+-state ink = "#050506"
+-state titleX = 0
+-state starX = 0
+-state dotX = 0
+-state detailX = 0
+-
+-if label != nil {
+-    QrFeeInk(label: label, star: star, ink: ink, titleX: titleX, starX: starX, dotX: dotX, detailX: detailX)
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index 55b3a5064..e3e828935 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -19,6 +19,7 @@ import gifts
+ import navigate
+ import text
+ import theme
++import time
+ import "./qr.username.place.loom"
+ import "./qr.ink.loom"
+ import "./qr.sweep.loom"
+@@ -51,7 +52,6 @@ state appLocale = nil from app.locale()
+ state data = [
+     "screenHeight": 740,
+     "panelIsDark": false,
+-    "scale": 2,
+     "palettes": [],
+     "profilePalettes": [],
+     "gifts": [],
+@@ -74,7 +74,12 @@ state pill = [
+     "price": nil,
+     "remainingSeconds": 0
+ ]
+-state fee = nil from app.cardBadge()
++state burn = ["since": -60, "pour": 0, "lifetime": 60]
++state shatter = nil
++state shatterTimer = nil
++state pillKey = nil
++state pillInkBefore = nil
++state clock = 0 from time.now(250, codeRemoveFee && codeExpires && price > 0)
+ 
+ state premium = false from account.isPremium()
+ state artworkKind = "color"
+@@ -139,6 +144,7 @@ func applyArtwork(animated) {
+         if local != nil {
+             codeRemoveFee = local.removeFee
+             codeExpires = codeRemoveFee && (contactOnly || local.expires)
++            if codeRemoveFee { burn = [...burn, "since": time.media(), "pour": 0] }
+         }
+     }
+     if theme != nil && theme != appliedStyle && !editedArtwork {
+@@ -361,7 +367,7 @@ func syncCardBounce(animated) {
+ }
+ 
+ func syncUsernameLine() {
+-    let scale = max(1, data.scale ?? 2)
++    let scale = max(1, screenScale)
+     let key = [address, scale]
+     if usernameLineKey != key {
+         usernameLineKey = key
+@@ -369,9 +375,57 @@ func syncUsernameLine() {
+     }
+ }
+ 
+-func renderLink(seconds) {
++func renderLink() {
+     syncCardBounce(true)
+-    app.setCardLink(shareURL(), price, seconds, activeLink() != nil)
++    app.setCardLink(shareURL())
++}
++
++func burnAge(tick) = max(0.86, time.media() - burn.since)
++func burnLeft(at) = max(0, burn.lifetime - (at - burn.since))
++func burnLevel(at) {
++    let x = clamp((at - burn.since) / 0.36, 0, 1)
++    return min(burnLeft(at) / burn.lifetime, burn.pour + (1 - burn.pour) * (0.55 * x + 0.45 * x * x))
++}
++func restartBurn(wasExpiring) {
++    let at = time.media()
++    let level = burnLevel(at)
++    if wasExpiring && !codeExpires && level > 0.005 && hasPaidPrice() {
++        let width = pillWidth()
++        shatter = ["since": at, "front": min(width, level * (width + 10)), "width": width]
++        shatterTimer.cancel()
++        shatterTimer = after(0.75) { shatter = nil }
++    }
++    burn = [...burn, "since": at, "pour": wasExpiring && codeExpires ? burnLeft(at) / burn.lifetime : 0]
++}
++func adoptedBurn(at, left) = at - burn.since < 0.36
++    ? [...burn, "lifetime": max(1, at + left - burn.since)]
++    : ["since": at, "pour": min(1, burnLeft(at) / burn.lifetime), "lifetime": max(1, left)]
++func pillInk() = ["label": pill, "titleX": pillTitleX(), "starX": pillStarX(), "dotX": pillDotX(), "detailX": pillDetailX()]
++func syncPill() {
++    let kind = codeRemoveFee ? (codeExpires ? 2 : 1) : 0
++    let seconds = kind == 2 ? ceil(burnLeft(time.media())) : 0
++    let density = max(1, screenScale)
++    let key = [kind, price, seconds, density, appLocale]
++    if hasPaidPrice() && pillKey != key {
++        if pillKey == nil || pillKey[0] != kind { pillInkBefore = pillKey == nil ? nil : pillInk() }
++        pillKey = key
++        let free = kind != 0
++        let parts = split(l10n("QrStudio.Controller.PillRemoveFee", str(price)), "⭐")
++        let title = free ? l10n("QrStudio.Controller.PillFree") : trim(first(parts))
++        let detail = !free ? trim(join(slice(parts, 1, count(parts)), "")) : (kind == 2
++            ? l10n("QrStudio.Controller.PillExpiresIn", format.duration(seconds)) : l10n("QrStudio.Controller.PillPermanent"))
++        let ink = "#f5f5f5"
++        let lead = [["text": title, "size": 12, "weight": free ? "medium" : "regular", "kern": -0.24, "color": ink]]
++        let tail = [["text": detail, "size": 12, "digits": free, "kern": -0.24, "color": ink]]
++        let a = text.measure(lead, 12)
++        let b = text.measure(tail, 12)
++        pill = [
++            "kind": kind, "price": price, "remainingSeconds": seconds,
++            "title": lead, "titleW": a[0], "titleH": a[1], "titleY": floor((24 - a[1]) * density / 2) / density,
++            "detail": tail, "detailW": b[0], "detailH": b[1], "detailY": floor((24 - b[1]) * density / 2) / density,
++            "scale": density
++        ]
++    }
+ }
+ 
+ func requestLink(timer, revoke) {
+@@ -379,7 +433,7 @@ func requestLink(timer, revoke) {
+         if !timer && !revoke && restored != nil {
+             permanent = restored
+             restored = nil
+-            renderLink(nil)
++            renderLink()
+         } else if timer || revoke || permanent == nil {
+             requesting = true
+             if timer {
+@@ -407,17 +461,18 @@ on issue(timer, revoke, restore, generation) {
+             if missing {
+                 codeRemoveFee = false
+                 codeExpires = false
+-                app.animateCard("restore")
++                restartBurn(timer)
+             }
+             if missing || revoke { emit("showToast", "somethingWentWrong") }
+         } else if timer {
+             if expiring == nil || expiring.token != result.token || expiring.expires != result.expires {
+                 expiring = result
+-                renderLink(result.remaining)
++                burn = adoptedBurn(time.media(), result.remaining)
++                renderLink()
+             }
+         } else {
+             permanent = result
+-            renderLink(nil)
++            renderLink()
+         }
+         if revoke && !refused { emit("showToast", "codeReset") }
+     }
+@@ -431,43 +486,26 @@ on resumeLink() {
+     if contactOnly && contact != nil && contact.expires <= app.now() { contactRevision += 1 }
+ }
+ 
++func syncCode() {
++    renderLink()
++    if codeRemoveFee && price > 0 && (codeExpires ? expiring : permanent) == nil {
++        requestLink(codeExpires, false)
++    }
++}
++
+ on change(slot) {
+-    if slot == "address" || slot == "data" { syncUsernameLine() }
++    let choice = [codeRemoveFee, codeExpires]
++    if slot == "address" || slot == "data" || slot == "screenScale" { syncUsernameLine() }
+     if slot == "data" && lastBounceToken == nil { syncCardBounce(false) }
+     if style != nil && (slot == "style" || slot == "inventory") {
+         applyArtwork(slot == "style" || editedArtwork || artworkKind != "gift")
+-    } else if style != nil && (slot == "codeRemoveFee" || slot == "codeExpires"
+-        || (!revealed && (slot == "price" || slot == "permanent" || slot == "expiring"))) {
++    } else if style != nil && !revealed && slot == "price" {
+         applyArtwork(false)
+     }
+-    if slot == "activeTab" || slot == "sheetOpen" { app.animateCard("picker") }
+-    if slot == "price" || slot == "contact" || slot == "data" || slot == "codeRemoveFee" || slot == "codeExpires" {
+-        renderLink(nil)
+-        if codeRemoveFee && price > 0 && (codeExpires ? expiring : permanent) == nil {
+-            requestLink(codeExpires, false)
+-        }
+-    }
+-    if slot == "fee" && fee != nil {
+-        let free = fee.removeFee
+-        let kind = free ? (fee.expires ? 2 : 1) : 0
+-        let seconds = ceil(max(0, fee.remaining))
+-        let parts = split(l10n("QrStudio.Controller.PillRemoveFee", str(fee.price)), "⭐")
+-        let title = free ? l10n("QrStudio.Controller.PillFree") : trim(first(parts))
+-        let detail = !free ? trim(join(slice(parts, 1, count(parts)), "")) : (fee.expires
+-            ? l10n("QrStudio.Controller.PillExpiresIn", format.duration(seconds)) : l10n("QrStudio.Controller.PillPermanent"))
+-        let ink = "#f5f5f5"
+-        let lead = [["text": title, "size": 12, "weight": free ? "medium" : "regular", "kern": -0.24, "color": ink]]
+-        let tail = [["text": detail, "size": 12, "digits": free, "kern": -0.24, "color": ink]]
+-        let a = text.measure(lead, 12)
+-        let b = text.measure(tail, 12)
+-        let density = max(1, fee.scale)
+-        pill = [
+-            "kind": kind, "price": fee.price, "remainingSeconds": seconds,
+-            "title": lead, "titleW": a[0], "titleH": a[1], "titleY": floor((24 - a[1]) * density / 2) / density,
+-            "detail": tail, "detailW": b[0], "detailH": b[1], "detailY": floor((24 - b[1]) * density / 2) / density,
+-            "scale": density
+-        ]
+-    }
++    if slot == "activeTab" || slot == "sheetOpen" { app.refreshCardPicker() }
++    if slot == "price" || slot == "contact" || slot == "data" || choice != [codeRemoveFee, codeExpires] { syncCode() }
++    if slot == "clock" && codeExpires && burnLeft(time.media()) <= 20 { emit("refreshLink") }
++    syncPill()
+ }
+ 
+ func pillAccessibility() = pill.kind == 0
+@@ -623,6 +661,7 @@ func codeActionToast(action) = action == "renew" ? "codeReset"
+     : codeRemoveFee ? "codeExpiresInMinute" : "codeFree"
+ 
+ func runCodeAction(action) {
++    let wasExpiring = codeExpires
+     let toastKind = codeActionToast(action)
+     let timer = action == "expire" || (action == "permanent" && contactOnly) || (action == "renew" && codeExpires)
+     if action == "restore" {
+@@ -644,7 +683,7 @@ func runCodeAction(action) {
+         revoking = true
+         emit("issue", contactOnly, true, true, tokenGeneration)
+     }
+-    app.animateCard(timer && action == "permanent" ? "expire" : action)
++    restartBurn(wasExpiring)
+     if action != "restore" && !revoking {
+         requestLink(timer, action == "renew")
+     }
+@@ -729,6 +768,11 @@ component GiftTile(g, selected) {
+         }
+ }
+ 
++component PillBurnInk(at) {
++    QrFeeInk(label: at.label, star: at.label.kind == 0 ? starPath : slashedStarPath, ink: cardInk(), titleX: at.titleX, starX: at.starX, dotX: at.dotX, detailX: at.detailX)
++        .frame(width: pillWidth(), height: 24)
++}
++
+ component CodePill() {
+     let w = pillWidth()
+     let slashed = pillSlashed()
+@@ -774,10 +818,19 @@ component CodePill() {
+             .frame(width: 400, height: 24)
+             .contentTransition("fade")
+             .animation(duration: 0.2, curve: "easeInOut")
+-        Media("qrStudio.pillEffects", state: ["label": pill, "star": slashed ? slashedStarPath : starPath, "ink": cardInk(),
+-            "titleX": pillTitleX(), "starX": pillStarX(), "dotX": pillDotX(), "detailX": pillDetailX()])
+-            .frame(width: w, height: 24).id("pill-burn")
+-            .accessibility(role: "none")
++        if pill.kind == 2 {
++            QrStudioPillBurn(width: w, since: burn.since, pour: burn.pour, lifetime: burn.lifetime, still: env.reduceMotion ? burnAge(clock) : 0) {
++                ZStack(alignment: .topLeading) {
++                    if pillInkBefore != nil {
++                        PillBurnInk(at: pillInkBefore).opacity(0).keyframes(opacity: [1, 0], duration: 0.2, curve: "easeInOut").id("pill-burn-ink-before")
++                    }
++                    PillBurnInk(at: pillInk()).keyframes(opacity: [pillInkBefore == nil ? 1 : 0, 1], duration: 0.2, curve: "easeInOut").id("pill-burn-ink")
++                }.frame(width: w, height: 24)
++            }
++        }
++        if shatter != nil && !env.reduceMotion {
++            QrStudioPillShatter(width: shatter.width, front: shatter.front, since: shatter.since)
++        }
+     }
+         .frame(width: w, height: 24)
+         .keyframes(scale: [1, 1, pillBump > 0 ? 1.08 : 1, 1], times: [0, 0.4865, 0.5676, 1], duration: 0.74, curves: ["linear", "easeOut", "easeInOut"], restart: pillBump)
+@@ -831,7 +884,7 @@ component CardUsername(identity, line, ink) {
+ component QrCard() {
+     let cardH = cardHeight()
+     let ink = cardInk()
+-    let line = usernameLine != nil ? usernameLine : (address != "" ? placeUsername(address, 300, 319, 200, max(1, data.scale ?? 2)) : nil)
++    let line = usernameLine != nil ? usernameLine : (address != "" ? placeUsername(address, 300, 319, 200, max(1, screenScale)) : nil)
+     ZStack(alignment: .topLeading) {
+         QrStudioCardPlate(height: cardH, glow: 0, animated: cardAnimates)
+             .accessibility(role: "none")
+@@ -1164,6 +1217,14 @@ QrStudioCanvas(color: cardBaseColor()) {
+     .onChange(of: data.code) {
+         if oldValue != nil && newValue != nil { sweepCode(oldValue) }
+     }
++    .onChange(of: [codeRemoveFee, codeExpires]) {
++        if style != nil { applyArtwork(false) }
++        syncCode()
++    }
++    .onChange(of: !revealed && activeLink() != nil) {
++        if newValue && style != nil { applyArtwork(false) }
++    }
++    .onChange(of: [price, codeRemoveFee, codeExpires, burn, screenScale, appLocale]) { syncPill() }
+     .onChange(of: cardInk()) {
+         if cardAnimates && data.code != nil { fadeCode(oldValue) }
+     }
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.mock.json b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.mock.json
+index f77a299c4..3f04d130f 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.mock.json
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.mock.json
+@@ -13,7 +13,6 @@
+     "data": {
+       "screenHeight": 740,
+       "panelIsDark": false,
+-      "scale": 2,
+       "palettes": [
+         {
+           "id": 1,
+@@ -103,7 +102,6 @@
+         "data": {
+           "screenHeight": 740,
+           "panelIsDark": false,
+-          "scale": 2,
+           "palettes": [
+             {
+               "id": 1,
+@@ -199,7 +197,6 @@
+         "data": {
+           "screenHeight": 740,
+           "panelIsDark": true,
+-          "scale": 2,
+           "palettes": [
+             {
+               "id": 1,
+@@ -270,7 +267,6 @@
+         "data": {
+           "screenHeight": 740,
+           "panelIsDark": false,
+-          "scale": 2,
+           "palettes": [
+             {
+               "id": 1,
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+index ee19b6da9..19d8f37b5 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+@@ -4,37 +4,37 @@ test "gift tiles play through once or use a still frame" {
+ }
+ 
+ test "card and sheet dimensions match base fixtures across screen heights" {
+-    set(revealed: true, editable: true, price: 50, address: "", giftsLoaded: true, data: ["screenHeight": 560, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(revealed: true, editable: true, price: 50, address: "", giftsLoaded: true, data: ["screenHeight": 560, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(element("card").frame.height == 300)
+     tap("tab-color")
+     expect(element("sheet-tab-color").frame.width == 44)
+     expect(element("sheet-tab-color").frame.height == 32)
+     expect(element("sheet").frame.height == 219)
+ 
+-    set(data: ["screenHeight": 568, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(data: ["screenHeight": 568, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(element("sheet").frame.height == 222)
+ 
+-    set(data: ["screenHeight": 640, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(data: ["screenHeight": 640, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(element("sheet").frame.height == 250)
+ 
+-    set(address: "telegram", data: ["screenHeight": 740, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(address: "telegram", data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(element("card").frame.height == 319)
+     expect(element("sheet").frame.height == 290)
+ 
+-    set(data: ["screenHeight": 874, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(data: ["screenHeight": 874, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(element("sheet").frame.height == 342)
+ 
+-    set(data: ["screenHeight": 900, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(data: ["screenHeight": 900, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(element("sheet").frame.height == 352)
+ }
+ 
+ test "without gifts the whole button is in the panel and a low window scrolls to it" {
+-    set(revealed: true, editable: true, price: 50, address: "telegram", giftsLoaded: true, data: ["screenHeight": 740, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(revealed: true, editable: true, price: 50, address: "telegram", giftsLoaded: true, data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     tap("tab-gift")
+     advance(600)
+     expect(element("sheet").frame.y + element("sheet").frame.height - element("browse-gifts").frame.y - 40 >= 12)
+     expect(element("browse-gifts").frame.height == 40)
+-    set(data: ["screenHeight": 560, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
++    set(data: ["screenHeight": 560, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     advance(600)
+     expect(element("browse-gifts").frame.height == 40)
+     expect(element("browse-gifts").visible == false)
+@@ -44,34 +44,78 @@ test "without gifts the whole button is in the panel and a low window scrolls to
+ }
+ 
+ test "paid and expiring labels share geometry with the burn artwork" {
+-    set(revealed: true, editable: true, price: 50, data: ["screenHeight": 740, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []])
+-    set(fee: ["price": 50, "removeFee": false, "expires": false, "remaining": 0, "scale": 2])
+-    handle("change", args: ["fee"])
++    set(revealed: true, editable: true, price: 60, codeRemoveFee: false, codeExpires: false, address: "", data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
+     expect(pill.kind == 0 && pill.titleW > 0 && pill.detailW > 0)
+-    expect(pill.title[0].text == "Remove" && pill.detail[0].text == "50 fee")
++    expect(pill.title[0].text == "Remove" && pill.detail[0].text == "60 fee")
+     expect(pillTitleX() < pillStarX())
+     expect(pillStarX() < pillDetailX())
+-    expect(element("pill-burn").frame.width == element("pill-body").frame.width)
+-    set(fee: ["price": 50, "removeFee": true, "expires": true, "remaining": 59.2, "scale": 2])
+-    handle("change", args: ["fee"])
++    expect(!element("pill-burn-ink").exists)
++    handle("tapCodePill")
+     expect(pill.kind == 2 && pill.remainingSeconds == 60)
+-    expect(pill.detail[0].text == "Expires in 1:00")
+     expect(pill.title[0].text == "Free" && pill.detail[0].text == "Expires in 1:00")
++    expect(element("pill-burn-ink").frame.width == element("pill-body").frame.width)
++    expect(pillInkBefore.label.kind == 0 && element("pill-burn-ink-before").exists)
+     expect(pillStarX() < pillTitleX())
+     expect(pillTitleX() < pillDotX())
+     expect(pillDotX() < pillDetailX())
+-    set(fee: ["price": 50, "removeFee": true, "expires": true, "remaining": 42, "scale": 1])
+-    handle("change", args: ["fee"])
+-    expect(pill.remainingSeconds == 42)
+-    set(fee: ["price": 50, "removeFee": true, "expires": false, "remaining": 0, "scale": 1])
+-    handle("change", args: ["fee"])
+-    expect(pill.kind == 1)
++    handle("codeMenuPicked", args: ["permanent"])
++    expect(pill.kind == 1 && pill.remainingSeconds == 0)
++    expect(!element("pill-burn-ink").exists)
++    handle("codeMenuPicked", args: ["restore"])
++    expect(pill.kind == 0)
++}
++
++test "a choice in the code menu is saved and reaches the card" {
++    set(revealed: true, editable: true, price: 60, codeRemoveFee: false, codeExpires: false, address: "other", style: ["received": true])
++    handle("tapCodePill")
++    advance(1)
++    expectCall("app.setCardLink", args: ["https://t.me/contact/sample"], count: 1)
++    expectCall("peers.stageShareStyle", count: 1)
++    handle("codeMenuPicked", args: ["restore"])
++    expectCall("app.setCardLink", args: ["https://t.me/other"], count: 2)
++    expectCall("peers.stageShareStyle", count: 2)
++}
++
++test "the light layer pours in and burns down with the code" {
++    set(burn: ["since": 100, "pour": 0, "lifetime": 60])
++    expect(burnLevel(100) == 0)
++    expect(abs(burnLevel(100.36) - (1 - 0.36 / 60)) < 0.001)
++    expect(abs(burnLevel(130) - 0.5) < 0.001)
++    expect(burnLevel(160) == 0 && burnLeft(200) == 0)
++    expect(burnLeft(139.5) > 20 && burnLeft(140.5) < 20)
++    set(burn: ["since": 130, "pour": 0.5, "lifetime": 60])
++    expect(burnLevel(130) == 0.5)
++}
++
++test "a new code refills the layer and one that arrives during the pour keeps it" {
++    set(burn: ["since": 100, "pour": 0, "lifetime": 60])
++    expect(adoptedBurn(100.2, 45).since == 100 && adoptedBurn(100.2, 45).pour == 0 && abs(adoptedBurn(100.2, 45).lifetime - 45.2) < 0.001)
++    expect(adoptedBurn(130, 35).since == 130 && abs(adoptedBurn(130, 35).pour - 0.5) < 0.001 && adoptedBurn(130, 35).lifetime == 35)
++    expect(adoptedBurn(200, 35).pour == 0 && adoptedBurn(200, 35).lifetime == 35)
++}
++
++test "sparks fly only when a lit layer is taken away" {
++    set(revealed: true, editable: true, price: 50, codeRemoveFee: false, codeExpires: false, address: "", data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []])
++    handle("tapCodePill")
++    expect(shatter == nil)
++    set(burn: ["since": burn.since - 30, "pour": 0, "lifetime": 60])
++    handle("codeMenuPicked", args: ["renew"])
++    expect(shatter == nil && abs(burn.pour - 0.5) < 0.02)
++    set(burn: ["since": burn.since - 30, "pour": 0, "lifetime": 60])
++    handle("codeMenuPicked", args: ["permanent"])
++    expect(shatter != nil && shatter.front > 0 && shatter.front < shatter.width)
++    advance(800)
++    expect(shatter == nil)
++    handle("codeMenuPicked", args: ["restore"])
++    expect(shatter == nil)
+ }
+ 
+ test "pill widths and bump state match base fixtures" {
+     set(
+-        revealed: true, editable: true, price: 250, address: "", giftsLoaded: true,
+-        data: ["screenHeight": 740, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []],
++        revealed: true, editable: true, price: 250, codeRemoveFee: false, codeExpires: false, address: "", giftsLoaded: true,
++        data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []]
++    )
++    set(
+         pill: ["kind": 0, "title": [], "titleW": 44, "titleH": 14, "titleY": 5, "detail": [], "detailW": 42, "detailH": 14, "detailY": 5, "scale": 2, "price": 250, "remainingSeconds": 0]
+     )
+     expect(element("pill-body").frame.width == 128)
+@@ -81,7 +125,7 @@ test "pill widths and bump state match base fixtures" {
+     handle("tapCodePill")
+     expect(state("pillBump") == 1)
+     expect(codeRemoveFee && codeExpires)
+-    expectCall("app.animateCard", args: ["expire"], count: 1)
++    expect(pill.kind == 2)
+     expect(state("toast").kind == "codeFree")
+ 
+     set(pill: ["kind": 2, "title": [], "titleW": 25, "titleH": 14, "titleY": 5, "detail": [], "detailW": 81, "detailH": 14, "detailY": 5, "scale": 2, "price": nil, "remainingSeconds": 55])
+@@ -97,8 +141,8 @@ test "swatch selection precedence and chunking work across tabs" {
+     set(
+         revealed: true, editable: true, address: "", artworkKind: "color", backdrop: 2, selectedGift: "9001", giftsLoaded: true,
+         data: [
+-            "screenHeight": 740, "panelIsDark": false, "scale": 2,
+-            "palettes": [
++            "screenHeight": 740, "panelIsDark": false,
++             "palettes": [
+                 ["id": 0, "colors": ["#111827"], "ink": "#050506"],
+                 ["id": 1, "colors": ["#3b82f6"], "ink": "#1e40af"], ["id": 2, "colors": ["#22c55e"], "ink": "#15803d"],
+                 ["id": 3, "colors": ["#f59e0b"], "ink": "#b45309"], ["id": 4, "colors": ["#ef4444"], "ink": "#b91c1c"],
+@@ -120,16 +164,16 @@ test "swatch selection precedence and chunking work across tabs" {
+     expect(element("palette-b:7").frame.y > element("palette-b:1").frame.y)
+ 
+     set(artworkKind: "emoji", backdrop: 2, data: [
+-        "screenHeight": 740, "panelIsDark": false, "scale": 2,
+-        "palettes": [["id": 0, "colors": ["#111827"]], ["id": 1, "colors": ["#3b82f6"]], ["id": 2, "colors": ["#22c55e"]]],
++        "screenHeight": 740, "panelIsDark": false,
++         "palettes": [["id": 0, "colors": ["#111827"]], ["id": 1, "colors": ["#3b82f6"]], ["id": 2, "colors": ["#22c55e"]]],
+         "profilePalettes": [],
+         "gifts": [["id": "9001", "ringColor": "#ec4899", "label": "Star"]]
+     ])
+     expect(element("palette-ring-b:2").exists)
+ 
+     set(artworkKind: "emoji", backdrop: 0, data: [
+-        "screenHeight": 740, "panelIsDark": false, "scale": 2,
+-        "palettes": [["id": 0, "colors": ["#111827"]], ["id": 1, "colors": ["#3b82f6"]]],
++        "screenHeight": 740, "panelIsDark": false,
++         "palettes": [["id": 0, "colors": ["#111827"]], ["id": 1, "colors": ["#3b82f6"]]],
+         "profilePalettes": [],
+         "gifts": [["id": "9001", "ringColor": "#ec4899", "label": "Star"]]
+     ])
+@@ -137,8 +181,8 @@ test "swatch selection precedence and chunking work across tabs" {
+     expect(!element("palette-ring-b:1").exists)
+ 
+     set(artworkKind: "color", backdrop: nil, profileColor: 1, data: [
+-        "screenHeight": 740, "panelIsDark": false, "scale": 2,
+-        "palettes": [["id": 0, "colors": ["#111827"]], ["id": 1, "colors": ["#3b82f6"]]],
++        "screenHeight": 740, "panelIsDark": false,
++         "palettes": [["id": 0, "colors": ["#111827"]], ["id": 1, "colors": ["#3b82f6"]]],
+         "profilePalettes": [["id": 1, "colors": ["#e0a364"], "ink": "#ad6b50"]],
+         "gifts": [["id": "9001", "ringColor": "#ec4899", "label": "Star"]]
+     ])
+@@ -159,8 +203,8 @@ test "palette precedence, ink, base color, glass base, bounce, and placeholder l
+         revealed: true, editable: true, contactOnly: false, address: "durov", artworkKind: "color",
+         backdrop: nil, profileColor: nil, selectedGift: nil,
+         data: [
+-            "screenHeight": 740, "panelIsDark": false, "scale": 2,
+-            "palettes": [["id": 2, "colors": ["#102030", "#102030", "#102030", "#102030", "#4891ad"], "ink": "#448593"]],
++            "screenHeight": 740, "panelIsDark": false,
++             "palettes": [["id": 2, "colors": ["#102030", "#102030", "#102030", "#102030", "#4891ad"], "ink": "#448593"]],
+             "profilePalettes": [["id": 1, "colors": ["#e0a364"], "ink": "#ad6b50"]],
+             "gifts": [["id": "9001", "ringColor": "#000000", "inner": "#ffffff", "ink": "#334455", "label": "Star"]]
+         ]
+@@ -194,7 +238,7 @@ test "palette precedence, ink, base color, glass base, bounce, and placeholder l
+ test "sheet delayed kind switch fires on timer and cancels on close" {
+     set(
+         revealed: true, editable: true, address: "", artworkKind: "color", selectedGift: nil, giftsLoaded: true,
+-        data: ["screenHeight": 740, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []]
++        data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []]
+     )
+     handle("openTab", args: ["emoji"])
+     advance(449)
+@@ -218,7 +262,7 @@ test "sheet delayed kind switch fires on timer and cancels on close" {
+ test "toast auto dismisses after 2700ms and subscribe dismisses immediately" {
+     set(
+         revealed: true, editable: true, address: "", giftsLoaded: true,
+-        data: ["screenHeight": 740, "panelIsDark": false, "scale": 2, "palettes": [], "profilePalettes": [], "gifts": []]
++        data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": []]
+     )
+     handle("showToast", args: ["linkCopied"])
+     expect(element("toast").exists)
+@@ -366,19 +410,19 @@ test "a refused reset keeps the old code and says so" {
+ test "the card of somebody else has its link from the first record of the app" {
+     set(editable: false, ownCard: false, contactOnly: false, address: "durov", price: nil, contact: nil)
+     handle("change", args: ["data"])
+-    expectCall("app.setCardLink", args: ["https://t.me/durov", nil, nil, false], count: 1)
++    expectCall("app.setCardLink", args: ["https://t.me/durov"], count: 1)
+ }
+ 
+ test "a new link wipes the old code away and a new ink fades in" {
+     set(revealed: true, editable: true, artworkKind: "color", backdrop: 1, cardAnimates: false, data: [
+-        "screenHeight": 740, "panelIsDark": false, "scale": 2, "profilePalettes": [], "gifts": [], "plane": "",
++        "screenHeight": 740, "panelIsDark": false, "profilePalettes": [], "gifts": [], "plane": "",
+         "palettes": [["id": 1, "colors": ["#ffffff"], "ink": "#ad6b50"], ["id": 2, "colors": ["#ffffff"], "ink": "#448593"]],
+         "code": ["rows": [[true, false], [false, true]], "shape": ["M0 0H24V24H0Z"], "logo": 50]
+     ])
+     expect(element("code").exists && element("code").frame.width == 200)
+     expect(codeSweep == nil && codeFade == nil)
+     set(data: [
+-        "screenHeight": 740, "panelIsDark": false, "scale": 2, "profilePalettes": [], "gifts": [], "plane": "",
++        "screenHeight": 740, "panelIsDark": false, "profilePalettes": [], "gifts": [], "plane": "",
+         "palettes": [["id": 1, "colors": ["#ffffff"], "ink": "#ad6b50"], ["id": 2, "colors": ["#ffffff"], "ink": "#448593"]],
+         "code": ["rows": [[false, true], [true, true]], "shape": ["M0 0H12V12H0Z"], "logo": 50]
+     ])
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
+index 2e276914e..448defa58 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
+@@ -107,7 +107,6 @@ public enum QrCard {
+         }
+ 
+         private var link = ""
+-        private var hasExemption = false
+ 
+         let context: any AccountContextProtocol
+         let peer: EnginePeer
+@@ -121,7 +120,6 @@ public enum QrCard {
+             done(LoomAssets.data("PlaneLogoPlain").map { FrameSourceLoaded(data: $0) })
+             return nil
+         }
+-        let pillEffects = QrStudioPillEffects()
+         private var emojiPickers: [Bool: QrStudioEmojiPickerSlot] = [:]
+         private let availableEmoji = Atomic<QrStudioEmojiNames?>(value: nil)
+         private weak var screen: LoomScreenController?
+@@ -130,9 +128,6 @@ public enum QrCard {
+         private var backdropPalettes: [QrStudioPalette] = []
+         private var gifts: [QrStudioGift] = []
+         private var resolvedEmoji: [(file: TelegramMediaFile, unicode: String?)] = []
+-        private var codeState = QrStudioCodeState()
+-        private var paidPrice: Int64?
+-        private var didApplyCodeSettings = false
+ 
+         private let page = QrStudioPage()
+         private var displayLink: LoomFrameLink?
+@@ -153,7 +148,6 @@ public enum QrCard {
+         private var cardState: QrStudioCardState?
+ 
+         private let statePromise = ValuePromise<Value>(ignoreRepeated: true)
+-        private let pillPromise = ValuePromise<Value>(ignoreRepeated: true)
+         private var sendEvent: ((String, [Value]) -> Void)?
+         private var pendingToast: String?
+         private var tasks: [TaskKey: Disposable] = [:]
+@@ -205,15 +199,6 @@ public enum QrCard {
+                     content.updateFiles(files, at: QrStudioClock.now)
+                 }
+             }
+-            self.pillEffects.needsNextCode = { [weak self] in self?.sendEvent?("refreshLink", []) }
+-            self.pillEffects.clockChanged = { [weak self] in self?.publishPill() }
+-            self.pillEffects.scaleChanged = { [weak self] in
+-                DispatchQueue.main.async {
+-                    self?.publishPill()
+-                    self?.publish(animated: false)
+-                }
+-            }
+-
+             let colors = context.peerNameColors
+             let ids = colors.profileDisplayOrder.isEmpty ? colors.profileColors.keys.sorted() : colors.profileDisplayOrder
+             profilePalettes = ids.compactMap { id in
+@@ -249,15 +234,6 @@ public enum QrCard {
+             guard shareStyleKey != nil else { return }
+             let wasRevealed = isRevealed
+             stagedStyle = style
+-            if !didApplyCodeSettings {
+-                didApplyCodeSettings = true
+-                codeState.removeFee = style.removeFee
+-                codeState.expires = style.expires
+-                if style.removeFee {
+-                    codeState.issuedAt = QrStudioClock.now
+-                    codeState.pourFrom = 0
+-                }
+-            }
+             if !gifts.elementsEqual(style.gifts, by: { $0.id == $1 }) {
+                 gifts = style.gifts.compactMap { shareGift($0).flatMap { qrStudioGift($0.0, context: context) } }
+             }
+@@ -478,22 +454,14 @@ public enum QrCard {
+                 case .copy: copyImage()
+                 }
+             case let .pan(dx, dy, end): handlePan(dx: dx, dy: dy, ended: end)
+-            case .animate("picker"):
++            case .refreshPicker:
+                 DispatchQueue.main.async { [weak self] in
+                     guard let self else { return }
+                     self.emojiPickers.values.forEach(self.updateAppearance)
+                 }
+-            case let .animate(transition): performCodeAction(transition)
+-            case let .link(url, price, remaining, exempt):
+-                let amount = price.flatMap { $0 > 0 ? Int64($0) : nil }
+-                guard link != url || paidPrice != amount || hasExemption != exempt || remaining != nil else { return }
+-                paidPrice = amount
++            case let .link(url):
++                guard link != url else { return }
+                 link = url
+-                hasExemption = exempt
+-                if let remaining {
+-                    let now = QrStudioClock.now
+-                    codeState.adopt(deadline: now + remaining, at: now)
+-                }
+                 publish(animated: isRevealed)
+             }
+         }
+@@ -519,14 +487,6 @@ public enum QrCard {
+                     }
+                 case "qrStudio.noGifts":
+                     return Bundle.module.url(forResource: "QrStudioNoGifts", withExtension: "tgs").flatMap { try? Data(contentsOf: $0) }.map { LottieLoomLayer(name: "qr_studio_no_gifts", data: $0, loops: true, colors: { [] }) }
+-                case "qrStudio.pillEffects":
+-                    let root = qrStudioMakeRootLayer(masksToBounds: false)
+-                    root.addSublayer(self.pillEffects.layer)
+-                    return QrStudioHostedLayer(root) { [weak self] size, scale, content in
+-                        guard let self else { return }
+-                        if self.pillEffects.layer.superlayer !== root { root.addSublayer(self.pillEffects.layer) }
+-                        self.pillEffects.layout(size: size, scale: scale, content: content)
+-                    }
+                 default: return nil
+                 }
+             }
+@@ -635,7 +595,6 @@ public enum QrCard {
+                 libraries.implementAction(name) { args, call in if let command = LoomCardCommand.decode(name, args) { self.apply(command, call) } }
+             }
+             libraries.implementSource("app.cardSurface") { _, call, emit in self.observe(call, emit) }
+-            libraries.implementSource("app.cardBadge") { _, _, emit in self.pillPromise.get().start(next: emit).dispose }
+             (screen.libraries, screen.media, screen.layers, screen.images) = (libraries, makeMedia(), makeLayers(), QrStudioImageSource(session: self))
+             let phone: String? = if case let .user(user) = peer { user.phone ?? "" } else { nil }
+             let channel: String? = if case .channel = peer { String(peer.id.id._internalGetInt64Value()) } else { nil }
+@@ -645,7 +604,6 @@ public enum QrCard {
+         }
+ 
+         public func close() {
+-            self.pillEffects.close()
+             setScreen(nil)
+         }
+ 
+@@ -695,17 +653,6 @@ public enum QrCard {
+             if let send = self.sendEvent { send("showToast", [.string(kind)]) } else { self.pendingToast = kind }
+         }
+ 
+-        private func performCodeAction(_ raw: String) {
+-            guard let parsed = QrStudioCodeAction(rawValue: raw) else { return }
+-            let action = parsed.constrained(toTemporary: self.temporary)
+-            let time = QrStudioClock.now
+-            let shatterLevel: Double? = QrStudioBurn.shatters(self.codeState, action: action) ? QrStudioBurn.level(self.codeState, at: time) : nil
+-            self.codeState.perform(action, at: time)
+-            if self.codeState.expires { self.codeState.issuedAt = time }
+-            if let level = shatterLevel { self.pillEffects.startShatter(at: time, level: level) }
+-            self.publish(animated: true)
+-        }
+-
+         private func makeExportScene(canvas: QrStudioExportCanvas, completion: @escaping (QrStudioExportScene?) -> Void) -> Disposable {
+             let build: (LoomPixelImage?) -> Disposable = { [weak self] plane in
+                 guard let self, let state = self.cardState, let cardImage = qrStudioCardImage(state: state, code: self.code, plane: plane, scale: canvas.scale * 1.5) else {
+@@ -800,21 +747,6 @@ public enum QrCard {
+             }
+         }
+ 
+-        private func publishPill() {
+-            guard let price = self.paidPrice else {
+-                self.pillEffects.deactivate()
+-                return
+-            }
+-            self.pillEffects.update(state: self.codeState)
+-            self.pillPromise.set(.record([
+-                "price": .int(Int(price)),
+-                "removeFee": .bool(self.codeState.removeFee),
+-                "expires": .bool(self.codeState.expires),
+-                "remaining": .double(self.codeState.remaining(at: QrStudioClock.now)),
+-                "scale": .double(Double(self.pillEffects.scale)),
+-            ]))
+-        }
+-
+         private static func paletteRecords(_ items: [QrStudioPalette]) -> [LoomApp.Value] {
+             items.compactMap { palette in
+                 guard let id = palette.id else { return nil }
+@@ -844,7 +776,6 @@ public enum QrCard {
+             }
+             self.cardState = QrStudioCardState(size: card.size, ink: ink, username: username)
+ 
+-            self.publishPill()
+             self.syncEmojiPickers()
+ 
+             let gifts: [LoomApp.Value] = self.gifts.map { gift in
+@@ -854,7 +785,6 @@ public enum QrCard {
+             self.statePromise.set(.record([
+                 "screenHeight": .double(Double(size.height)),
+                 "panelIsDark": .bool(self.panelIsDark),
+-                "scale": .double(Double(self.pillEffects.scale)),
+                 "palettes": .list(Self.paletteRecords(self.backdropPalettes)),
+                 "profilePalettes": .list(Self.paletteRecords(self.profilePalettes)),
+                 "gifts": .list(gifts),
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioPillEffects.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioPillEffects.swift
+deleted file mode 100644
+index ad4a7572d..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioPillEffects.swift
++++ /dev/null
+@@ -1,197 +0,0 @@
+-import Foundation
+-import Colors; import FoundationUtils
+-import LoomUI
+-import LoomApp
+-import TelegramTheme
+-
+-final class QrStudioPillEffects {
+-    private static let heatLevels = 3
+-    private static let alphaLevels = 5
+-    private static let particleMargin = CGSize(width: 90.0, height: 76.0)
+-
+-    let layer = qrStudioMakeRootLayer(masksToBounds: false)
+-
+-    var needsNextCode: (() -> Void)?
+-    var clockChanged: (() -> Void)?
+-    var scaleChanged: (() -> Void)?
+-
+-    private let burn = SimpleLayer()
+-    private let cutMask = LoomEffects.shapeLayer(scale: System.backingScale)
+-    private let tintLayer = SimpleLayer()
+-    private let flashLayer = SimpleLayer()
+-    private let inkLayer = SimpleLayer()
+-    private let particlesLayer = SimpleLayer()
+-    private let haloLayer = LoomEffects.shapeLayer(scale: System.backingScale)
+-    private let coreLayers = (0 ..< QrStudioPillEffects.heatLevels * QrStudioPillEffects.alphaLevels).map { _ in LoomEffects.shapeLayer(scale: System.backingScale) }
+-
+-    private var state = QrStudioCodeState()
+-    private var pillSize: CGSize = .zero
+-    private(set) var scale: CGFloat = 2.0
+-    private var isActive = false
+-    private var isClosed = false
+-    private var shatter: QrStudioShatter?
+-    private var displayLink: LoomFrameLink?
+-    private var lastShapeTick: Double = -1.0
+-    private var lastSecond = 0.0
+-    private var labelContent: Value?
+-
+-    init() {
+-        self.burn.masksToBounds = true
+-        self.burn.isHidden = true
+-        self.cutMask.fillColor = PlatformColor.black.cgColor
+-        self.burn.mask = self.cutMask
+-        self.tintLayer.backgroundColor = PlatformColor.white.withAlphaComponent(0.82).cgColor
+-        self.flashLayer.backgroundColor = PlatformColor.white.cgColor
+-        self.flashLayer.opacity = 0.0
+-        for sublayer in [self.tintLayer, self.flashLayer, self.inkLayer] { self.burn.addSublayer(sublayer) }
+-        self.layer.addSublayer(self.burn)
+-        self.particlesLayer.isHidden = true
+-        self.layer.addSublayer(self.particlesLayer)
+-        self.haloLayer.compositingFilter = "plusL"
+-        for sublayer in [self.haloLayer] + self.coreLayers {
+-            sublayer.fillColor = PlatformColor.white.cgColor
+-            self.particlesLayer.addSublayer(sublayer)
+-        }
+-    }
+-
+-    deinit { self.displayLink?.invalidate() }
+-
+-    func layout(size: CGSize, scale: CGFloat, content: Value) {
+-        qrStudioEnsureTopDown(self.layer)
+-        let changedScale = self.scale != scale
+-        guard changedScale || self.pillSize != size || self.labelContent != content else { return }
+-        self.scale = scale
+-        self.pillSize = size
+-        self.applyGeometry()
+-        guard case let .record(label) = content else { return }
+-        let image = LoomArtwork.drawing("qr.fee-ink", bundle: .module, state: label.dictionary, size: size, scale: scale, space: qrStudioSRGB)
+-        self.labelContent = image == nil ? nil : content
+-        qrStudioNoActions { self.inkLayer.contents = image }
+-        self.lastShapeTick = -1.0
+-        self.applyFrame(time: QrStudioClock.now)
+-        if changedScale { self.scaleChanged?() }
+-    }
+-
+-    func update(state: QrStudioCodeState) {
+-        let kindChanged = self.labelContent != nil && (self.state.removeFee != state.removeFee || self.state.expires != state.expires)
+-        self.state = state
+-        guard !self.isClosed else { return }
+-        self.isActive = true
+-        if kindChanged { qrStudioFade(self.inkLayer, key: "text", label: true) }
+-        let time = QrStudioClock.now
+-        self.lastSecond = ceil(state.remaining(at: time))
+-        self.applyGeometry()
+-        self.lastShapeTick = -1.0
+-        self.applyFrame(time: time)
+-        self.updateDisplayLink()
+-    }
+-
+-    func close() {
+-        self.isClosed = true
+-        self.deactivate()
+-    }
+-
+-    func deactivate() {
+-        self.isActive = false
+-        self.shatter = nil
+-        self.burn.isHidden = true
+-        self.particlesLayer.isHidden = true
+-        self.updateDisplayLink()
+-    }
+-
+-    func startShatter(at time: Double, level: Double) {
+-        guard level > 0.005, self.pillSize.width > 0.0 else { return }
+-        self.shatter = QrStudioShatter(at: time, width: self.pillSize.width, level: level)
+-        self.updateDisplayLink()
+-    }
+-
+-    private func applyGeometry() {
+-        let bounds = CGRect(origin: .zero, size: self.pillSize)
+-        qrStudioNoActions {
+-            for layer in [self.layer, self.burn, self.cutMask, self.tintLayer, self.flashLayer, self.inkLayer] as [LoomHostLayer] { layer.frame = bounds }
+-            self.layer.contentsScale = self.scale
+-            self.inkLayer.contentsScale = self.scale
+-            self.burn.cornerRadius = bounds.height * 0.5
+-            self.particlesLayer.frame = bounds.insetBy(dx: -Self.particleMargin.width, dy: -Self.particleMargin.height)
+-        }
+-    }
+-
+-    private var needsDisplayLink: Bool {
+-        if let shatter = self.shatter, QrStudioClock.now - shatter.at < QrStudioShatter.duration { return true }
+-        return self.isActive && self.state.removeFee && self.state.expires
+-    }
+-
+-    private func updateDisplayLink() {
+-        if self.needsDisplayLink {
+-            if self.displayLink == nil {
+-                self.displayLink = LoomScreenFrames.shared.link(maxFps: 60, { [weak self] _ in self?.tick() })
+-            }
+-        } else if let displayLink = self.displayLink {
+-            displayLink.invalidate()
+-            self.displayLink = nil
+-        }
+-    }
+-
+-    private func tick() {
+-        let time = QrStudioClock.now
+-        if self.state.needsNextCode(at: time) { self.needsNextCode?() }
+-        if let shatter = self.shatter, time - shatter.at >= QrStudioShatter.duration { self.shatter = nil }
+-        self.applyFrame(time: time)
+-        self.updateDisplayLink()
+-    }
+-
+-    private func applyFrame(time: Double) {
+-        let size = self.pillSize
+-        guard size.width > 0.0 else { return }
+-        qrStudioNoActions {
+-            let shapeTick = QrStudioBurn.isPouring(self.state, at: time) ? time : floor(time * 20.0) / 20.0
+-            if shapeTick != self.lastShapeTick {
+-                self.lastShapeTick = shapeTick
+-                let front = QrStudioBurn.front(self.state, width: size.width, at: shapeTick)
+-                let outline = QrStudioPillRust.cutOutline(front: front, rect: CGRect(origin: .zero, size: size), time: shapeTick, liquid: QrStudioBurn.liquid(self.state, at: shapeTick))
+-                self.cutMask.path = LoomEffects.polygonPath(outline)
+-                self.burn.isHidden = outline.isEmpty
+-            }
+-            self.flashLayer.opacity = Float(0.7 * QrStudioBurn.flash(self.state, at: time))
+-            self.burn.opacity = self.shatter.map { Float(max(0.0, 1.0 - (time - $0.at) / 0.06)) } ?? 1.0
+-            var particles = QrStudioPillRust.timerParticles(self.state, pill: size, at: time)
+-            if let shatter = self.shatter { particles.append(contentsOf: QrStudioPillRust.shatterParticles(shatter, at: time)) }
+-            self.drawParticles(particles)
+-        }
+-        if self.state.removeFee && self.state.expires {
+-            let second = ceil(self.state.remaining(at: time))
+-            if second != self.lastSecond {
+-                self.lastSecond = second
+-                self.clockChanged?()
+-            }
+-        }
+-    }
+-
+-    private func drawParticles(_ particles: [QrStudioParticle]) {
+-        self.particlesLayer.isHidden = particles.isEmpty
+-        guard !particles.isEmpty else { return }
+-        let margin = Self.particleMargin, heatLevels = Self.heatLevels, alphaLevels = Self.alphaLevels
+-        var halo: [CGRect] = []
+-        var cores = [[CGRect]](repeating: [], count: heatLevels * alphaLevels)
+-        var haloAlpha = 0.0
+-        for p in particles {
+-            let rect = CGRect(x: p.x + margin.width - p.radius, y: p.y + margin.height - p.radius, width: p.radius * 2.0, height: p.radius * 2.0)
+-            if p.halo {
+-                halo.append(rect)
+-                haloAlpha = max(haloAlpha, p.alpha)
+-            } else {
+-                let hi = max(0, min(heatLevels - 1, Int(p.heat * Double(heatLevels))))
+-                let ai = max(0, min(alphaLevels - 1, Int(p.alpha * Double(alphaLevels))))
+-                cores[hi * alphaLevels + ai].append(rect)
+-            }
+-        }
+-        self.haloLayer.frame = self.particlesLayer.bounds
+-        self.haloLayer.path = LoomEffects.ellipsesPath(halo)
+-        self.haloLayer.opacity = Float(min(1.0, haloAlpha * 2.0))
+-        for (index, core) in self.coreLayers.enumerated() {
+-            core.frame = self.particlesLayer.bounds
+-            core.path = LoomEffects.ellipsesPath(cores[index])
+-            core.opacity = Float((Double(index % alphaLevels) + 0.5) / Double(alphaLevels))
+-        }
+-    }
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioPillRust.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioPillRust.swift
+deleted file mode 100644
+index 15f6e11b6..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioPillRust.swift
++++ /dev/null
+@@ -1,51 +0,0 @@
+-import Foundation
+-import QrStudioModel
+-import TelegramRust
+-
+-struct QrStudioParticle {
+-    var x: CGFloat
+-    var y: CGFloat
+-    var radius: CGFloat
+-    var alpha: Double
+-    var heat: Double
+-    var halo: Bool
+-}
+-
+-enum QrStudioPillRust {
+-    private static func values(_ operation: UInt64, _ values: [Double], stride: Int, limit: Int) -> ArraySlice<UInt64> {
+-        let input = values.map { $0.bitPattern.littleEndian }
+-        var output = [UInt64](repeating: 0, count: 1 + stride * limit)
+-        guard telegram_particles_qr_pill(operation, input, input.count * 8, &output, output.count * 8) == TELEGRAM_RUST_DONE else { return [] }
+-        let count = Double(bitPattern: UInt64(littleEndian: output[0]))
+-        guard count >= 0, count <= Double(limit), count.rounded(.towardZero) == count else { return [] }
+-        return output[1..<(1 + Int(count) * stride)]
+-    }
+-
+-    private static func particles(_ operation: UInt64, _ input: [Double], limit: Int) -> [QrStudioParticle] {
+-        let values = self.values(operation, input, stride: 6, limit: limit)
+-        func value(_ i: Int) -> Double { Double(bitPattern: UInt64(littleEndian: values[i])) }
+-        return stride(from: values.startIndex, to: values.endIndex, by: 6).map { (i: Int) -> QrStudioParticle in
+-            let x = CGFloat(value(i)), y = CGFloat(value(i + 1)), radius = CGFloat(value(i + 2))
+-            return QrStudioParticle(x: x, y: y, radius: radius, alpha: value(i + 3), heat: value(i + 4), halo: value(i + 5) != 0)
+-        }
+-    }
+-
+-    static func timerParticles(_ state: QrStudioCodeState, pill: CGSize, at time: Double) -> [QrStudioParticle] {
+-        guard state.removeFee, state.expires, pill.width > 0 else { return [] }
+-        return particles(0, [state.issuedAt, state.pourFrom, state.lifetime, Double(pill.width), Double(pill.height), time], limit: 512)
+-    }
+-
+-    static func shatterParticles(_ shatter: QrStudioShatter, at time: Double) -> [QrStudioParticle] {
+-        let since = time - shatter.at
+-        guard since >= 0, since < QrStudioShatter.duration, shatter.front > 1 else { return [] }
+-        return particles(1, [shatter.at, Double(shatter.width), shatter.level, time], limit: 600)
+-    }
+-
+-    static func cutOutline(front: CGFloat, rect: CGRect, time: Double, liquid: CGFloat) -> [CGPoint] {
+-        guard front > rect.minX else { return [] }
+-        let values = self.values(2, [Double(front), Double(rect.minX), Double(rect.minY), Double(rect.width), Double(rect.height), time, Double(liquid)], stride: 2, limit: 29)
+-        return stride(from: values.startIndex, to: values.endIndex, by: 2).map { i in
+-            CGPoint(x: Double(bitPattern: UInt64(littleEndian: values[i])), y: Double(bitPattern: UInt64(littleEndian: values[i + 1])))
+-        }
+-    }
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioModelTests/QrStudioCodePillTests.swift b/packages/QrStudioUI/Tests/QrStudioModelTests/QrStudioCodePillTests.swift
+deleted file mode 100644
+index d59e51915..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioModelTests/QrStudioCodePillTests.swift
++++ /dev/null
+@@ -1,102 +0,0 @@
+-import Foundation
+-import QrStudioModel
+-import XCTest
+-
+-final class QrStudioCodePillTests: XCTestCase {
+-    private func freeExpiring(at time: Double) -> QrStudioCodeState {
+-        var state = QrStudioCodeState()
+-        state.perform(.expire, at: time)
+-        return state
+-    }
+-
+-    func testPaidStateHasNoWhiteGlass() {
+-        let state = QrStudioCodeState()
+-        XCTAssertFalse(state.removeFee)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 10), 0)
+-    }
+-
+-    func testPourFillsThenBurnsDown() {
+-        let state = self.freeExpiring(at: 100)
+-        XCTAssertTrue(state.removeFee)
+-        XCTAssertTrue(state.expires)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 100), 0, accuracy: 0.001)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 100 + QrStudioBurn.refill), 210 * (1 - QrStudioBurn.refill / 60), accuracy: 0.1)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 130), 105, accuracy: 0.5)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 160), 0, accuracy: 0.001)
+-        var previous = CGFloat.greatestFiniteMagnitude
+-        for i in 1 ... 59 {
+-            let front = QrStudioBurn.front(state, width: 200, at: 100 + Double(i))
+-            XCTAssertLessThanOrEqual(front, previous)
+-            previous = front
+-        }
+-    }
+-
+-    func testPermanentHasNoWhiteGlass() {
+-        var state = self.freeExpiring(at: 0)
+-        state.perform(.permanent, at: 20)
+-        XCTAssertTrue(state.removeFee)
+-        XCTAssertFalse(state.expires)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 25), 0, accuracy: 0.001)
+-    }
+-
+-    func testRenewWhileExpiringPoursFromCurrentLevel() {
+-        var state = self.freeExpiring(at: 0)
+-        state.perform(.renew, at: 30)
+-        XCTAssertEqual(state.pourFrom, 0.5, accuracy: 0.001)
+-        XCTAssertEqual(QrStudioBurn.front(state, width: 200, at: 30), 105, accuracy: 0.5)
+-    }
+-
+-    func testRestoreReturnsToPaid() {
+-        var state = self.freeExpiring(at: 0)
+-        state.perform(.restore, at: 10)
+-        XCTAssertFalse(state.removeFee)
+-        XCTAssertFalse(state.expires)
+-    }
+-
+-    func testNextCodeIsDueShortlyBeforeTheCurrentOneExpires() {
+-        let state = self.freeExpiring(at: 0)
+-        XCTAssertFalse(state.needsNextCode(at: 39.5))
+-        XCTAssertTrue(state.needsNextCode(at: 40.5))
+-        var permanent = state
+-        permanent.perform(.permanent, at: 1)
+-        XCTAssertFalse(permanent.needsNextCode(at: 100))
+-    }
+-
+-    func testANewCodeRefillsWithItsOwnLifetime() {
+-        var state = self.freeExpiring(at: 0)
+-        state.adopt(deadline: 61.0 + 35.0, at: 61.0)
+-        XCTAssertEqual(state.issuedAt, 61.0)
+-        XCTAssertEqual(state.lifetime, 35.0, accuracy: 0.001)
+-        XCTAssertEqual(state.pourFrom, 0.0)
+-        XCTAssertEqual(state.remaining(at: 61.0), 35.0, accuracy: 0.001)
+-        XCTAssertEqual(QrStudioBurn.level(state, at: 61.0 + QrStudioBurn.refill), 1.0, accuracy: 0.02)
+-    }
+-
+-    func testACodeArrivingWhileThePourRunsKeepsIt() {
+-        var state = QrStudioCodeState()
+-        state.perform(.expire, at: 10.0)
+-        state.adopt(deadline: 10.1 + 45.0, at: 10.1)
+-        XCTAssertEqual(state.issuedAt, 10.0)
+-        XCTAssertEqual(state.remaining(at: 10.1), 45.0, accuracy: 0.001)
+-    }
+-
+-    func testShatterOnlyWhenWhiteIsLeft() {
+-        let expiring = self.freeExpiring(at: 0)
+-        XCTAssertTrue(QrStudioBurn.shatters(expiring, action: .permanent))
+-        XCTAssertTrue(QrStudioBurn.shatters(expiring, action: .restore))
+-        XCTAssertFalse(QrStudioBurn.shatters(expiring, action: .renew))
+-        var permanent = expiring
+-        permanent.perform(.permanent, at: 1)
+-        XCTAssertFalse(QrStudioBurn.shatters(permanent, action: .restore))
+-        XCTAssertFalse(QrStudioBurn.shatters(permanent, action: .expire))
+-        XCTAssertFalse(QrStudioBurn.shatters(QrStudioCodeState(), action: .restore))
+-    }
+-
+-    func testFlashPeaksAtTheEndOfThePour() {
+-        let state = self.freeExpiring(at: 0)
+-        XCTAssertEqual(QrStudioBurn.flash(state, at: 0.0), 0)
+-        XCTAssertEqual(QrStudioBurn.flash(state, at: QrStudioBurn.refill), 1, accuracy: 0.001)
+-        XCTAssertEqual(QrStudioBurn.flash(state, at: 2.0), 0)
+-    }
+-
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioPillRustTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioPillRustTests.swift
+deleted file mode 100644
+index 7623c3dfe..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioPillRustTests.swift
++++ /dev/null
+@@ -1,52 +0,0 @@
+-import Foundation
+-import XCTest
+-@testable import QrStudioUI
+-
+-final class QrStudioPillRustTests: XCTestCase {
+-    private func freeExpiring(at time: Double) -> QrStudioCodeState {
+-        var state = QrStudioCodeState()
+-        state.perform(.expire, at: time)
+-        return state
+-    }
+-
+-    func testPermanentHasNoOutline() {
+-        var state = self.freeExpiring(at: 0)
+-        state.perform(.permanent, at: 20)
+-        XCTAssertTrue(QrStudioPillRust.cutOutline(front: QrStudioBurn.front(state, width: 200, at: 25), rect: CGRect(x: 0, y: 0, width: 200, height: 24), time: 25, liquid: 0).isEmpty)
+-    }
+-
+-    func testBurnGeometry() {
+-        let rect = CGRect(x: 0, y: 0, width: 160, height: 24)
+-        XCTAssertTrue(QrStudioPillRust.cutOutline(front: 0, rect: rect, time: 1, liquid: 0).isEmpty)
+-        XCTAssertEqual(QrStudioPillRust.cutOutline(front: 80, rect: rect, time: 1, liquid: 0.5).count, 29)
+-        XCTAssertEqual(QrStudioPillRust.cutOutline(front: 200, rect: rect, time: 1, liquid: 0).count, 4)
+-    }
+-
+-    func testParticlesAreFiniteAndBounded() {
+-        let state = self.freeExpiring(at: 0)
+-        let pill = CGSize(width: 180, height: 24)
+-        var maxCount = 0
+-        for i in 0 ..< 200 {
+-            let time = Double(i) * 0.05
+-            let particles = QrStudioPillRust.timerParticles(state, pill: pill, at: time)
+-            maxCount = max(maxCount, particles.count)
+-            for particle in particles {
+-                XCTAssertTrue(particle.x.isFinite && particle.y.isFinite && particle.radius.isFinite)
+-                XCTAssertGreaterThan(particle.radius, 0)
+-                XCTAssertTrue((0.0 ... 1.0).contains(particle.alpha))
+-                XCTAssertTrue((0.0 ... 1.0).contains(particle.heat))
+-            }
+-        }
+-        XCTAssertGreaterThan(maxCount, 20)
+-        XCTAssertLessThan(maxCount, 400)
+-    }
+-
+-    func testShatterParticles() {
+-        let shatter = QrStudioShatter(at: 10, width: 180, level: 0.5)
+-        XCTAssertEqual(shatter.front, 95, accuracy: 0.001)
+-        let early = QrStudioPillRust.shatterParticles(shatter, at: 10.05)
+-        XCTAssertGreaterThan(early.count, 100)
+-        XCTAssertTrue(QrStudioPillRust.shatterParticles(shatter, at: 9.0).isEmpty)
+-        XCTAssertTrue(QrStudioPillRust.shatterParticles(shatter, at: 11.0).isEmpty)
+-    }
+-}
+diff --git a/packages/TelegramRust/Sources/CTelegramRust/telegram_rust.h b/packages/TelegramRust/Sources/CTelegramRust/telegram_rust.h
+index 5133aed49..4987d0983 100644
+--- a/packages/TelegramRust/Sources/CTelegramRust/telegram_rust.h
++++ b/packages/TelegramRust/Sources/CTelegramRust/telegram_rust.h
+@@ -264,7 +264,6 @@ TELEGRAM_RUST_FILL(telegram_pixel_mirror);
+ TelegramRustAnswer telegram_particles_reaction_tracks(uint64_t id, const void *_Nonnull input, size_t count);
+ uint32_t telegram_particles_reaction_sample(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
+ TelegramRustAnswer telegram_particles_burst_open(uint64_t id, const void *_Nonnull input, size_t count);
+-uint32_t telegram_particles_qr_pill(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
+ uint32_t telegram_particles_burst_advance(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
+ uint32_t telegram_particles_burst_read(uint64_t id, const void *_Nonnull input, size_t count, void *_Nonnull output, size_t length);
+ TelegramRustAnswer telegram_particles_confirm_open(uint64_t id, const void *_Nonnull input, size_t count);
+diff --git a/rust/app/src/particles.rs b/rust/app/src/particles.rs
+index f5f76eba8..64925fff2 100644
+--- a/rust/app/src/particles.rs
++++ b/rust/app/src/particles.rs
+@@ -222,7 +222,6 @@ loom_bridge::border! {
+ }
+ 
+ loom_bridge::border! {
+-    fill telegram_particles_qr_pill = telegram_particles::qr_pill::wire;
+     fill telegram_particles_burst_advance = burst_advance;
+     fill telegram_particles_burst_read = burst_read;
+     fill telegram_particles_confirm_advance = confirm_advance;
+diff --git a/rust/particles/src/lib.rs b/rust/particles/src/lib.rs
+index b6d0df215..e5bcd6639 100644
+--- a/rust/particles/src/lib.rs
++++ b/rust/particles/src/lib.rs
+@@ -10,5 +10,3 @@ pub mod reaction;
+ 
+ pub use burst::{Burst, Effect, Pieces};
+ pub use confirmation::{Confirmation, Input, SPRITES, STATES};
+-
+-pub mod qr_pill;
+diff --git a/rust/particles/src/qr_pill.rs b/rust/particles/src/qr_pill.rs
+deleted file mode 100644
+index 6430f87c1..000000000
+--- a/rust/particles/src/qr_pill.rs
++++ /dev/null
+@@ -1,443 +0,0 @@
+-#[derive(Clone, Copy)]
+-pub struct State {
+-    pub issued: f64,
+-    pub pour_from: f64,
+-    pub lifetime: f64,
+-}
+-type Particle = [f64; 6];
+-const BAND: f64 = 10.;
+-const EDGE: f64 = 4.;
+-const REFILL: f64 = 0.36;
+-const SWIFT_REFERENCE_TURN: f64 = 6283. / 1000.;
+-fn hash(x: i32, y: i32) -> f64 {
+-    let mut h = (x as u32).wrapping_mul(0x8DA6_B343) ^ (y as u32).wrapping_mul(0xD816_3841);
+-    h ^= h >> 13;
+-    h = h.wrapping_mul(0x5BD1_E995);
+-    h ^= h >> 15;
+-    f64::from(h & 0xffff) / 65535.
+-}
+-fn smooth(x: f64) -> f64 {
+-    x * x * (3. - 2. * x)
+-}
+-fn noise(x: f64, y: f64) -> f64 {
+-    let ix = x.floor();
+-    let iy = y.floor();
+-    let ux = smooth(x - ix);
+-    let uy = smooth(y - iy);
+-    let i = ix as i32;
+-    let j = iy as i32;
+-    let a = hash(i, j);
+-    let b = hash(i.wrapping_add(1), j);
+-    let c = hash(i, j.wrapping_add(1));
+-    let d = hash(i.wrapping_add(1), j.wrapping_add(1));
+-    let ab = a + (b - a) * ux;
+-    ab + (c + (d - c) * ux - ab) * uy
+-}
+-fn ragged(y: f64, t: f64) -> f64 {
+-    0.55 * noise(y / 2.6 + 11., t * 0.7) + 0.45 * noise(y / 0.9 + 3., t * 1.6)
+-}
+-fn meniscus(y: f64, h: f64, t: f64) -> f64 {
+-    let u = (y - h / 2.) / (h / 2.);
+-    7. * u * u + 0.9 * (y * 0.7 + t * 16.).sin()
+-}
+-fn chord(y: f64, h: f64) -> f64 {
+-    let r = h / 2.;
+-    let dy = y - r;
+-    (r * r - dy * dy).max(0.).sqrt()
+-}
+-fn capsule_right(y: f64, w: f64, h: f64) -> f64 {
+-    w - h / 2. + chord(y, h)
+-}
+-fn capsule_left(y: f64, h: f64) -> f64 {
+-    h / 2. - chord(y, h)
+-}
+-fn front(s: State, w: f64, t: f64) -> f64 {
+-    let x = ((t - s.issued) / REFILL).clamp(0., 1.);
+-    let pour = s.pour_from + (1. - s.pour_from) * (0.55 * x + 0.45 * x * x);
+-    (w + BAND) * ((s.lifetime - (t - s.issued)).max(0.) / s.lifetime).min(pour)
+-}
+-fn burst(o: &mut Vec<Particle>, x: f64, y: f64, r: f64, a: f64) {
+-    o.push([x, y, r * 3.2, 0.3 * a, 1., 1.]);
+-    o.push([x, y, r, a, 1., 0.]);
+-}
+-fn pour(s: State, w: f64, h: f64, t: f64, o: &mut Vec<Particle>) {
+-    let since = t - s.issued;
+-    if since < 0. || since >= REFILL + 0.5 {
+-        return;
+-    }
+-    for k in 0..18 {
+-        let born = REFILL * k as f64 / 18.;
+-        let r = |salt| hash(k + 9000, salt);
+-        let life = 0.22 + 0.2 * r(3);
+-        let tau = since - born;
+-        if tau < 0. || tau >= life {
+-            continue;
+-        }
+-        let y = 2. + (h - 4.) * r(1);
+-        let bf = front(s, w, s.issued + born);
+-        let x0 = (bf - meniscus(y, h, s.issued + born)).min(capsule_right(y, w, h));
+-        let k01 = tau / life;
+-        burst(
+-            o,
+-            x0 + (-14. + 32. * r(4)) * tau,
+-            y - (20. + 40. * r(5)) * tau + 18. * tau * tau,
+-            (0.5 + 0.9 * r(8)) * (1. - 0.5 * k01),
+-            (1. - k01).powf(1.2),
+-        );
+-    }
+-    let dt = since - REFILL;
+-    if dt < 0. {
+-        return;
+-    }
+-    for k in 0..26 {
+-        let r = |salt| hash(k + 7000, salt);
+-        let life = 0.25 + 0.25 * r(3);
+-        if dt >= life {
+-            continue;
+-        }
+-        let k01 = dt / life;
+-        let angle = (r(1) - 0.5) * 2.5;
+-        let distance = (110. + 170. * r(4)) * (1. - (-6. * dt).exp()) / 6.;
+-        let y0 = h * (0.12 + 0.76 * r(2));
+-        let x0 = capsule_right(y0, w, h) - 2.;
+-        burst(
+-            o,
+-            x0 + angle.cos() * distance,
+-            y0 + angle.sin() * distance - 10. * dt,
+-            (0.7 + 1.4 * r(8)) * (1. - 0.6 * k01),
+-            (1. - k01).powf(1.3),
+-        );
+-    }
+-}
+-#[derive(Clone, Copy)]
+-struct DustSeed {
+-    born: f64,
+-    life: f64,
+-    spark: bool,
+-    y: f64,
+-    edge_x: f64,
+-    vx: f64,
+-    vy: f64,
+-    phase_x: f64,
+-    phase_y: f64,
+-    radius: f64,
+-}
+-type DustKey = [u64; 5];
+-type DustCache = Option<(DustKey, Vec<Option<(i64, Option<DustSeed>)>>)>;
+-thread_local! { static DUST: std::cell::RefCell<DustCache> = const { std::cell::RefCell::new(None) }; }
+-fn dust_seed(k: i64, s: State, w: f64, h: f64, start: f64) -> Option<DustSeed> {
+-    let born = start + k as f64 / 90.;
+-    let r = |salt| hash(k as i32, salt);
+-    let spark = r(9) > 0.92;
+-    let life = if spark {
+-        0.6 + 0.5 * r(3)
+-    } else {
+-        1.1 + 1.1 * r(3)
+-    };
+-    let bf = front(s, w, born);
+-    if bf <= 1. {
+-        return None;
+-    }
+-    let y = 1.5 + (h - 3.) * r(1);
+-    let edge_x = (bf - EDGE * ragged(y, born)).min(capsule_right(y, w, h)) - 0.8 + 1.4 * r(2);
+-    if edge_x <= 0. {
+-        return None;
+-    }
+-    let speed = if spark { 2.2 } else { 1. };
+-    Some(DustSeed {
+-        born,
+-        life,
+-        spark,
+-        y,
+-        edge_x,
+-        vx: (8. + 24. * r(4)) * speed,
+-        vy: (4. + 14. * r(5)) * speed,
+-        phase_x: SWIFT_REFERENCE_TURN * r(6),
+-        phase_y: SWIFT_REFERENCE_TURN * r(7),
+-        radius: if spark {
+-            0.6
+-        } else {
+-            0.45 + 1.3 * r(8).powf(2.2)
+-        },
+-    })
+-}
+-pub fn timer(s: State, w: f64, h: f64, t: f64) -> Vec<Particle> {
+-    let mut o = Vec::with_capacity(400);
+-    if w <= 0. {
+-        return o;
+-    }
+-    pour(s, w, h, t, &mut o);
+-    let start = s.issued + REFILL;
+-    if t <= start {
+-        return o;
+-    }
+-    let now = front(s, w, t);
+-    if now > 1. {
+-        for j in 0..8 {
+-            let y = 2. + (h - 4.) * j as f64 / 7.;
+-            let x = now - EDGE * ragged(y, t);
+-            if x >= capsule_right(y, w, h) - 0.5 {
+-                continue;
+-            }
+-            let flicker = noise(j as f64 * 3.1, t * 3.2);
+-            o.push([
+-                x,
+-                y,
+-                1.8 + 1.2 * flicker,
+-                0.15 * (0.5 + 0.5 * flicker),
+-                1.,
+-                1.,
+-            ]);
+-        }
+-    }
+-    let first = ((t - 2.2 - start) * 90.).floor().max(0.) as i64;
+-    let last = ((t - start) * 90.).floor() as i64;
+-    if last < first {
+-        return o;
+-    }
+-    DUST.with(|cache| {
+-        let mut cache = cache.borrow_mut();
+-        let key = [
+-            s.issued.to_bits(),
+-            s.pour_from.to_bits(),
+-            s.lifetime.to_bits(),
+-            w.to_bits(),
+-            h.to_bits(),
+-        ];
+-        if !cache.as_ref().is_some_and(|(old, _)| *old == key) {
+-            *cache = Some((key, vec![None; 256]));
+-        }
+-        let ring = &mut cache.as_mut().unwrap().1;
+-        for k in first..=last {
+-            let i = (k as usize) % ring.len();
+-            if !ring[i].is_some_and(|(old, _)| old == k) {
+-                ring[i] = Some((k, dust_seed(k, s, w, h, start)));
+-            }
+-            let Some((_, Some(d))) = ring[i] else {
+-                continue;
+-            };
+-            let tau = t - d.born;
+-            if tau < 0. || tau >= d.life {
+-                continue;
+-            }
+-            let k01 = tau / d.life;
+-            let px =
+-                d.edge_x + d.vx * tau + 7. * tau * tau + 2.2 * (2.6 * tau + d.phase_x).sin() * tau;
+-            let py = d.y - d.vy * tau - 6. * tau * tau + 1.8 * (3.3 * tau + d.phase_y).cos() * tau;
+-            let radius = d.radius * (1. - 0.5 * k01);
+-            let heat = (1. - k01 * if d.spark { 1.4 } else { 2.5 }).max(0.);
+-            let alpha = (tau * 12.).min(1.) * (1. - k01).powf(1.4) * 0.95;
+-            if heat > 0.05 {
+-                o.push([
+-                    px,
+-                    py,
+-                    radius * 3. * (0.6 + 0.4 * heat),
+-                    0.22 * alpha * heat,
+-                    heat,
+-                    1.,
+-                ]);
+-            }
+-            o.push([px, py, radius, alpha, heat, 0.]);
+-        }
+-    });
+-
+-    o
+-}
+-#[derive(Clone, Copy)]
+-struct ShatterSeed {
+-    x: f64,
+-    y: f64,
+-    cos: f64,
+-    sin: f64,
+-    speed: f64,
+-    life: f64,
+-    fine: bool,
+-    phase: f64,
+-    fall: f64,
+-    size: f64,
+-}
+-thread_local! { static SHATTER: std::cell::RefCell<Option<(u64,u64,Vec<ShatterSeed>)>> = const { std::cell::RefCell::new(None) }; }
+-fn shatter_seeds(w: f64, front: f64) -> Vec<ShatterSeed> {
+-    let h = 24.;
+-    let count = (70. + 230. * front / w.max(1.)) as i32;
+-    let cx = front / 2.;
+-    let cy = h / 2.;
+-    let mut seeds = Vec::with_capacity(count as usize);
+-    for k in 0..count {
+-        let r = |salt| hash(k.wrapping_add(5000), salt);
+-        let y = 1. + (h - 2.) * r(2);
+-        let left = capsule_left(y, h);
+-        let right = front.min(capsule_right(y, w, h));
+-        if right <= left {
+-            continue;
+-        }
+-        let x = left + (right - left) * r(1);
+-        let dx0 = (x - cx) / cx.max(1.);
+-        let dy0 = (y - cy) / cy * 1.6;
+-        let a = dy0.atan2(dx0) + (r(3) - 0.5) * 1.6;
+-        let len = (dx0 * dx0 + dy0 * dy0).sqrt();
+-        let fine = r(8) < 0.82;
+-        let life = if fine {
+-            0.35 + 0.3 * r(5)
+-        } else {
+-            0.5 + 0.25 * r(5)
+-        };
+-        let speed = (if fine {
+-            150. + 300. * r(4)
+-        } else {
+-            80. + 120. * r(4)
+-        }) * (0.55 + 0.45 * len.min(1.));
+-        let size = if fine {
+-            0.45 + 0.9 * r(9).powf(1.6)
+-        } else {
+-            1.4 + 1.6 * r(9)
+-        };
+-        seeds.push(ShatterSeed {
+-            x,
+-            y,
+-            cos: a.cos(),
+-            sin: a.sin(),
+-            speed,
+-            life,
+-            fine,
+-            phase: SWIFT_REFERENCE_TURN * r(6),
+-            fall: 10. + 16. * r(7),
+-            size,
+-        });
+-    }
+-    seeds
+-}
+-pub fn shatter(at: f64, w: f64, level: f64, t: f64) -> Vec<Particle> {
+-    let since = t - at;
+-    let front = w.min(level * (w + BAND));
+-    let mut o = Vec::new();
+-    if since < 0. || since >= 0.75 || front <= 1. {
+-        return o;
+-    }
+-    let heat = (1. - since / 0.2).max(0.);
+-    let fine_drag = 1. - (-6. * since).exp();
+-    let coarse_drag = 1. - (-4.5 * since).exp();
+-    SHATTER.with(|cache| {
+-        let mut cache = cache.borrow_mut();
+-        let key = (w.to_bits(), front.to_bits());
+-        if !cache.as_ref().is_some_and(|(a, b, _)| (*a, *b) == key) {
+-            *cache = Some((key.0, key.1, shatter_seeds(w, front)));
+-        }
+-        let seeds = &cache.as_ref().unwrap().2;
+-        o.reserve(seeds.len() * 2);
+-        for seed in seeds {
+-            if since >= seed.life {
+-                continue;
+-            }
+-            let travel = if seed.fine {
+-                seed.speed * fine_drag / 6.
+-            } else {
+-                seed.speed * coarse_drag / 4.5
+-            };
+-            let k01 = since / seed.life;
+-            let px = seed.x + seed.cos * travel + 2.4 * (5. * since + seed.phase).sin() * since;
+-            let py = seed.y + seed.sin * travel - seed.fall * since * since;
+-            let size = seed.size * (1. - 0.45 * k01);
+-            let alpha = (1. - k01).powf(1.25);
+-            if heat > 0.05 {
+-                o.push([px, py, size * 3., 0.28 * heat, heat, 1.]);
+-            }
+-            o.push([px, py, size, alpha, heat, 0.]);
+-        }
+-    });
+-    o
+-}
+-pub fn outline(front: f64, x: f64, y: f64, w: f64, h: f64, t: f64, liquid: f64) -> Vec<[f64; 2]> {
+-    let max_x = x + w;
+-    let max_y = y + h;
+-    if front >= max_x + BAND {
+-        return vec![
+-            [x - 2., y - 2.],
+-            [max_x + 2., y - 2.],
+-            [max_x + 2., max_y + 2.],
+-            [x - 2., max_y + 2.],
+-        ];
+-    }
+-    if front <= x {
+-        return vec![];
+-    }
+-    let mut o = Vec::with_capacity(29);
+-    o.push([x - 2., y - 2.]);
+-    for i in 0..=26 {
+-        let yy = y - 2. + (h + 4.) * i as f64 / 26.;
+-        o.push([
+-            front - EDGE * ragged(yy, t) * (1. - liquid) - meniscus(yy - y, h, t) * liquid,
+-            yy,
+-        ]);
+-    }
+-    o.push([x - 2., max_y + 2.]);
+-    o
+-}
+-pub fn wire(id: u64, input: &[u8], output: &mut [u8]) -> bool {
+-    let expected = match id {
+-        0 => 48,
+-        1 => 32,
+-        2 => 56,
+-        _ => return false,
+-    };
+-    if input.len() != expected || output.len() < 8 {
+-        return false;
+-    }
+-    let v: Vec<_> = input
+-        .chunks_exact(8)
+-        .map(|p| f64::from_le_bytes(p.try_into().unwrap()))
+-        .collect();
+-    if v.iter().any(|x| !x.is_finite() || x.abs() > 1e8) {
+-        return false;
+-    }
+-    fn write<const N: usize>(o: &mut [u8], rows: Vec<[f64; N]>) -> bool {
+-        let len = 8 + 8 * N * rows.len();
+-        if len > o.len() {
+-            return false;
+-        }
+-        o[..8].copy_from_slice(&(rows.len() as f64).to_le_bytes());
+-        for (dst, value) in o[8..len]
+-            .chunks_exact_mut(8)
+-            .zip(rows.into_iter().flatten())
+-        {
+-            dst.copy_from_slice(&value.to_le_bytes());
+-        }
+-        true
+-    }
+-    match (id, v.as_slice()) {
+-        (0, [issued, pour_from, lifetime, w, h, t])
+-            if *lifetime > 0. && *h > 0. && *w >= 0. && (*t - *issued).abs() < 1e7 =>
+-        {
+-            write(
+-                output,
+-                timer(
+-                    State {
+-                        issued: *issued,
+-                        pour_from: *pour_from,
+-                        lifetime: *lifetime,
+-                    },
+-                    *w,
+-                    *h,
+-                    *t,
+-                ),
+-            )
+-        }
+-        (1, [at, w, level, t]) if *w >= 0. => write(output, shatter(*at, *w, *level, *t)),
+-        (2, [f, x, y, w, h, t, l]) if *h > 0. && *w >= 0. => {
+-            write(output, outline(*f, *x, *y, *w, *h, *t, *l))
+-        }
+-        _ => false,
+-    }
+-}
+-
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    #[test]
+-    fn capsule_at_center() {
+-        assert!(capsule_left(12., 24.).abs() <= 0.001);
+-        assert!((capsule_right(12., 100., 24.) - 100.).abs() <= 0.001);
+-    }
+-}
+diff --git a/rust/particles/tests/qr_pill.rs b/rust/particles/tests/qr_pill.rs
+deleted file mode 100644
+index ae3d77d24..000000000
+--- a/rust/particles/tests/qr_pill.rs
++++ /dev/null
+@@ -1,79 +0,0 @@
+-use telegram_particles::qr_pill::{State, outline, shatter, timer, wire};
+-
+-fn compare(a: &[f64], b: &[f64]) {
+-    assert_eq!(a.len(), b.len());
+-    for (a, b) in a.iter().zip(b) {
+-        assert!(
+-            (a - b).abs() <= 1e-10 * a.abs().max(b.abs()).max(1.),
+-            "{a} != {b}"
+-        );
+-    }
+-}
+-fn digest(p: &[[f64; 6]]) -> [f64; 7] {
+-    let mut values = [0.; 7];
+-    values[0] = p.len() as f64;
+-    for row in p {
+-        for i in 0..6 {
+-            values[i + 1] += row[i];
+-        }
+-    }
+-    values
+-}
+-#[test]
+-fn recorded_swift_frames() {
+-    for line in include_str!("qr_pill_swift.txt").lines() {
+-        let mut words = line.split_whitespace();
+-        let kind = words.next().unwrap();
+-        let v: Vec<f64> = words.map(|s| s.parse().unwrap()).collect();
+-        match kind {
+-            "T" => compare(
+-                &digest(&timer(
+-                    State {
+-                        issued: 0.,
+-                        pour_from: v[3],
+-                        lifetime: 60.,
+-                    },
+-                    v[0],
+-                    v[1],
+-                    v[2],
+-                )),
+-                &v[4..],
+-            ),
+-            "S" => compare(&digest(&shatter(0., v[0], v[1], v[2])), &v[3..]),
+-            "O" => {
+-                let p = outline(v[0], 0., 0., v[1], v[2], v[3], v[4]);
+-                compare(
+-                    &[
+-                        p.len() as f64,
+-                        p.iter().map(|x| x[0]).sum(),
+-                        p.iter().map(|x| x[1]).sum(),
+-                    ],
+-                    &v[5..],
+-                );
+-            }
+-            _ => panic!(),
+-        }
+-    }
+-}
+-#[test]
+-fn bounded_wire_and_cache_changes() {
+-    let mut out = [0u8; 8];
+-    assert!(!wire(0, &[0; 49], &mut out));
+-    assert!(!wire(3, &[0; 48], &mut out));
+-    let invalid = [f64::NAN, 0., 60., 100., 24., 1.]
+-        .into_iter()
+-        .flat_map(f64::to_le_bytes)
+-        .collect::<Vec<_>>();
+-    assert!(!wire(0, &invalid, &mut out));
+-    let s = State {
+-        issued: 0.,
+-        pour_from: 0.,
+-        lifetime: 60.,
+-    };
+-    let a = timer(s, 100., 24., 0.4);
+-    let _ = timer(s, 210., 24., 0.4);
+-    assert_eq!(a, timer(s, 100., 24., 0.4));
+-    let a = shatter(0., 100., 0.6, 0.2);
+-    let _ = shatter(0., 200., 0.8, 0.1);
+-    assert_eq!(a, shatter(0., 100., 0.6, 0.2));
+-}
+diff --git a/rust/particles/tests/qr_pill_swift.txt b/rust/particles/tests/qr_pill_swift.txt
+deleted file mode 100644
+index 11be14398..000000000
+--- a/rust/particles/tests/qr_pill_swift.txt
++++ /dev/null
+@@ -1,36 +0,0 @@
+-T 100.0 18.0 0.0 0.0 2.0 -3.2713559919564847 25.27718013275349 3.4421927214465553 1.3 2.0 1.0
+-S 100.0 0.1 0.0 190.0 1322.342610812713 2166.330144197755 392.62195916653496 121.6000000000001 190.0 95.0
+-O 0.0 100.0 18.0 0.0 1.0 0 0.0 0.0
+-T 131.0 19.0 0.43 0.25 92.0 11166.723165190286 635.9291968845134 193.95909348657113 33.924973822465155 91.19420800595452 46.0
+-S 131.0 0.17 0.05 224.0 3237.8749739828036 2349.817159792888 458.68972411588004 121.68320225408532 168.0 112.0
+-O 139.9895 131.0 19.0 0.43 0.5499259259259258 29 3693.445761731123 275.5
+-T 162.0 20.0 0.86 0.5 92.0 15312.063462038635 697.7852505169221 124.72968946747504 34.40748762422546 56.62916043967806 46.0
+-S 162.0 0.24000000000000002 0.1 256.0 5872.352078933219 2445.4581419131077 488.656325273109 114.6296843624469 128.0 128.0
+-O 169.53466666666668 162.0 20.0 0.86 0.0 29 4512.970537884103 290.0
+-T 193.0 21.0 1.29 0.0 138.0 27846.75047356714 574.2802545108467 152.92831002639872 49.37274294813923 58.67463070777016 56.0
+-S 193.0 0.31000000000000005 0.15000000000000002 288.0 10002.825501111316 2501.3782078474246 535.4854475772557 101.84266548811073 71.99999999999999 144.0
+-O 198.6355 193.0 21.0 1.29 0.0 29 5302.574243788689 304.49999999999994
+-T 224.0 22.0 1.72 0.25 174.0 41288.77671235252 273.2078268437416 168.05080463908712 54.86222844505618 57.37565090548743 56.0
+-S 224.0 0.38 0.2 161.0 7800.651087064264 1257.0950277555587 140.89261579589706 85.08429048987571 0.0 0.0
+-O 227.292 224.0 22.0 1.72 0.0 29 6073.313344255595 319.0
+-T 255.0 23.0 2.15 0.5 191.0 51886.97234788063 -150.77952326013246 195.07720043029218 56.212132824503676 60.035715067280734 54.0
+-S 255.0 0.45000000000000007 0.25 177.0 11262.498086991252 1128.1132593258565 145.84984215383543 74.12288755975786 0.0 0.0
+-O 255.5041666666667 255.0 23.0 2.15 0.0 29 6840.829826300259 333.5
+-T 286.0 24.0 2.58 0.0 205.0 61929.39651914534 -85.5815960443834 203.0803123785128 56.971243237156074 64.6760975016812 63.0
+-S 286.0 0.52 0.30000000000000004 193.0 15460.677755276161 976.4055268981028 151.87988383662363 61.66166537221352 0.0 0.0
+-O 283.27200000000005 286.0 24.0 2.58 0.0 29 7595.624049282986 348.0
+-T 317.0 18.0 3.01 0.25 205.0 67761.25391060185 -556.9466449289155 213.70221975286395 58.17401623644543 68.34783580987346 65.0
+-S 317.0 0.5900000000000001 0.35000000000000003 209.0 20808.92683898124 934.2285013506204 156.218969316286 48.17116015901971 0.0 0.0
+-O 310.5955 317.0 18.0 3.01 0.0 29 8336.384178090539 261.0
+-T 348.0 19.0 3.44 0.5 209.0 74857.36207568893 -476.54574213193894 237.59149543360869 58.09163017805362 70.00202368133894 67.0
+-S 348.0 0.66 0.4 193.0 24041.327090326187 756.1292152622834 142.39441758562532 35.19239908959053 0.0 0.0
+-O 337.4746666666667 348.0 19.0 3.44 0.0 29 9057.842643543621 275.5
+-T 379.0 20.0 3.87 0.0 209.0 80607.03335350387 -291.92786116433047 236.70505816626886 59.55040558410844 69.47108523889062 67.0
+-S 379.0 0.7300000000000001 0.45 168.0 25482.529266246696 398.99026673512003 129.50189134690007 23.70935291528863 0.0 0.0
+-O 363.9095 379.0 20.0 3.87 0.0 29 9765.368689554947 290.0
+-T 410.0 21.0 4.3 0.25 204.0 83836.11804732206 -296.1456038005497 228.82839709162258 59.55583631109656 64.48648104764108 61.0
+-S 410.0 0.8 0.5 146.0 26453.268814307223 412.918098184396 114.1267636903657 14.71608452360908 0.0 0.0
+-O 389.9 410.0 21.0 4.3 0.0 29 10461.092882582683 304.49999999999994
+-T 441.0 22.0 4.7299999999999995 0.5 212.0 93025.61492372473 -447.6444924338582 222.82826288818444 57.96501154621083 64.51791687118515 60.0
+-S 441.0 0.87 0.55 107.0 21303.96379849288 459.41676876541004 86.85564548879992 7.623303779163218 0.0 0.0
+-O 415.44616666666667 441.0 22.0 4.7299999999999995 0.0 29 11154.644998499356 319.0

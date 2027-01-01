@@ -1,0 +1,1094 @@
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+index ec8d914d1..160aae113 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/contracts.json
+@@ -9575,12 +9575,12 @@
+       "events": {}, "ids": [], "roles": [], "sizes": {},
+       "sample": "spark: true, ink: \"#3388ee\", size: 12"
+     },
+-    "QrStudioRevealMask": {
++    "QrStudioBackdropWave": {
+       "family": "containers", "version": 1, "protected": false,
+-      "summary": "The feathered alpha mask for the QR Studio backdrop reveal: a square of side points with an opaque white disc through radius 0.72 and a linear fade to a transparent edge.",
+-      "parameters": ["side"],
++      "summary": "The wave that uncovers a new QR Studio backdrop from the card outwards: a feathered growing mask over the content and the soft light ring at its edge. The caller supplies the backdrop as content and the measured plan.",
++      "parameters": ["plan"],
+       "events": {}, "ids": [], "roles": [], "sizes": {},
+-      "sample": "side: 128"
++      "sample": "plan: [\"duration\": 0.9, \"start\": [0.5, 0.5], \"edgeEnd\": [1.2, 1.2], \"ringEnd\": [1.1, 1.1], \"edge\": [[0, 0, 0.1], [0, 0.8, 1]], \"ring\": [[0, 0.05, 0.1], [0.9, 0.95, 1]], \"glow\": [0, 0]]"
+     },
+     "QrStudioGiftGradient": {
+       "family": "containers", "version": 1, "protected": false,
+diff --git a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+index 464a95571..f3e507f2d 100644
+--- a/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
++++ b/packages/LoomTelegram/Sources/LoomTelegram/Resources/families/containers.loom
+@@ -477,8 +477,18 @@ component QrStudioCanvas(color) {
+ component QrStudioSelectionRing(size, radius, curve, ink) {
+     Rect().color(.clear).frame(width: size, height: size).cornerRadius(radius, curve: curve).border(ink, 2)
+ }
+-component QrStudioRevealMask(side) {
+-    Rect().frame(width: side, height: side).gradient(type: "radial", colors: ["#ffffffff", "#ffffffff", "#ffffff00"], stops: [0, 0.72, 1], start: [0.5, 0.5], end: [1, 1])
++component QrStudioBackdropWave(plan) {
++    ZStack(alignment: .topLeading) {
++        ZStack(alignment: .topLeading) { content }.fillWidth().fillHeight().mask {
++            Rect().fillWidth().fillHeight()
++                .gradient(type: "radial", colors: ["#ffffffff", "#ffffffff", "#ffffff00"], stops: last(plan.edge), start: plan.start, end: plan.edgeEnd)
++                .keyframes(gradientStops: plan.edge, duration: plan.duration, curve: "linear")
++        }
++        Rect().fillWidth().fillHeight()
++            .gradient(type: "radial", colors: ["#ffffff00", "#ffffff80", "#ffffff00"], stops: last(plan.ring), start: plan.start, end: plan.ringEnd)
++            .opacity(0).blend("plusL")
++            .keyframes(opacity: plan.glow, gradientStops: plan.ring, duration: plan.duration, curve: "linear")
++    }.fillWidth().fillHeight()
+ }
+ component QrStudioGiftGradient(colors, side) {
+     Circle().gradient(colors: colors, type: "radial").frame(width: side, height: side)
+diff --git a/packages/QrStudioUI/Package.swift b/packages/QrStudioUI/Package.swift
+index 401690ada..84b340eae 100644
+--- a/packages/QrStudioUI/Package.swift
++++ b/packages/QrStudioUI/Package.swift
+@@ -69,7 +69,6 @@ package = Package(
+             .product(name: "SharedCore", package: "SharedCore"),
+             .product(name: "TelegramContext", package: "TelegramContext"),
+             .product(name: "TelegramTheme", package: "TelegramTheme"),
+-            .product(name: "PlatformServices", package: "PlatformServices"),
+         ] + (drawsPictures ? [.product(name: "LoomDesktopHost", package: "LoomDesktop"), .product(name: "LoomRenderer", package: "Loom")] : []),
+         exclude: portableOnly ? macOnlyTests : [], swiftSettings: portableOnly ? [.define(drawsPictures ? "DRAWS_PICTURES" : "SKIPS_PICTURES")] : []),
+     ]
+diff --git a/packages/QrStudioUI/Sources/QrStudioModel/QrStudioMotion.swift b/packages/QrStudioUI/Sources/QrStudioModel/QrStudioMotion.swift
+deleted file mode 100644
+index 7f2691ff5..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioModel/QrStudioMotion.swift
++++ /dev/null
+@@ -1,25 +0,0 @@
+-package enum QrStudioCurve {
+-    package static func smooth(_ x: Double) -> Double { x * x * (3.0 - 2.0 * x) }
+-
+-    package static func clamp01(_ x: Double) -> Double { min(1.0, max(0.0, x)) }
+-}
+-
+-package struct QrStudioStageStack<Item> {
+-    package private(set) var layers: [(id: Int, item: Item)] = []
+-    private var serial = 0
+-
+-    package init() {}
+-
+-    package mutating func push(_ item: Item) -> Int {
+-        self.serial += 1
+-        self.layers.append((self.serial, item))
+-        return self.serial
+-    }
+-
+-    package mutating func revealCompleted(id: Int) -> [Item] {
+-        guard let index = self.layers.firstIndex(where: { $0.id == id }) else { return [] }
+-        let removed = self.layers.prefix(index).map(\.item)
+-        self.layers.removeFirst(index)
+-        return removed
+-    }
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom
+index 1d50bd08d..556c291da 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.loom
+@@ -1,6 +1,5 @@
+ state result = nil
+ state qrFade = nil
+-state qrReveal = nil
+ 
+ on fade(label) {
+     result = ["transition": "fade", "duration": qrFade != nil ? qrFade / 1000 : label ? 0.2 : 0.25, "curve": label ? nil : "easeInOut"]
+@@ -15,34 +14,4 @@ on frames(n, period, group, groups, epoch, now, paused, first) {
+               "repeat": true, "since": first ? epoch - offset + ceil(cycles) * period : epoch, "offset": first ? 0 : offset]
+ }
+ 
+-func radiusAt(t, center, size, feather) {
+-    let dx = max(center[0], size[0] - center[0])
+-    let dy = max(center[1], size[1] - center[1])
+-    return (sqrt(dx * dx + dy * dy) + feather) * t
+-}
+-
+-func wave(t, center, size, feather, band) {
+-    let u = 1 - (1 - t) * (1 - t)
+-    let r = max(0.01, radiusAt(u, center, size, feather))
+-    let peak = max(0.01, r - feather / 2)
+-    let outer = peak + band
+-    return ["radius": r, "outer": outer, "edge": [0, max(0, (r - feather) / r), 1],
+-        "ring": [max(0, (peak - band) / outer), peak / outer, 1], "alpha": sin(3.141592653589793 * min(1, u * 1.15))]
+-}
+-
+-func radial(clock, frames, center, size, radius, stops, colors) = [...clock,
+-    "center": [center[0] / size[0], center[1] / size[1]], "colors": colors,
+-    "params": ["endX": map(frames, f => (center[0] + f[radius]) / size[0]), "endY": map(frames, f => (center[1] + f[radius]) / size[1])],
+-    "gradientStops": map(frames, f => f[stops])]
+-
+-on reveal(center, size, since) {
+-    let clock = ["since": since, "duration": qrReveal == nil ? 0.9 : qrReveal / 1000, "curve": "linear"]
+-    let frames = map(range(31), i => wave(i / 30, center, size, 70, 12))
+-    let edge = radial(clock, frames, center, size, "radius", "edge", [1, 1, 0])
+-    let ring = radial(clock, frames, center, size, "outer", "ring", [0, 0.5, 0])
+-    let sides = map(frames, f => f.radius * 2 / 0.72)
+-    result = ["mask": edge, "ring": [...ring, "opacity": map(frames, f => f.alpha)],
+-              "disc": [...clock, "absolute": true, "width": sides, "height": sides, "side": last(sides)]]
+-}
+-
+ Spacer()
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom
+index 5eef45493..d475849a5 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.motion.test.loom
+@@ -22,14 +22,3 @@ test "the label uses the short fade" {
+     handle("fade", args: [false])
+     expect(state("result").duration == 0.12)
+ }
+-
+-test "the background wave covers the far corner and its feather, the ring goes dark" {
+-    handle("reveal", args: [[100, 100], [400, 500], 12])
+-    expect(count(state("result").mask.gradientStops) == 31)
+-    expect(state("result").mask.params.endX[30] == 1.675)
+-    expect(state("result").mask.params.endY[30] == 1.34)
+-    expect(state("result").mask.duration == 0.9)
+-    expect(state("result").ring.since == 12)
+-    expect(abs(state("result").ring.opacity[30]) < 0.00001)
+-    expect(abs(state("result").disc.side - 570 * 2 / 0.72) < 0.00001)
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.reveal-disc.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.reveal-disc.loom
+deleted file mode 100644
+index d194bc560..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.reveal-disc.loom
++++ /dev/null
+@@ -1 +0,0 @@
+-QrStudioRevealMask(side: 128)
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+index e3e828935..ef14b846f 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.loom
+@@ -24,6 +24,7 @@ import "./qr.username.place.loom"
+ import "./qr.ink.loom"
+ import "./qr.sweep.loom"
+ import "./qr.ash.loom"
++import "./qr.wave.loom"
+ 
+ state modalSize = nil
+ state screenScale = 2 from theme.scale()
+@@ -57,7 +58,9 @@ state data = [
+     "gifts": [],
+     "stillGifts": false,
+     "code": nil,
+-    "plane": ""
++    "plane": "",
++    "backdrop": nil,
++    "revealTime": 0.9
+ ] from app.cardSurface()
+ 
+ state pill = [
+@@ -95,6 +98,8 @@ state appliedStyle = nil
+ state appliedLocal = false
+ state revealTimer = nil
+ state revealed = false
++state scenes = []
++state sceneRun = 0
+ state giftsLoaded = false
+ state codeRemoveFee = false
+ state codeExpires = false
+@@ -496,6 +501,7 @@ func syncCode() {
+ on change(slot) {
+     let choice = [codeRemoveFee, codeExpires]
+     if slot == "address" || slot == "data" || slot == "screenScale" { syncUsernameLine() }
++    if slot == "data" { syncScene() }
+     if slot == "data" && lastBounceToken == nil { syncCardBounce(false) }
+     if style != nil && (slot == "style" || slot == "inventory") {
+         applyArtwork(slot == "style" || editedArtwork || artworkKind != "gift")
+@@ -572,6 +578,26 @@ func fadeCode(old) {
+     codeFadeTimer = after(0.5) { codeFade = nil }
+ }
+ 
++func settleScene(run) {
++    scenes = map(filter(scenes, scene => scene.run >= run), scene => scene.run == run ? [...scene, "wave": nil] : scene)
++}
++
++func syncScene() {
++    let next = data.backdrop
++    if next != nil && next.key != last(scenes)?.key {
++        let run = sceneRun + 1
++        sceneRun = run
++        let waves = next.animated && count(scenes) > 0
++        let scene = ["run": run, "key": next.key, "wave": waves ? wavePlan([200, cardCenterY()], [400, screenHeight()], data.revealTime ?? 0.9) : nil]
++        if waves {
++            scenes = scenes + [scene]
++            after(data.revealTime ?? 0.9) { settleScene(run) }
++        } else {
++            scenes = [scene]
++        }
++    }
++}
++
+ on saveArtwork() { peers.saveShareStyle() }
+ 
+ on dismiss() {
+@@ -921,7 +947,17 @@ component QrCard() {
+ }
+ 
+ QrStudioCanvas(color: cardBaseColor()) {
+-    Media("qrStudio.stage")
++    ZStack(alignment: .topLeading) {
++        for scene in scenes key scene.run {
++            if scene.wave != nil {
++                QrStudioBackdropWave(plan: scene.wave) {
++                    Media("qrStudio.backdrop:\(scene.run):1:\(scene.key)").fillWidth().fillHeight()
++                }.id("scene-\(scene.run)-wave")
++            } else {
++                Media("qrStudio.backdrop:\(scene.run):0:\(scene.key)").fillWidth().fillHeight().id("scene-\(scene.run)")
++            }
++        }
++    }
+         .fillWidth()
+         .fillHeight()
+         .id("stage")
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+index 19d8f37b5..653db5bae 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.studio.test.loom
+@@ -440,3 +440,48 @@ test "a new link wipes the old code away and a new ink fades in" {
+     advance(500)
+     expect(codeFade == nil)
+ }
++
++test "a new backdrop opens in a wave over the old one and the old one goes when it ends" {
++    set(data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": [], "revealTime": 0.9])
++    expect(count(scenes) == 0)
++    set(data: [...data, "backdrop": ["key": "color-a", "animated": true]])
++    handle("change", args: ["data"])
++    expect(count(scenes) == 1 && scenes[0].wave == nil && element("scene-1").exists)
++    set(data: [...data, "panelIsDark": true, "backdrop": ["key": "color-a", "animated": true]])
++    handle("change", args: ["data"])
++    expect(count(scenes) == 1 && scenes[0].run == 1)
++    set(data: [...data, "backdrop": ["key": "gift-b", "animated": true]])
++    handle("change", args: ["data"])
++    expect(count(scenes) == 2 && scenes[0].key == "color-a" && scenes[1].key == "gift-b")
++    expect(element("scene-1").exists && element("scene-2-wave").exists && !element("scene-2").exists)
++    advance(899)
++    expect(count(scenes) == 2)
++    advance(1)
++    expect(count(scenes) == 1 && scenes[0].key == "gift-b")
++    expect(element("scene-2").exists && !element("scene-1").exists && !element("scene-2-wave").exists)
++}
++
++test "waves that overlap end in order and a change without motion ends them all" {
++    set(data: ["screenHeight": 740, "panelIsDark": false, "palettes": [], "profilePalettes": [], "gifts": [], "revealTime": 0.9])
++    expect(count(scenes) == 0)
++    set(data: [...data, "backdrop": ["key": "a", "animated": false]])
++    handle("change", args: ["data"])
++    set(data: [...data, "backdrop": ["key": "b", "animated": true]])
++    handle("change", args: ["data"])
++    advance(300)
++    set(data: [...data, "backdrop": ["key": "a", "animated": true]])
++    handle("change", args: ["data"])
++    expect(count(scenes) == 3 && scenes[0].run == 1 && scenes[1].run == 2 && scenes[2].run == 3)
++    advance(600)
++    expect(count(scenes) == 2 && scenes[0].run == 2 && scenes[1].run == 3 && scenes[0].wave == nil && scenes[1].wave != nil)
++    advance(300)
++    expect(count(scenes) == 1 && scenes[0].run == 3 && scenes[0].wave == nil)
++    set(data: [...data, "backdrop": ["key": "b", "animated": true]])
++    handle("change", args: ["data"])
++    set(data: [...data, "backdrop": ["key": "c", "animated": false]])
++    handle("change", args: ["data"])
++    expect(count(scenes) == 1 && scenes[0].key == "c" && element("scene-5").exists)
++    advance(900)
++    expect(count(scenes) == 1 && scenes[0].key == "c")
++    expect(element("scene-5").frame.width == 400 && element("scene-5").frame.height == element("stage").frame.height)
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.wave.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.wave.loom
+new file mode 100644
+index 000000000..df056e538
+--- /dev/null
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.wave.loom
+@@ -0,0 +1,17 @@
++func waveFrame(t, reach, feather, band) {
++    let u = 1 - (1 - t) * (1 - t)
++    let radius = max(0.01, (reach + feather) * u)
++    let peak = max(0.01, radius - feather / 2)
++    return ["edge": [0, max(0, radius - feather), radius], "ring": [max(0, peak - band), peak, peak + band], "glow": sin(3.141592653589793 * min(1, u * 1.15))]
++}
++
++func wavePlan(center, size, duration) {
++    let dx = max(center[0], size[0] - center[0])
++    let dy = max(center[1], size[1] - center[1])
++    let frames = map(range(31), i => waveFrame(i / 30, sqrt(dx * dx + dy * dy), 70, 12))
++    let edge = last(last(frames).edge)
++    let ring = last(last(frames).ring)
++    return ["duration": duration, "start": [center[0] / size[0], center[1] / size[1]],
++        "edgeEnd": [(center[0] + edge) / size[0], (center[1] + edge) / size[1]], "ringEnd": [(center[0] + ring) / size[0], (center[1] + ring) / size[1]],
++        "edge": map(frames, f => map(f.edge, r => r / edge)), "ring": map(frames, f => map(f.ring, r => r / ring)), "glow": map(frames, f => f.glow)]
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.wave.test.loom b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.wave.test.loom
+new file mode 100644
+index 000000000..599a16fb1
+--- /dev/null
++++ b/packages/QrStudioUI/Sources/QrStudioUI/Loom/qr.wave.test.loom
+@@ -0,0 +1,10 @@
++test "the background wave covers the far corner and its feather, the ring goes dark" {
++    expect(count(wavePlan([100, 100], [400, 500], 0.9).edge) == 31 && count(wavePlan([100, 100], [400, 500], 0.9).ring) == 31 && wavePlan([100, 100], [400, 500], 0.9).duration == 0.9)
++    expect(wavePlan([100, 100], [400, 500], 0.9).start == [0.25, 0.2])
++    expect(abs(wavePlan([100, 100], [400, 500], 0.9).edgeEnd[0] - 1.675) < 0.00001 && abs(wavePlan([100, 100], [400, 500], 0.9).edgeEnd[1] - 1.34) < 0.00001)
++    expect(abs(wavePlan([100, 100], [400, 500], 0.9).ringEnd[0] - (100 + 547) / 400) < 0.00001)
++    expect(last(wavePlan([100, 100], [400, 500], 0.9).edge)[2] == 1 && abs(last(wavePlan([100, 100], [400, 500], 0.9).edge)[1] - 500 / 570) < 0.00001)
++    expect(last(wavePlan([100, 100], [400, 500], 0.9).ring)[2] == 1 && abs(last(wavePlan([100, 100], [400, 500], 0.9).ring)[1] - 535 / 547) < 0.00001)
++    expect(first(wavePlan([100, 100], [400, 500], 0.9).edge)[2] < 0.0001 && first(wavePlan([100, 100], [400, 500], 0.9).glow) == 0 && abs(last(wavePlan([100, 100], [400, 500], 0.9).glow)) < 0.00001)
++    expect(max(wavePlan([100, 100], [400, 500], 0.9).glow) > 0.99)
++}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioAppearanceReveal.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioAppearanceReveal.swift
+deleted file mode 100644
+index 38638f741..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioAppearanceReveal.swift
++++ /dev/null
+@@ -1,37 +0,0 @@
+-import Foundation
+-import LoomCore
+-import LoomUI
+-
+-struct QrStudioAppearanceReveal {
+-    let center: CGPoint
+-    let size: CGSize
+-    let startTime: Double
+-    let ring = LoomEffects.gradientLayer(scale: 1)
+-
+-    func install(over content: QrStudioBackgroundContent) {
+-        let plan = qrStudioMotion("reveal", [.double(center.x), .double(center.y)], [.double(size.width), .double(size.height)], .double(startTime))
+-        if #available(macOS 10.14, *) {
+-            let mask = LoomEffects.gradientLayer(scale: 1)
+-            for (layer, key) in [(mask, "mask"), (ring, "ring")] {
+-                guard case let .record(spec)? = plan[key], let point = spec["center"]?.asList, point.count == 2 else { continue }
+-                layer.type = .radial
+-                layer.frame = CGRect(origin: .zero, size: size)
+-                layer.colors = spec["colors"]?.asList?.map { LoomColor.loomSRGB(red: 1, green: 1, blue: 1, alpha: $0.asDouble ?? 0) }
+-                layer.startPoint = CGPoint(x: point[0].asDouble ?? 0, y: point[1].asDouble ?? 0)
+-                LoomHostedKeyframes.run(.record(spec), on: layer, key: "reveal")
+-            }
+-            ring.opacity = 0
+-            ring.compositingFilter = "plusL"
+-            content.layer.superlayer?.insertSublayer(ring, above: content.layer)
+-            content.layer.mask = mask
+-            return
+-        }
+-        guard case let .record(disc)? = plan["disc"], let side = disc["side"]?.asDouble else { return }
+-        let mask = SimpleLayer()
+-        mask.contents = qrStudioRevealDiscImage
+-        mask.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+-        mask.position = center
+-        LoomHostedKeyframes.run(.record(disc), on: mask, key: "reveal")
+-        content.layer.mask = mask
+-    }
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundContent.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundContent.swift
+index 52b6d8eb9..4d80e37bd 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundContent.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundContent.swift
+@@ -14,6 +14,20 @@ enum QrStudioClock {
+     static var uptime: Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
+ }
+ 
++enum QrStudioBackdrop {
++    case color(QrStudioPalette)
++    case emoji([TelegramMediaFile], palette: QrStudioPalette)
++    case gift(QrStudioGift)
++
++    var key: String {
++        switch self {
++        case let .color(palette): return "color-\(palette.name)"
++        case let .emoji(_, palette): return "emoji-\(palette.name)"
++        case let .gift(gift): return "gift-\(gift.id)"
++        }
++    }
++}
++
+ protocol QrStudioBackgroundContent: AnyObject {
+     var layer: SimpleLayer { get }
+     var wantsFullFrameRate: Bool { get }
+@@ -41,28 +55,6 @@ func qrStudioNoActions(_ body: () -> Void) {
+     Platform.current.compositor.batch(animated: false, body)
+ }
+ 
+-func qrStudioInstallTransition(using compositor: PlatformCompositor, install: () -> Void, completion: @escaping () -> Void) {
+-    var installed = false
+-    var completed = false
+-    var cleanup: (() -> Void)? = completion
+-
+-    func finishIfReady() {
+-        guard installed, completed, let action = cleanup else { return }
+-        cleanup = nil
+-        action()
+-    }
+-
+-    compositor.batch(animated: false) {
+-        compositor.afterAnimations {
+-            completed = true
+-            finishIfReady()
+-        }
+-        install()
+-        installed = true
+-        finishIfReady()
+-    }
+-}
+-
+ func qrStudioMakeRootLayer(masksToBounds: Bool) -> SimpleLayer {
+     let root = SimpleLayer()
+     root.masksToBounds = masksToBounds
+@@ -113,7 +105,7 @@ func qrStudioStickerPlaceholder(file: TelegramMediaFile, size: CGSize, scale: CG
+     return ImageDecodeClient.shared.stickerThumbnail(data, size: size, scale: scale, side: side, colorRGBA: color.sRGB.components.map { Double($0) }) { $0.map(ready) }
+ }
+ 
+-let qrStudioMotion = LoomMotionPlan("qr.motion", bundle: .module, tokens: ["qrFade", "qrReveal"])
++let qrStudioMotion = LoomMotionPlan("qr.motion", bundle: .module, tokens: ["qrFade"])
+ 
+ func qrStudioFade(_ layer: SimpleLayer, key: String = "contents", label: Bool = false) {
+     LoomHostedKeyframes.transition(qrStudioMotion("fade", .bool(label)), on: layer, key: key)
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundStage.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundStage.swift
+deleted file mode 100644
+index db897c2fd..000000000
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioBackgroundStage.swift
++++ /dev/null
+@@ -1,122 +0,0 @@
+-import Foundation
+-import PlatformServices
+-import TelegramCore
+-
+-enum QrStudioBackdrop: Equatable {
+-    case color(QrStudioPalette)
+-    case emoji([TelegramMediaFile], palette: QrStudioPalette)
+-    case gift(QrStudioGift)
+-
+-    var key: String {
+-        switch self {
+-        case let .color(palette): return "color-\(palette.name)"
+-        case let .emoji(_, palette): return "emoji-\(palette.name)"
+-        case let .gift(gift): return "gift-\(gift.id)"
+-        }
+-    }
+-
+-    var signature: String {
+-        if case let .emoji(files, palette) = self {
+-            return "emoji-\(palette.name)-" + files.map { "\($0.fileId.id)" }.joined(separator: ",")
+-        }
+-        return self.key
+-    }
+-
+-    static func ==(lhs: QrStudioBackdrop, rhs: QrStudioBackdrop) -> Bool { lhs.signature == rhs.signature }
+-}
+-
+-let qrStudioRevealDiscImage = qrStudioInkImage("qr.reveal-disc", state: [:], size: CGSize(width: 128, height: 128))
+-
+-final class QrStudioBackgroundStage {
+-    let layer = qrStudioMakeRootLayer(masksToBounds: true)
+-    private let compositor: () -> PlatformCompositor
+-
+-    var makeContent: ((QrStudioBackdrop) -> QrStudioBackgroundContent)?
+-    var updateContent: ((QrStudioBackgroundContent, QrStudioBackdrop) -> Void)?
+-
+-    private var stack = QrStudioStageStack<QrStudioBackgroundContent>()
+-    private var currentBackdrop: QrStudioBackdrop?
+-    private(set) var activeReveals = 0
+-    private var isVisible = true
+-    private var size = CGSize.zero
+-
+-    var isRevealing: Bool { self.activeReveals > 0 }
+-    var wantsFullFrameRate: Bool { self.stack.layers.last?.item.wantsFullFrameRate ?? false }
+-
+-    init(compositor: @escaping () -> PlatformCompositor = { Platform.current.compositor }) {
+-        self.compositor = compositor
+-    }
+-
+-    func update(backdrop: QrStudioBackdrop, size: CGSize, revealCenter: CGPoint, animated: Bool) {
+-        self.size = size
+-        let compositor = self.compositor()
+-        let frame = CGRect(origin: CGPoint(x: 0, y: 0), size: size)
+-        compositor.batch(animated: false) {
+-            for entry in self.stack.layers { entry.item.layer.frame = frame }
+-        }
+-        for entry in self.stack.layers { entry.item.update(size: size, revealCenter: revealCenter) }
+-
+-        guard let makeContent = self.makeContent else { return }
+-        if let currentBackdrop = self.currentBackdrop {
+-            if currentBackdrop.signature == backdrop.signature { return }
+-            if currentBackdrop.key == backdrop.key, let top = self.stack.layers.last {
+-                self.currentBackdrop = backdrop
+-                self.updateContent?(top.item, backdrop)
+-                return
+-            }
+-        }
+-        let isFirst = self.currentBackdrop == nil
+-        self.currentBackdrop = backdrop
+-
+-        let content = makeContent(backdrop)
+-        compositor.batch(animated: false) {
+-            content.layer.frame = frame
+-            self.layer.addSublayer(content.layer)
+-        }
+-        content.update(size: size, revealCenter: revealCenter)
+-        content.setVisible(self.isVisible)
+-        let id = self.stack.push(content)
+-
+-        if isFirst || !animated || size.width <= 0.0 || size.height <= 0.0 {
+-            self.revealCompleted(id: id)
+-            return
+-        }
+-        let reveal = QrStudioAppearanceReveal(center: revealCenter, size: size, startTime: QrStudioClock.uptime)
+-        content.beginReveal(at: QrStudioClock.now)
+-        self.runReveal(on: content, id: id, reveal: reveal, using: compositor)
+-    }
+-
+-    func tick(time: Double, page: QrStudioPage) {
+-        page.frame(at: time, in: self.size)
+-        for entry in self.stack.layers { entry.item.tick(time: time, page: page) }
+-    }
+-
+-    func forEachContent(_ f: (QrStudioBackgroundContent) -> Void) {
+-        for entry in self.stack.layers { f(entry.item) }
+-    }
+-
+-    func setVisible(_ isVisible: Bool) {
+-        self.isVisible = isVisible
+-        for entry in self.stack.layers { entry.item.setVisible(isVisible) }
+-    }
+-
+-    private func revealCompleted(id: Int) {
+-        for content in self.stack.revealCompleted(id: id) {
+-            content.setVisible(false)
+-            content.layer.removeFromSuperlayer()
+-        }
+-    }
+-
+-    private func runReveal(on content: QrStudioBackgroundContent, id: Int, reveal: QrStudioAppearanceReveal, using compositor: PlatformCompositor) {
+-        self.activeReveals += 1
+-        qrStudioInstallTransition(using: compositor, install: {
+-            reveal.install(over: content)
+-        }, completion: { [weak self, weak viewLayer = content.layer, weak ring = reveal.ring] in
+-            viewLayer?.mask = nil
+-            ring?.removeFromSuperlayer()
+-            guard let self else { return }
+-            self.activeReveals -= 1
+-            self.revealCompleted(id: id)
+-        })
+-    }
+-}
+diff --git a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
+index 448defa58..c34f2076f 100644
+--- a/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
++++ b/packages/QrStudioUI/Sources/QrStudioUI/QrStudioController.swift
+@@ -114,7 +114,9 @@ public enum QrCard {
+         let analyticsContext: AnalyticsContext
+ 
+         var modalSize = CGSize(width: 400, height: 740)
+-        let stage = QrStudioBackgroundStage()
++        private var stages: [(run: Int, content: QrStudioBackgroundContent)] = []
++        private var backdrops: [String: QrStudioBackdrop] = [:]
++        private var scene: (key: String, animates: Bool)?
+         private var code: QrStudioCode?, codeLink = ""
+         private let plane = FrameSource.shared?.register(FrameSourceDescriptor(contentId: "qr/plane", tintable: true)) { done in
+             done(LoomAssets.data("PlaneLogoPlain").map { FrameSourceLoaded(data: $0) })
+@@ -186,19 +188,6 @@ public enum QrCard {
+             self.canEdit = editable
+             self.analyticsContext = analyticsContext
+ 
+-            self.stage.makeContent = { [weak self] backdrop in
+-                guard let self else { return QrStudioMeshBackgroundView(palette: .fallback) }
+-                switch backdrop {
+-                case let .color(palette): return QrStudioMeshBackgroundView(palette: palette)
+-                case let .emoji(files, palette): return QrStudioEmojiPatternView(context: self.context, files: files, palette: palette)
+-                case let .gift(gift): return QrStudioGiftPatternView(context: self.context, gift: gift)
+-                }
+-            }
+-            self.stage.updateContent = { content, backdrop in
+-                if case let .emoji(files, _) = backdrop, let content = content as? QrStudioEmojiPatternView {
+-                    content.updateFiles(files, at: QrStudioClock.now)
+-                }
+-            }
+             let colors = context.peerNameColors
+             let ids = colors.profileDisplayOrder.isEmpty ? colors.profileColors.keys.sorted() : colors.profileDisplayOrder
+             profilePalettes = ids.compactMap { id in
+@@ -474,12 +463,16 @@ public enum QrCard {
+         func makeLayers() -> LoomHostedLayerFactory {
+             { [weak self] element in
+                 guard let self else { return nil }
+-                switch element.style.image {
+-                case "qrStudio.stage":
+-                    return QrStudioHostedLayer(self.stage.layer) { [weak self] size, scale, _ in
++                let name = element.style.image.split(separator: ":", maxSplits: 3)
++                switch name.first {
++                case "qrStudio.backdrop":
++                    guard name.count == 4, let run = Int(name[1]), let content = self.backdropContent(run: run, reveals: name[2] == "1", key: String(name[3])) else { return nil }
++                    let layer = qrStudioMakeRootLayer(masksToBounds: true)
++                    layer.addSublayer(content.layer)
++                    return QrStudioHostedLayer(layer) { [weak self] size, scale, _ in
+                         guard let self, size.width > 0, size.height > 0 else { return }
+-                        qrStudioEnsureTopDown(self.stage.layer)
+-                        self.stage.layer.contentsScale = scale
++                        qrStudioEnsureTopDown(layer)
++                        layer.contentsScale = scale
+                         if self.modalSize != size {
+                             self.modalSize = size
+                             self.publish(animated: false)
+@@ -492,6 +485,38 @@ public enum QrCard {
+             }
+         }
+ 
++        private func backdropContent(run: Int, reveals: Bool, key: String) -> QrStudioBackgroundContent? {
++            if !reveals {
++                for stage in self.stages where stage.run < run { stage.content.setVisible(false) }
++                self.stages.removeAll { $0.run < run }
++            }
++            if let stage = self.stages.first(where: { $0.run == run }) { return stage.content }
++            let content: QrStudioBackgroundContent
++            switch self.backdrops[key] {
++            case let .color(palette): content = QrStudioMeshBackgroundView(palette: palette)
++            case let .emoji(files, palette): content = QrStudioEmojiPatternView(context: self.context, files: files, palette: palette)
++            case let .gift(gift): content = QrStudioGiftPatternView(context: self.context, gift: gift)
++            case nil: return nil
++            }
++            self.stages.append((run, content))
++            self.updateStages()
++            content.setVisible(self.isVisible)
++            if reveals { content.beginReveal(at: QrStudioClock.now) }
++            return content
++        }
++
++        private func updateStages() {
++            let size = self.modalSize, ink = self.activeInk.platformColor
++            let card = QrStudioPage.card(on: size, showsUsername: !(self.peer.addressName ?? "").isEmpty)
++            qrStudioNoActions {
++                for stage in self.stages { stage.content.layer.frame = CGRect(origin: .zero, size: size) }
++            }
++            for stage in self.stages {
++                stage.content.update(size: size, revealCenter: CGPoint(x: card.midX, y: card.midY))
++                (stage.content as? QrStudioEmojiPatternView)?.templateTintColor = ink
++            }
++        }
++
+         func makeMedia() -> LoomNativeControlFactory {
+             { [weak self] element, _ in
+                 let prefix = "qrStudio.emojiPicker:"
+@@ -578,7 +603,7 @@ public enum QrCard {
+             let visible = screen != nil
+             guard self.isVisible != visible else { return }
+             self.isVisible = visible
+-            self.stage.setVisible(visible)
++            for stage in self.stages { stage.content.setVisible(visible) }
+             if visible {
+                 self.installTiltMonitor()
+                 if temporary { sendEvent?("resumeLink", []) }
+@@ -633,13 +658,15 @@ public enum QrCard {
+                 self.displayLink = nil
+                 return
+             }
+-            let isFullRate = self.page.isActive || self.stage.isRevealing || self.stage.wantsFullFrameRate
++            let isFullRate = self.page.isActive || self.stages.last?.content.wantsFullFrameRate == true
+             guard self.displayLink == nil || self.displayLinkIsFullRate != isFullRate else { return }
+             self.displayLink?.invalidate()
+             self.displayLinkIsFullRate = isFullRate
+             self.displayLink = LoomScreenFrames.shared.link(maxFps: isFullRate ? 60 : 30, { [weak self] _ in
+                 guard let self else { return }
+-                self.stage.tick(time: QrStudioClock.now, page: self.page)
++                let time = QrStudioClock.now
++                self.page.frame(at: time, in: self.modalSize)
++                for stage in self.stages { stage.content.tick(time: time, page: self.page) }
+                 self.updateDisplayLink()
+             })
+         }
+@@ -757,7 +784,6 @@ public enum QrCard {
+ 
+         private func publish(animated: Bool) {
+             let size = self.modalSize
+-            let animates = animated && self.isRevealed
+             let backdrop = self.activeBackdrop
+             let ink = self.activeInk
+             let codeLink = self.link.isEmpty && self.temporary ? "https://t.me/contact/aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zC" : self.link
+@@ -765,9 +791,13 @@ public enum QrCard {
+ 
+             let card = QrStudioPage.card(on: size, showsUsername: username != nil)
+             if self.stagedStyle != nil {
+-                self.stage.update(backdrop: backdrop, size: size, revealCenter: CGPoint(x: card.midX, y: card.midY), animated: animates)
+-                let inkColor = ink.platformColor
+-                self.stage.forEachContent { ($0 as? QrStudioEmojiPatternView)?.templateTintColor = inkColor }
++                if self.scene?.key != backdrop.key {
++                    self.scene = (backdrop.key, animated && self.isRevealed)
++                } else if case let .emoji(files, _) = backdrop, let content = self.stages.last?.content as? QrStudioEmojiPatternView {
++                    content.updateFiles(files, at: QrStudioClock.now)
++                }
++                self.backdrops[backdrop.key] = backdrop
++                self.updateStages()
+             }
+ 
+             if self.codeLink != codeLink {
+@@ -791,6 +821,8 @@ public enum QrCard {
+                 "stillGifts": .bool(context.isLite(.stickers)),
+                 "code": self.code.map { .record(["rows": $0.rows, "shape": $0.shape, "logo": .double($0.logoDiameter)]) } ?? .null,
+                 "plane": .string(self.plane?.key ?? ""),
++                "backdrop": self.scene.map { .record(["key": .string($0.key), "animated": .bool($0.animates)]) } ?? .null,
++                "revealTime": .double(Double(LoomSkinHost.token("qrReveal", screen: "qr.motion") ?? 900) / 1000.0),
+             ]))
+             self.updateDisplayLink()
+         }
+diff --git a/packages/QrStudioUI/Tests/QrStudioModelTests/QrStudioMotionTests.swift b/packages/QrStudioUI/Tests/QrStudioModelTests/QrStudioMotionTests.swift
+deleted file mode 100644
+index fe14dae23..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioModelTests/QrStudioMotionTests.swift
++++ /dev/null
+@@ -1,28 +0,0 @@
+-import QrStudioModel
+-import XCTest
+-
+-final class QrStudioMotionTests: XCTestCase {
+-    func testStackKeepsLayersUntilTopRevealCompletes() {
+-        var stack = QrStudioStageStack<String>()
+-        let a = stack.push("a")
+-        let b = stack.push("b")
+-        let c = stack.push("c")
+-        XCTAssertEqual(stack.revealCompleted(id: b), ["a"])
+-        XCTAssertEqual(stack.layers.map { $0.item }, ["b", "c"])
+-        XCTAssertEqual(stack.revealCompleted(id: c), ["b"])
+-        XCTAssertEqual(stack.layers.map { $0.item }, ["c"])
+-        XCTAssertEqual(stack.revealCompleted(id: a), [])
+-    }
+-
+-    func testNewestRevealRetiresOlderLayersOnlyOnce() {
+-        var stack = QrStudioStageStack<String>()
+-        let first = stack.push("a")
+-        let second = stack.push("b")
+-        let third = stack.push("c")
+-        XCTAssertEqual(stack.revealCompleted(id: third), ["a", "b"])
+-        XCTAssertEqual(stack.revealCompleted(id: second), [])
+-        XCTAssertEqual(stack.revealCompleted(id: first), [])
+-        XCTAssertEqual(stack.revealCompleted(id: third), [])
+-        XCTAssertEqual(stack.layers.map { $0.item }, ["c"])
+-    }
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioBackgroundStageAnimationTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioBackgroundStageAnimationTests.swift
+deleted file mode 100644
+index d342f05e2..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioBackgroundStageAnimationTests.swift
++++ /dev/null
+@@ -1,29 +0,0 @@
+-import Dispatch
+-import Foundation
+-import XCTest
+-@testable import QrStudioUI
+-
+-extension QrStudioBackgroundStageTests {
+-    func testStageUsesOneAbsoluteStartTime() throws {
+-        let (stage, compositor, factory) = fixture()
+-        update(stage, 1)
+-        let before = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+-        XCTAssertGreaterThan(before, 1)
+-        update(stage, 2)
+-        let after = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+-        let mask = try XCTUnwrap(factory.items[1].layer.mask)
+-        let key: String
+-        if #available(macOS 10.14, *) { key = "reveal.endPoint" }
+-        else { key = "reveal.bounds" }
+-        let animation = try XCTUnwrap(mask.animation(forKey: key))
+-        XCTAssertGreaterThanOrEqual(animation.beginTime, mask.convertTime(before, from: nil) - 0.0001)
+-        XCTAssertLessThanOrEqual(animation.beginTime, mask.convertTime(after, from: nil) + 0.0001)
+-        if #available(macOS 10.14, *) {
+-            let ring = try XCTUnwrap(stage.layer.sublayers?.first { $0 !== factory.items[0].layer && $0 !== factory.items[1].layer })
+-            let ringAnimation = try XCTUnwrap(ring.animation(forKey: key))
+-            XCTAssertEqual(ringAnimation.beginTime, animation.beginTime, accuracy: 0.0001)
+-        }
+-        compositor.callbacks[0]()
+-        assertSettled(stage, on: factory.items[1])
+-    }
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioBackgroundStageTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioBackgroundStageTests.swift
+deleted file mode 100644
+index d47cf2045..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioBackgroundStageTests.swift
++++ /dev/null
+@@ -1,259 +0,0 @@
+-import Foundation
+-import PlatformServices
+-import XCTest
+-@testable import QrStudioUI
+-
+-final class QrStudioBackgroundStageTests: XCTestCase {
+-    final class Compositor: PlatformCompositor {
+-        enum Delivery { case registration, commit, deferred }
+-        let delivery: Delivery
+-        private(set) var callbacks: [() -> Void] = []
+-        private(set) var events: [String] = []
+-        private var commits: [(() -> Void)?] = []
+-
+-        init(_ delivery: Delivery) { self.delivery = delivery }
+-        func begin(animated: Bool?) {
+-            XCTAssertEqual(animated, false)
+-            events.append("begin")
+-            commits.append(nil)
+-        }
+-        func afterAnimations(_ action: @escaping () -> Void) {
+-            guard !commits.isEmpty else { XCTFail("Completion outside batch"); return }
+-            events.append("register")
+-            callbacks.append(action)
+-            switch delivery {
+-            case .registration: action()
+-            case .commit: commits[commits.count - 1] = action
+-            case .deferred: break
+-            }
+-        }
+-        func commit() {
+-            events.append("commit")
+-            commits.removeLast()?()
+-        }
+-        func flush() {}
+-        func openImplicit() {}
+-        func beforeCommit(_ body: @escaping () -> Void) {}
+-    }
+-
+-    final class Content: QrStudioBackgroundContent {
+-        let layer = qrStudioMakeRootLayer(masksToBounds: false)
+-        let wantsFullFrameRate = false
+-        private(set) var visibility: [Bool] = []
+-        private(set) var reveals = 0
+-        var onVisibility: ((Bool) -> Void)?
+-        func update(size: CGSize, revealCenter: CGPoint) {}
+-        func beginReveal(at time: Double) { reveals += 1 }
+-        func setVisible(_ isVisible: Bool) {
+-            visibility.append(isVisible)
+-            onVisibility?(isVisible)
+-        }
+-    }
+-
+-    final class Factory {
+-        var items: [Content] = []
+-        func make(_ backdrop: QrStudioBackdrop) -> QrStudioBackgroundContent {
+-            let content = Content()
+-            items.append(content)
+-            return content
+-        }
+-    }
+-
+-    func fixture(_ delivery: Compositor.Delivery = .deferred) -> (QrStudioBackgroundStage, Compositor, Factory) {
+-        let compositor = Compositor(delivery), factory = Factory()
+-        let stage = QrStudioBackgroundStage(compositor: { compositor })
+-        stage.makeContent = factory.make
+-        return (stage, compositor, factory)
+-    }
+-
+-    let size = CGSize(width: 100, height: 100)
+-    func update(_ stage: QrStudioBackgroundStage, _ id: Int32, size: CGSize? = nil, animated: Bool = true) {
+-        stage.update(backdrop: .color(.profile(id: id, center: 0x112233, edge: 0x445566)), size: size ?? self.size, revealCenter: CGPoint(x: 0, y: 0), animated: animated)
+-    }
+-
+-    func assertSettled(_ stage: QrStudioBackgroundStage, on content: Content, file: StaticString = #filePath, line: UInt = #line) {
+-        XCTAssertEqual(stage.activeReveals, 0, file: file, line: line)
+-        XCTAssertFalse(stage.isRevealing, file: file, line: line)
+-        XCTAssertEqual(stage.layer.sublayers?.count, 1, file: file, line: line)
+-        XCTAssertTrue(stage.layer.sublayers?.first === content.layer, file: file, line: line)
+-        XCTAssertNil(content.layer.mask, file: file, line: line)
+-    }
+-
+-    private func assertRetired(_ content: Content, file: StaticString = #filePath, line: UInt = #line) {
+-        XCTAssertNil(content.layer.superlayer, file: file, line: line)
+-        XCTAssertNil(content.layer.mask, file: file, line: line)
+-        XCTAssertEqual(content.visibility, [true, false], file: file, line: line)
+-    }
+-
+-    func testRegistrationCompletionWaitsForInstallAndIgnoresReentrantDuplicates() {
+-        let compositor = Compositor(.registration)
+-        var installed = false, cleanups = 0
+-        qrStudioInstallTransition(using: compositor, install: {
+-            XCTAssertEqual(cleanups, 0)
+-            compositor.callbacks[0]()
+-            XCTAssertEqual(cleanups, 0)
+-            installed = true
+-        }, completion: {
+-            XCTAssertTrue(installed)
+-            cleanups += 1
+-            if cleanups == 1 { compositor.callbacks[0]() }
+-        })
+-        compositor.callbacks[0]()
+-        XCTAssertEqual(cleanups, 1)
+-        XCTAssertEqual(compositor.events, ["begin", "register", "commit"])
+-    }
+-
+-    func testEmptyInstallationCanCompleteAtCommit() {
+-        let compositor = Compositor(.commit)
+-        var cleanups = 0
+-        qrStudioInstallTransition(using: compositor, install: {}, completion: { cleanups += 1 })
+-        XCTAssertEqual(cleanups, 1)
+-        compositor.callbacks[0]()
+-        XCTAssertEqual(cleanups, 1)
+-        XCTAssertEqual(compositor.events, ["begin", "register", "commit"])
+-    }
+-
+-    func testRealHeadlessCompositorCompletesAfterInstallation() {
+-        var events: [String] = []
+-        qrStudioInstallTransition(using: Platform.headless().compositor, install: { events.append("install") }, completion: { events.append("cleanup") })
+-        XCTAssertEqual(events, ["install", "cleanup"])
+-    }
+-
+-    func testSynchronousStageCompletionLeavesNoMaskOrRing() {
+-        for delivery in [Compositor.Delivery.registration, .commit] {
+-            let (stage, compositor, factory) = fixture(delivery)
+-            update(stage, 1)
+-            update(stage, 2)
+-            assertSettled(stage, on: factory.items[1])
+-            assertRetired(factory.items[0])
+-            XCTAssertEqual(factory.items[1].reveals, 1)
+-            compositor.callbacks[0]()
+-            assertSettled(stage, on: factory.items[1])
+-        }
+-    }
+-
+-    func testFirstShowZeroSizeAndDisabledAnimationDoNotRegisterCompletion() {
+-        let (stage, compositor, factory) = fixture()
+-        update(stage, 1)
+-        assertSettled(stage, on: factory.items[0])
+-        update(stage, 1)
+-        XCTAssertEqual(factory.items.count, 1)
+-        update(stage, 2, size: CGSize(width: 0, height: 100))
+-        assertSettled(stage, on: factory.items[1])
+-        update(stage, 3, size: CGSize(width: 100, height: 0))
+-        assertSettled(stage, on: factory.items[2])
+-        update(stage, 4, animated: false)
+-        assertSettled(stage, on: factory.items[3])
+-        XCTAssertTrue(compositor.callbacks.isEmpty)
+-        XCTAssertEqual(factory.items.map(\.reveals), [0, 0, 0, 0])
+-    }
+-
+-    func testOverlappingStageTransitionsCompleteInEitherOrder() {
+-        for order in [[0, 1], [1, 0]] {
+-            let (stage, compositor, factory) = fixture()
+-            for id in Int32(1)...3 { update(stage, id) }
+-            XCTAssertEqual(stage.activeReveals, 2)
+-            XCTAssertNotNil(factory.items[1].layer.mask)
+-            XCTAssertNotNil(factory.items[2].layer.mask)
+-            if #available(macOS 10.14, *) { XCTAssertEqual(stage.layer.sublayers?.count, 5) }
+-            else { XCTAssertEqual(stage.layer.sublayers?.count, 3) }
+-            compositor.callbacks[order[0]]()
+-            compositor.callbacks[order[0]]()
+-            XCTAssertEqual(stage.activeReveals, 1)
+-            if order[0] == 0 {
+-                XCTAssertNil(factory.items[1].layer.mask)
+-                XCTAssertNotNil(factory.items[1].layer.superlayer)
+-                XCTAssertNotNil(factory.items[2].layer.mask)
+-            } else {
+-                XCTAssertNil(factory.items[1].layer.superlayer)
+-                XCTAssertNil(factory.items[2].layer.mask)
+-            }
+-            compositor.callbacks[order[1]]()
+-            compositor.callbacks[order[1]]()
+-            assertSettled(stage, on: factory.items[2])
+-            assertRetired(factory.items[0])
+-            assertRetired(factory.items[1])
+-            weak var first = factory.items[0]
+-            weak var second = factory.items[1]
+-            factory.items.removeFirst(2)
+-            XCTAssertNil(first)
+-            XCTAssertNil(second)
+-        }
+-    }
+-
+-    func testImmediateTransitionInterruptsAnActiveReveal() {
+-        let (stage, compositor, factory) = fixture()
+-        update(stage, 1)
+-        update(stage, 2)
+-        update(stage, 3, animated: false)
+-        XCTAssertEqual(stage.activeReveals, 1)
+-        XCTAssertNil(factory.items[1].layer.superlayer)
+-        XCTAssertNil(factory.items[2].layer.mask)
+-        compositor.callbacks[0]()
+-        compositor.callbacks[0]()
+-        assertSettled(stage, on: factory.items[2])
+-        assertRetired(factory.items[1])
+-    }
+-
+-    func testSynchronousCleanupCanStartAnotherTransition() {
+-        let (stage, _, factory) = fixture(.registration)
+-        update(stage, 1)
+-        factory.items[0].onVisibility = { [weak stage] visible in
+-            guard !visible, let stage else { return }
+-            self.update(stage, 3)
+-        }
+-        update(stage, 2)
+-        XCTAssertEqual(factory.items.count, 3)
+-        assertSettled(stage, on: factory.items[2])
+-        assertRetired(factory.items[0])
+-        assertRetired(factory.items[1])
+-    }
+-
+-    func testStageResolvesTheCompositorWhileARevealIsPending() {
+-        let first = Compositor(.deferred), second = Compositor(.registration), factory = Factory()
+-        var current = first
+-        let stage = QrStudioBackgroundStage(compositor: { current })
+-        stage.makeContent = factory.make
+-        update(stage, 1)
+-        update(stage, 2)
+-        XCTAssertEqual(first.callbacks.count, 1)
+-        XCTAssertEqual(stage.activeReveals, 1)
+-        XCTAssertNotNil(factory.items[1].layer.mask)
+-
+-        current = second
+-        update(stage, 3)
+-        XCTAssertEqual(first.callbacks.count, 1)
+-        XCTAssertEqual(second.callbacks.count, 1)
+-        XCTAssertEqual(stage.activeReveals, 1)
+-        XCTAssertNil(factory.items[0].layer.superlayer)
+-        XCTAssertNil(factory.items[1].layer.superlayer)
+-        XCTAssertNotNil(factory.items[1].layer.mask)
+-        XCTAssertNil(factory.items[2].layer.mask)
+-        XCTAssertTrue(factory.items[2].layer.superlayer === stage.layer)
+-        second.callbacks[0]()
+-        XCTAssertEqual(stage.activeReveals, 1)
+-
+-        first.callbacks[0]()
+-        first.callbacks[0]()
+-        assertSettled(stage, on: factory.items[2])
+-        assertRetired(factory.items[0])
+-        assertRetired(factory.items[1])
+-    }
+-
+-    func testDeferredCompletionDoesNotRetainTheStage() throws {
+-        let compositor = Compositor(.deferred), factory = Factory()
+-        var stage: QrStudioBackgroundStage? = QrStudioBackgroundStage(compositor: { compositor })
+-        stage?.makeContent = factory.make
+-        do {
+-            let live = try XCTUnwrap(stage)
+-            update(live, 1)
+-            update(live, 2)
+-        }
+-        XCTAssertNotNil(factory.items[1].layer.mask)
+-        weak var reference = stage
+-        stage = nil
+-        XCTAssertNil(reference)
+-        compositor.callbacks[0]()
+-        XCTAssertNil(factory.items[1].layer.mask)
+-    }
+-}
+diff --git a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioRevealDiscTests.swift b/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioRevealDiscTests.swift
+deleted file mode 100644
+index 43248858b..000000000
+--- a/packages/QrStudioUI/Tests/QrStudioUITests/QrStudioRevealDiscTests.swift
++++ /dev/null
+@@ -1,24 +0,0 @@
+-import Foundation
+-import XCTest
+-@testable import QrStudioUI
+-
+-final class QrStudioRevealDiscTests: XCTestCase {
+-    func testCachedRevealDiscKeepsTheOriginalAlphaProfile() throws {
+-        let image = try XCTUnwrap(qrStudioRevealDiscImage)
+-        XCTAssertTrue(qrStudioRevealDiscImage === image)
+-        let isBGRA = image.bitsPerPixel == 32 && image.bitsPerComponent == 8 && image.alphaInfo == .premultipliedFirst
+-            && image.bitmapInfo.intersection(.byteOrderMask) == .byteOrder32Little
+-        guard image.width == 128, image.height == 128, isBGRA else {
+-            XCTFail("Unexpected reveal disc bitmap format")
+-            return
+-        }
+-        let pixels = try XCTUnwrap(image.qrStudioTestBytes)
+-        guard image.bytesPerRow >= 512, pixels.count >= image.bytesPerRow * 128 else { XCTFail("Incomplete bitmap"); return }
+-        for (x, y) in [(64, 64), (109, 64), (119, 64), (64, 119), (8, 64), (127, 64), (0, 0)] {
+-            let radius = hypot(Double(x) + 0.5 - 64, Double(y) + 0.5 - 64) / 64
+-            let alpha = 1 - min(1, max(0, (radius - 0.72) / 0.28))
+-            let actual = Int(pixels[y * image.bytesPerRow + x * 4 + 3])
+-            XCTAssertLessThanOrEqual(abs(actual - Int((alpha * 255).rounded())), 3, "\(x),\(y)")
+-        }
+-    }
+-}
