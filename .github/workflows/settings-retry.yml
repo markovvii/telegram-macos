@@ -1,0 +1,134 @@
+name: Check pinned updates to SettingsUI QR documents and tests
+on:
+  push:
+    branches: [codex/qa28-qr-settings-bands-jan01]
+permissions:
+  contents: read
+  actions: read
+env:
+  OVERLAY: '{"packages/SettingsUI/Sources/SettingsUI/Loom/qr.code.loom": "b88ba26975b642af2ef224476c1aac4b3feb2177", "packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.loom": "e45ba97734abe4dd03177f36d64cac6899b80902", "packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom": "22089d78b4f73b27fdf2fbfb175e4892957b25e8", "packages/SettingsUI/Tests/SettingsUIAccountResetTests/QrStudio/QrStudioPictureTestCase.swift": "08d4b2390f9eb5b01a8f877b4632f510247b6850"}'
+  TARGET: '82b16ec8c4a96614da4c384a095f978ec1b29e36'
+  BASE: '5ae253f3a522ef8906611ef4fec3b026a17f2aa0'
+  CHANGE: 'b533820b88942f4664c6cf4b726907c47c4067be'
+  LOOM: 'f63fe52e321081d8c5cd2e1e84c387d66ac38df7'
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  NATIVE_RUN: '53140433387'
+  NATIVE_HEAD: 'b0309548d7b3ca066e5838bf27707029694e5fb3'
+  MATRIX_TEST: 'QrStudioCardPictureTests.testLargestCodePrintsEveryModule'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  swift:
+    name: ${{ matrix.suite }} / ${{ matrix.side }} on the current base
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {suite: SettingsUI, side: after}
+    env:
+      KIND: full
+      SOURCE: ${{ matrix.side == 'before' && '5ae253f3a522ef8906611ef4fec3b026a17f2aa0' || 'b533820b88942f4664c6cf4b726907c47c4067be' }}
+      SUITE: ${{ matrix.suite }}
+      SIDE: ${{ matrix.side }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Check that the old name is gone and identify the 177 by 177 XCTest
+        if: matrix.side == 'after'
+        run: python3 -Bu checks/recheck.py source
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Confirm the source and artifact of the paired native build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$NATIVE_RUN"
+          test "$(gh api "$endpoint" --jq .head_sha)" = "$NATIVE_HEAD"
+          test "$(gh api "$endpoint" --jq .head_branch)" = codex/qa28-qr-tests-jan01
+          gh api "$endpoint/artifacts" --jq '.artifacts[] | select(.name=="native-libraries" and .expired==false) | [.id,.digest,.size_in_bytes] | @tsv' > logs/native-source
+          test -s logs/native-source
+          cat logs/native-source
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-libraries
+          run-id: ${{ env.NATIVE_RUN }}
+          github-token: ${{ github.token }}
+          path: .
+      - name: Check native inputs and the inherited PlatformServices update
+        run: |
+          set -euo pipefail
+          zstd -dc native.tar.zst | tar -xf -
+          python3 -Bu checks/qr_native.py validate
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd app/core-xprojects/calls/build/x64/lib && sha256sum -c ../SHA256SUMS)
+          df -h .
+      - name: Verify the exact settings-swift-build artifact from the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GITHUB_REPOSITORY/actions/runs/53152676949 --jq .head_sha)" = "1229bc67fa126e8beafbcb0ea1fa294e52506f7c"
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18408677380 --jq '[.name,.digest,.workflow_run.head_sha]|@tsv' > logs/settings-swift-build.txt
+          test "$(cat logs/settings-swift-build.txt)" = "$(printf '%s\t%s\t%s' 'settings-swift-build' 'sha256:d4c1f9b4272db957b29e8edb68506da76db1ab0634b8ffe3a1148631cea90bc6' '1229bc67fa126e8beafbcb0ea1fa294e52506f7c')"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18408677380'
+          run-id: 53152676949
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: settings-cache
+      - name: Restore unmodified Swift test objects into the same workspace path
+        run: |
+          set -euo pipefail
+          (cd settings-cache && sha256sum -c SHA256SUMS)
+          for file in revision loom toolchain native-source native-inputs; do cmp "settings-cache/$file" "logs/$file"; done
+          tar --zstd -C app/packages/SettingsUI -xf settings-cache/settings.tar.zst
+          test -d app/packages/SettingsUI/.build
+          df -h .
+      - name: Apply only the pinned QR XCTest and page changes
+        run: python3 -Bu checks/retry-inputs.py overlay
+      - name: Build the selected SettingsUI tests and their dependencies
+        id: built
+        run: python3 -Bu checks/resilient.py build
+      - name: Verify the regenerated QR page in the build
+        run: python3 -Bu checks/retry-inputs.py resources
+      - name: Exercise all QR cases in their own test process
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        run: python3 -Bu checks/resilient.py qr
+      - name: Exercise the combined test tree and resume if a test crashes
+        if: "!cancelled() && steps.built.outcome == 'success'"
+        run: python3 -Bu checks/resilient.py clean
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qr-tests-overlay
+          path: logs/
+          if-no-files-found: error
+          retention-days: 5
