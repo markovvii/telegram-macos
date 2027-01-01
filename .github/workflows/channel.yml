@@ -1,0 +1,129 @@
+name: Capture the first actual channel wallpaper tiles on after revision
+on:
+  push:
+    branches: [codex/qa28-wp-channel-jan01-8b34ae48a-framesa1]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: '8b34ae48a2c0148d07dba906774de9525d8a436a'
+  CHANGE: '8b34ae48a2c0148d07dba906774de9525d8a436a'
+  NATIVE_ID: '53175318936'
+  NATIVE_HEAD: '721ca7eeef9dfc25d5a6a7795fe09964f08fc269'
+  SIDE: 'after'
+  BASE: 'c69d2ddd55d2d8d70072d70850d8ccd5092f0489'
+
+  IOS: 'd5a326079a3a64df6dc82495d5d7dfd6c0441492'
+  LOOM: '842783b3e6a5306b25054b5fd25bb4105b9f2f7d'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  PYTHONDONTWRITEBYTECODE: '1'
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '90'
+  GIT_TERMINAL_PROMPT: '0'
+defaults:
+  run:
+    shell: bash
+jobs:
+  FeatureScreensUI:
+    name: Extra channel import / after
+    if: github.repository == 'markovvii/telegram-macos'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 148
+    env:
+      KIND: full
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: checks
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: markovvii/telegram-macos
+          ref: ${{ env.SOURCE }}
+          path: app
+          persist-credentials: false
+      - name: Dependencies for Linux
+        run: bash checks/setup.sh linux
+      - name: Swift toolchain
+        if: env.SYSTEM_SWIFT != 'yes'
+        uses: compnerd/gha-setup-swift@57fe462cd3c7b05ae8fcff79b00719312e305257
+        with:
+          swift-version: swift-6.4.4-release
+          swift-build: 6.4.4-RELEASE
+          installer-args: ""
+      - name: Check revisions and stage dependencies
+        run: bash checks/setup.sh pin
+      - name: Verify exact shared Rust dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -Bu checks/dependencies.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-bridge
+          run-id: ${{ env.NATIVE_ID }}
+          github-token: ${{ github.token }}
+          path: bridge
+      - uses: actions/download-artifact@v4
+        with:
+          name: exact-renderer
+          run-id: ${{ env.NATIVE_ID }}
+          github-token: ${{ github.token }}
+          path: renderer
+      - name: Verify the prior engine and call archive on the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18403709389" --jq '[.name,.digest,.workflow_run.head_sha,.workflow_run.id,.expired]|@tsv' > logs/engine-source
+          test "$(cat logs/engine-source)" = "$(printf '%s\t%s\t%s\t%s\t%s' 'native-libraries' 'sha256:53df651f91f35a8ea3b580cc3bbe0d89b50f218a7834b4d9c9332809bc7aa4bc' 'b0309548d7b3ca066e5838bf27707029694e5fb3' 53140433387 false)"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18403709389'
+          run-id: 53140433387
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: .
+      - name: Verify the original archive and engine binaries before replacing both Rust libraries
+        run: |
+          set -euo pipefail
+          zstd -dc native.tar.zst | tar -xf -
+          (cd native && sha256sum -c SHA256SUMS)
+          (cd app/core-xprojects/calls/build/x64/lib && sha256sum -c ../SHA256SUMS)
+          df -h .
+      - name: Verify source hashes and install the new Rust bridge and renderer
+        run: python3 -Bu checks/native.py full
+      - name: Verify the successful isolated service build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "markovvii/telegram-macos"
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/164668825133" --jq '[.run_id,.head_sha,.conclusion]|@tsv' > logs/isolated-job
+          test "$(cat logs/isolated-job)" = "$(printf '%s\t%s\t%s' 53176062286 '4a1901438770b4c01502f963d08549be41d1049c' success)"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18416865803" --jq '[.name,.digest,.workflow_run.head_sha,.workflow_run.id,.expired]|@tsv' > logs/isolated-artifact
+          test "$(cat logs/isolated-artifact)" = "$(printf '%s\t%s\t%s\t%s\t%s' isolated-services 'sha256:93aeef9025a6ba033cdb7a7cc063bb5083217149c4133e4694db4878642abda9' '4a1901438770b4c01502f963d08549be41d1049c' 53176062286 false)"
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18416865803'
+          run-id: 53176062286
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: helpers
+      - name: Check compilation inputs
+        id: prepared
+        run: python3 -Bu checks/native.py verify
+      - name: Capture real channel images and bundled page with Loom desktop on after revision
+        if: "!cancelled() && steps.prepared.outcome == 'success'"
+        run: python3 -Bu checks/probe.py FeatureScreensUI
+      - name: Verify the source and native inputs after execution
+        if: "!cancelled()"
+        run: python3 -Bu checks/native.py verify
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: wallpaper-channel-probe-after
+          path: logs/
+          if-no-files-found: error
+          retention-days: 3
+
