@@ -1,0 +1,57 @@
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.motion.test.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.motion.test.loom
+index d475849a565f64d5ef9e17f5c17bea46d2123904..fbccdce370faf5f2e1417c9d48cc9c1a9082bde7 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.motion.test.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.motion.test.loom
+@@ -15,6 +15,27 @@ test "a paused group freezes at the phased frame and resumes on the common epoch
+     expect(state("result").duration == 0)
+ }
+ 
++test "the sticker groups keep their phase when the clock wraps" {
++    handle("frames", args: [12, 3, 0, 6, 0, 0, false, false])
++    expect(state("result").frame == 0)
++    handle("frames", args: [12, 3, 1, 6, 0, 0, false, false])
++    expect(state("result").frame == 2)
++    handle("frames", args: [12, 3, 3, 6, 0, 0, false, false])
++    expect(state("result").frame == 6)
++    handle("frames", args: [12, 3, 5, 6, 0, 0, false, false])
++    expect(state("result").frame == 10)
++    handle("frames", args: [12, 3, 0, 6, 0, 1.5, false, false])
++    expect(state("result").frame == 6)
++    handle("frames", args: [12, 3, 3, 6, 0, 1.5, false, false])
++    expect(state("result").frame == 0)
++    handle("frames", args: [12, 3, 0, 6, 0, 3, false, false])
++    expect(state("result").frame == 0)
++    handle("frames", args: [12, 3, 1, 6, 0, 3.125, false, false])
++    expect(state("result").frame == 2)
++    handle("frames", args: [1, 0, 3, 6, 0, 3, false, false])
++    expect(state("result").frame == 0)
++}
++
+ test "the label uses the short fade" {
+     handle("fade", args: [true])
+     expect(state("result").duration == 0.2)
+diff --git a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom
+index 22089d78b4f73b27fdf2fbfb175e4892957b25e8..386997c9e463ab8280acea0cb4a1741e07160bd9 100644
+--- a/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom
++++ b/packages/SettingsUI/Sources/SettingsUI/Loom/qr.studio.test.loom
+@@ -415,6 +415,20 @@ test "the card of somebody else has its link from the first record of the app" {
+     expectCall("app.qrMatrix", args: ["https://t.me/durov"], count: 1)
+ }
+ 
++test "the code and the username are centred in the card" {
++    scenario("coded")
++    set(address: "telegram", sheetOpen: false, revealed: true, contactOnly: false)
++    handle("change", args: ["data"])
++    expect(element("code").frame.width == 200 && element("code").frame.height == 200)
++    expect(abs(element("code").frame.x - element("card").frame.x - (element("card").frame.width - 200) * 0.5) <= 0.001)
++    expect(abs(element("code").frame.y - element("card").frame.y - 50) <= 0.001)
++    expect(usernameLine.text == "TELEGRAM" && usernameLine.size == 24)
++    expect(abs(usernameLine.signTop - usernameLine.top) < 1)
++    expect(usernameLine.x >= 20 - 0.001)
++    expect(usernameLine.x + usernameLine.sign + usernameLine.body <= 20 + usernameLine.width + 2)
++    expect(abs(usernameLine.x + (usernameLine.sign + usernameLine.body) * 0.5 - 150) <= 1.5)
++}
++
+ test "the page draws the code of its link and keeps it when the next link has none" {
+     scenario("coded")
+     set(address: "other", contact: nil)
