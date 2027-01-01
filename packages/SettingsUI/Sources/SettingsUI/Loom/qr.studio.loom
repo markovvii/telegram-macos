@@ -109,6 +109,7 @@ state lastBounceToken = nil
 state usernameLine = nil
 state usernameLineKey = nil
 state codeLink = ""
+state codeReady = false
 state cardCode = nil
 
 func defaultSymbols() = [["text": "❤"], ["text": "🔥"], ["text": "🎉"]]
@@ -389,13 +390,18 @@ func renderLink() {
         codeLink = link
         let matrix = link == "" ? nil : app.qrMatrix(link)
         let rows = matrix == nil ? nil : code.modules(matrix)
-        if rows != nil && rows != cardCode?.rows { cardCode = code.trace(rows, 200) ?? cardCode }
+        let next = rows == nil || count(rows) == 0 ? nil : rows == cardCode?.rows ? cardCode : code.trace(rows, 200)
+        codeReady = next != nil
+        if codeReady { cardCode = next }
     }
 }
 
 func cardLine() = usernameLine != nil ? usernameLine : address != "" ? placeUsername(address, 300, 319, 200, max(1, screenScale)) : nil
 func exportCard(destination) {
-    app.exportCard(destination, shareURL(), ["ink": cardInk(), "shape": cardCode?.shape ?? [], "logo": cardCode?.logo ?? 0, "line": cardLine()])
+    let link = shareURL()
+    if link != "" && link == codeLink && codeReady {
+        app.exportCard(destination, link, ["ink": cardInk(), "shape": cardCode.shape, "logo": cardCode.logo, "line": cardLine()])
+    }
 }
 
 func burnAge(tick) = max(0.86, time.media() - burn.since)
